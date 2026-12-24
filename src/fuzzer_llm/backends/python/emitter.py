@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import re
 from typing import Any
 
 from fuzzer_llm.backends.base import EmittedFile
@@ -31,6 +32,10 @@ def _dedupe_extra_imports(spec: HarnessSpec) -> list[str]:
         line = raw.strip()
         if not line:
             continue
+        if not line.startswith(("import ", "from ")) and re.fullmatch(
+            r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*", line
+        ):
+            line = f"import {line}"
         key = _canonical_import_key(line)
         if key in seen:
             continue
