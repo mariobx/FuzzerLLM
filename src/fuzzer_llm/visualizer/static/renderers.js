@@ -370,6 +370,26 @@
     chips.appendChild(el("span", "verdict-chip chip-muted", repCount + (repCount === 1 ? " repair" : " repairs")));
     chips.appendChild(el("span", "verdict-chip chip-muted", seeds.length + (seeds.length === 1 ? " seed" : " seeds")));
     chips.appendChild(el("span", "verdict-chip chip-muted", dictTokens.length + " dict"));
+
+    var sv = data.smoke_verify;
+    if (sv && sv.status) {
+      var svStatus = String(sv.status);
+      var svCls = "chip-muted";
+      var svLabel = "Smoke: " + svStatus;
+      if (svStatus === "passed_with_cov") {
+        svCls = "chip-ok";
+        svLabel = "Smoke: cov=" + safeNum(sv.cov_edges, 0) + " (" + safeNum(sv.execs, 0) + " execs)";
+      } else if (svStatus === "passed_blind") {
+        svCls = "chip-warn";
+        svLabel = "Smoke: blind (" + safeNum(sv.execs, 0) + " execs)";
+      } else if (svStatus === "dict_error" || svStatus === "runtime_error" || svStatus === "compile_error" || svStatus === "oracle_failure" || svStatus === "crash_candidate" || svStatus === "timeout" || svStatus === "oom") {
+        svCls = "chip-bad";
+        svLabel = "Smoke: " + (sv.error_kind || svStatus);
+      }
+      var svChip = el("span", "verdict-chip " + svCls, svLabel);
+      if (sv.error_summary) svChip.title = String(sv.error_summary);
+      chips.appendChild(svChip);
+    }
     infoHost.appendChild(chips);
   }
 

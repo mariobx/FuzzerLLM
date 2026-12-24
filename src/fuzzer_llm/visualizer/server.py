@@ -450,6 +450,7 @@ async def _api_tab(request: web.Request) -> web.Response:
     triage_path = _resolve_first(
         f"{slug}/crashes/triage_report.json", "crashes/triage_report.json"
     )
+    smoke_verify_path = _resolve_first(f"{slug}/reports/smoke_verify.json")
     events_path = _resolve_first(f"{slug}/metadata/events.jsonl", "metadata/events.jsonl")
 
     loop = asyncio.get_running_loop()
@@ -472,6 +473,18 @@ async def _api_tab(request: web.Request) -> web.Response:
         None, _read_seed_previews_sync, run_root_resolved, slug
     )
     static_checks = _read_json_file(static_checks_path) if static_checks_path else None
+    smoke_verify = _read_json_file(smoke_verify_path) if smoke_verify_path else None
+    power_pack_files: dict[str, str] = {}
+    if slug:
+        pp_dir = _safe_resolve_inside(run_root_resolved, f"{slug}/power_pack")
+        if pp_dir is not None and pp_dir.is_dir():
+            for pp_entry in sorted(pp_dir.iterdir(), key=lambda p: p.name)[:8]:
+                try:
+                    resolved = pp_entry.resolve()
+                except OSError:
+                    continue
+                if resolved.is_relative_to(run_root_resolved) and resolved.is_file():
+                    power_pack_files[pp_entry.name] = await _read_text_bounded(resolved)
     quality_score = _read_json_file(quality_score_path) if quality_score_path else None
     raw_cost = _read_json_file(cost_summary_path) if cost_summary_path else None
     raw_repair_history = _read_json_file(repair_history_path) if repair_history_path else None
@@ -559,6 +572,8 @@ async def _api_tab(request: web.Request) -> web.Response:
             "seeds_manifest": seeds_manifest,
             "seed_previews": seed_previews,
             "static_checks": static_checks,
+            "smoke_verify": smoke_verify,
+            "power_pack": power_pack_files,
             "quality_score": quality_score,
             "cost_summary": cost_summary,
             "tier_reasons": tier_reasons,
@@ -897,7 +912,16 @@ def create_app(run_root_dir: Path) -> web.Application:
     app.router.add_get("/api/csv", _api_csv)
     app.router.add_get("/api/artifact", _api_artifact)
     app.router.add_get("/api/compliance", _api_compliance)
+    async def _api_smoke_summary(request: web.Request) -> web.Response:
+        root: Path = request.app[RUN_ROOT_KEY]
+        summary_path = _safe_resolve_inside(root, "smoke_summary.json")
+        if summary_path is None or not summary_path.is_file():
+            return web.json_response({})
+        data = _read_json_file(summary_path)
+        return web.json_response(data if isinstance(data, dict) else {})
+
     app.router.add_get("/api/summary", _api_summary)
+    app.router.add_get("/api/smoke-summary", _api_smoke_summary)
     return app
 
 
