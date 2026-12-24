@@ -37,7 +37,102 @@ _HARNESS_BY_LANG = {
     "python": "atheris_harness.py",
     "c": "fuzz_target.c",
     "cpp": "fuzz_target.cc",
+    "rust": "fuzz_target.rs",
+    "go": "fuzz_target_test.go",
+    "js": "fuzz_target.js",
+    "ts": "fuzz_target.ts",
+    "kotlin": "fuzz_target.kt",
+    "swift": "fuzz_target.swift",
 }
+
+
+def _find_harness_file(bundle_dir: Path, lang: str) -> str | None:
+    """Locate the harness source file for a given language."""
+    if lang == "python":
+        return "atheris_harness.py"
+    if lang == "c":
+        return "fuzz_target.c"
+    if lang == "cpp":
+        return "fuzz_target.cc"
+    if lang == "rust":
+        candidates = [
+            bundle_dir / "fuzz_target.rs",
+            bundle_dir / "fuzz_target.cpp",
+            bundle_dir / "fuzz_target.cpp",
+        ]
+        for path in candidates:
+            if path.is_file():
+                return str(path.relative_to(bundle_dir))
+        for pattern in ("fuzz_*.rs", "fuzz/fuzz_targets/*.rs"):
+            matches = sorted(bundle_dir.glob(pattern))
+            if matches:
+                return str(matches[0].relative_to(bundle_dir))
+        return None
+    if lang == "go":
+        candidates = [
+            bundle_dir / "fuzz_target_test.go",
+            bundle_dir / "fuzz_target.go",
+        ]
+        for path in candidates:
+            if path.is_file():
+                return str(path.relative_to(bundle_dir))
+        matches = sorted(bundle_dir.glob("*_test.go"))
+        if matches:
+            return str(matches[0].relative_to(bundle_dir))
+        return None
+    if lang == "js":
+        candidates = [
+            bundle_dir / "fuzz_target.js",
+            bundle_dir / "harness/fuzz_target.js",
+        ]
+        for path in candidates:
+            if path.is_file():
+                return str(path.relative_to(bundle_dir))
+        for pattern in ("fuzz_*.js", "harness/fuzz_*.js"):
+            matches = sorted(bundle_dir.glob(pattern))
+            if matches:
+                return str(matches[0].relative_to(bundle_dir))
+        return None
+    if lang == "ts":
+        candidates = [
+            bundle_dir / "fuzz_target.ts",
+            bundle_dir / "harness/fuzz_target.ts",
+        ]
+        for path in candidates:
+            if path.is_file():
+                return str(path.relative_to(bundle_dir))
+        for pattern in ("fuzz_*.ts", "harness/fuzz_*.ts"):
+            matches = sorted(bundle_dir.glob(pattern))
+            if matches:
+                return str(matches[0].relative_to(bundle_dir))
+        return None
+    if lang == "kotlin":
+        candidates = [
+            bundle_dir / "fuzz_target.kt",
+            bundle_dir / "harness/fuzz_target.kt",
+        ]
+        for path in candidates:
+            if path.is_file():
+                return str(path.relative_to(bundle_dir))
+        for pattern in ("*.kt", "harness/*.kt"):
+            matches = sorted(bundle_dir.glob(pattern))
+            if matches:
+                return str(matches[0].relative_to(bundle_dir))
+        return None
+    if lang == "swift":
+        candidates = [
+            bundle_dir / "fuzz_target.swift",
+            bundle_dir / "harness/fuzz_target.swift",
+        ]
+        for path in candidates:
+            if path.is_file():
+                return str(path.relative_to(bundle_dir))
+        for pattern in ("*.swift", "harness/*.swift"):
+            matches = sorted(bundle_dir.glob(pattern))
+            if matches:
+                return str(matches[0].relative_to(bundle_dir))
+        return None
+    return None
 
 
 def _call_lm(lm: object, prompt: str) -> str | None:
@@ -69,12 +164,29 @@ def _extract_code_block(text: str, language: str) -> str | None:
     if language == "python":
         return _extract_python_code(text)
 
-    pattern = r"```(?:c|cpp|cc|c\+\+)?\s*\n(.*?)```"
-    match = re.search(pattern, text, re.DOTALL)
-    if match:
-        block = match.group(1).strip()
-        if block:
-            return block
+    fence_map = {
+        "rust": r"rust|rs",
+        "rs": r"rust|rs",
+        "go": r"go|golang",
+        "golang": r"go|golang",
+        "js": r"js|javascript",
+        "javascript": r"js|javascript",
+        "ts": r"ts|typescript",
+        "typescript": r"ts|typescript",
+        "kotlin": r"kotlin|kt",
+        "kt": r"kotlin|kt",
+        "swift": r"swift",
+    }
+    fence_pattern = fence_map.get(language)
+    if fence_pattern:
+        pattern = (
+            rf"```(?:{fence_pattern})\s*\n(.*?)```"
+        )
+        match = re.search(pattern, text, re.DOTALL)
+        if match:
+            block = match.group(1).strip()
+            if block:
+                return block
 
     stripped = text.strip()
     if stripped and "LLVMFuzzerTestOneInput" in stripped:
@@ -228,8 +340,25 @@ def register_evolve_cmd(app: typer.Typer) -> None:
                     "- Output ONLY Python code inside a fenced code block."
                 )
             else:
+                entry_guard = (
+                    "LLVMFuzzerTestOneInput"
+                    if lang in ("c", "cpp", "swift")
+                    else (
+                        "fuzz_target!"
+                        if lang == "rust"
+                        else (
+                            "func Fuzz"
+                            if lang == "go"
+                            else (
+                                "function fuzz"
+                                if lang in ("js", "ts")
+                                else "fuzzerTestOneInput"
+                            )
+                        )
+                    )
+                )
                 prompt = (
-                    "Improve this libFuzzer harness to increase coverage.\n\n"
+                    f"Improve this {lang} fuzz harness to increase coverage.\n\n"
                     "Current harness:\n"
                     f"{current_src}\n\n"
                     f"Runtime feedback:\n{feedback}\n\n"
@@ -237,7 +366,7 @@ def register_evolve_cmd(app: typer.Typer) -> None:
                     f"Mutation plan:\n{plan.prompt_block}\n\n"
                     "Requirements:\n"
                     "- Target the uncovered lines above.\n"
-                    "- Keep the LLVMFuzzerTestOneInput entry point intact.\n"
+                    f"- Keep the {entry_guard} entry point intact.\n"
                     "- Keep exception handling narrow (catch only what you expect).\n"
                     "- Output ONLY code inside a fenced code block."
                 )

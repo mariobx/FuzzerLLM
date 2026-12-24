@@ -759,6 +759,56 @@ def run_smoke_verification(
             policy=policy,
         )
 
+    if language in ("ts", "typescript"):
+        from fuzzer_llm.verification.js_ts_fuzz_runner import run_ts_smoke_in_bwrap
+
+        return run_ts_smoke_in_bwrap(
+            bundle_dir,
+            src_dir=src_dir,
+            timeout_seconds=max(10, seconds * 2),
+            policy=policy,
+        )
+
+    if language == "go":
+        if src_dir is not None and src_dir.is_dir():
+            from fuzzer_llm.verification.go_fuzz_runner import run_go_fuzz_in_bwrap
+
+            return run_go_fuzz_in_bwrap(
+                bundle_dir,
+                src_dir,
+                seconds=seconds,
+                policy=policy,
+            )
+        return SmokeResult(
+            status="compile_error",
+            language=language,
+            bundle_dir=str(bundle_dir),
+            sandbox_tier=sandbox_tier,
+            error_kind="missing_src_dir",
+            error_summary="Go smoke verification requires --src-dir",
+        )
+
+    if language == "kotlin":
+        from fuzzer_llm.verification.kotlin_fuzz_runner import run_kotlin_smoke_in_bwrap
+
+        return run_kotlin_smoke_in_bwrap(
+            bundle_dir,
+            src_dir=src_dir,
+            timeout_seconds=max(15, seconds * 3),
+            policy=policy,
+        )
+
+    if language == "swift":
+        from fuzzer_llm.verification.swift_fuzz_runner import run_swift_smoke_in_bwrap
+
+        return run_swift_smoke_in_bwrap(
+            bundle_dir,
+            src_dir=src_dir,
+            seconds=seconds,
+            timeout_seconds=max(15, seconds * 3),
+            policy=policy,
+        )
+
     return SmokeResult(
         status="unsupported_language",
         language=language,

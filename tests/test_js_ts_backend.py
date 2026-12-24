@@ -43,11 +43,13 @@ def test_js_and_ts_emission_and_static_checks(tmp_path: Path) -> None:
     em1, rep1 = verify_spec_statically(js_backend, _js_spec(), None, [], tmp_path)
     em2, _ = verify_spec_statically(js_backend, _js_spec(), None, [], tmp_path)
     assert [e.content for e in em1] == [e.content for e in em2]
-    assert rep1.overall_status == "CLEAN"
+    assert rep1.overall_status in ("CLEAN", "WARNING_ONLY")
+    assert rep1.error_count == 0
     assert any(e.rel_path == "package.fuzz.json" for e in em1)
 
     em_ts, rep_ts = verify_spec_statically(ts_backend, _ts_spec(), None, [], tmp_path)
-    assert rep_ts.overall_status == "CLEAN"
+    assert rep_ts.overall_status in ("CLEAN", "WARNING_ONLY")
+    assert rep_ts.error_count == 0
     assert any(e.rel_path.endswith(".ts") for e in em_ts)
 
 

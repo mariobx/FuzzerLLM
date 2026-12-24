@@ -120,6 +120,33 @@ def _detect_bundle_language(bundle_dir: Path) -> str:
         or any(bundle_dir.rglob("fuzz_target.rs"))
     ):
         return "rust"
+    if (
+        (bundle_dir / "fuzz_target.ts").is_file()
+        or (bundle_dir / "harness" / "fuzz_target.ts").is_file()
+        or any(bundle_dir.glob("fuzz_*.ts"))
+        or any(bundle_dir.glob("harness/fuzz_*.ts"))
+    ):
+        return "ts"
+    if (
+        (bundle_dir / "fuzz_target_test.go").is_file()
+        or any(bundle_dir.glob("*_test.go"))
+        or any(bundle_dir.glob("harness/*_test.go"))
+    ):
+        return "go"
+    if (
+        (bundle_dir / "fuzz_target.kt").is_file()
+        or (bundle_dir / "harness" / "fuzz_target.kt").is_file()
+        or any(bundle_dir.glob("*.kt"))
+        or any(bundle_dir.glob("harness/*.kt"))
+    ):
+        return "kotlin"
+    if (
+        (bundle_dir / "fuzz_target.swift").is_file()
+        or (bundle_dir / "harness" / "fuzz_target.swift").is_file()
+        or any(bundle_dir.glob("*.swift"))
+        or any(bundle_dir.glob("harness/*.swift"))
+    ):
+        return "swift"
     return "python"
 
 
@@ -148,6 +175,14 @@ def _find_bundle_dirs(run_dir: Path) -> list[Path]:
             or any(candidate.glob("fuzz/fuzz_targets/*.rs"))
             or (candidate / "fuzz.dict").is_file()
             or (candidate / "harness.py").is_file()
+            or any(candidate.glob("*.ts"))
+            or any(candidate.glob("harness/*.ts"))
+            or any(candidate.glob("*_test.go"))
+            or any(candidate.glob("harness/*_test.go"))
+            or any(candidate.glob("*.kt"))
+            or any(candidate.glob("harness/*.kt"))
+            or any(candidate.glob("*.swift"))
+            or any(candidate.glob("harness/*.swift"))
         ):
             bundles.append(candidate)
     if bundles:

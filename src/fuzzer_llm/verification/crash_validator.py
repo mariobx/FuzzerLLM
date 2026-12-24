@@ -28,6 +28,33 @@ _HIGH_PY_EXCEPTIONS = frozenset(
 )
 _CONF_RANK: dict[str, int] = {"low": 0, "medium": 1, "high": 2}
 
+# Multi-language crash / false-positive classification rules (M181, M187, M189, M190)
+_RUST_PANIC_RE = re.compile(r"panicked at")
+_RUST_UNWRAP_EXPECT_RE = re.compile(r"called Result::unwrap\(\)|\.expect\(")
+_RUST_PANIC_FRAME_RE = re.compile(r"at\s+(/src/[^:\s]+:\d+:\d+)")
+_GO_PANIC_RE = re.compile(r"panic:")
+_GO_INDEX_OUT_OF_RANGE_RE = re.compile(r"index out of range")
+_GO_NIL_POINTER_RE = re.compile(r"nil pointer dereference")
+_GO_SLICE_BOUNDS_RE = re.compile(r"slice bounds out of range")
+_GO_FRAME_RE = re.compile(r"(/src/[^:\s]+\.go:\d+)")
+_JS_PROTOTYPE_POLLUTION_RE = re.compile(r"prototype pollution")
+_JS_MAX_CALL_STACK_RE = re.compile(r"Maximum call stack size exceeded")
+_JS_FRAME_RE = re.compile(r"(/src/[^:\s]+\.(?:js|ts):\d+(?::\d+)?)")
+_JVM_EXPECTED_EXCEPTION_RE = re.compile(
+    r"(IllegalArgumentException|NumberFormatException)"
+)
+_JVM_HIGH_EXCEPTION_RE = re.compile(
+    r"(NullPointerException|IndexOutOfBoundsException|ArrayIndexOutOfBoundsException|StackOverflowError)"
+)
+_SWIFT_FORCE_UNWRAP_RE = re.compile(r"force_unwrap")
+_SWIFT_FATAL_ERROR_RE = re.compile(r"fatal_error")
+_SWIFT_BOUNDS_TRAP_RE = re.compile(r"bounds_trap")
+_SWIFT_INTEGER_OVERFLOW_RE = re.compile(r"integer_overflow")
+_SWIFT_FRAME_RE = re.compile(r"(/src/[^:\s]+\.(?:swift|m):\d+(?::\d+)?)")
+_SWIFT_HARNESS_FRAME_RE = re.compile(r"(/work/[^:\s]+\.(?:swift|m):\d+(?::\d+)?)")
+_SWIFT_TARGET_FRAME_RE = re.compile(r"(/src/[^:\s]+\.(?:swift|m):\d+(?::\d+)?)")
+_SWIFT_HARNESS_FRAME_NAME_RE = re.compile(r"(/work/[^:\s]+\.(?:swift|m))")
+_SANDBOX_PATH_FRAME_RE = re.compile(r"(?:at\s+)?(/(?:src|work)/[^\s:()]+:\d+(?::\d+)?)")
 
 @dataclass(frozen=True)
 class CrashValidation:
@@ -57,6 +84,32 @@ def parse_top_frame(stdout_tail: str, stderr_tail: str) -> tuple[str, str]:
         if c_m:
             loc = c_m.group(1)
             frames.append((loc, _classify_frame_origin(loc)))
+            continue
+        rust_m = _RUST_PANIC_FRAME_RE.search(line)
+        if rust_m:
+            loc = rust_m.group(1)
+            frames.append((loc, _classify_frame_origin(loc)))
+            continue
+        go_m = _GO_FRAME_RE.search(line)
+        if go_m:
+            loc = go_m.group(1)
+            frames.append((loc, _classify_frame_origin(loc)))
+            continue
+        js_m = _JS_FRAME_RE.search(line)
+        if js_m:
+            loc = js_m.group(1)
+            frames.append((loc, _classify_frame_origin(loc)))
+            continue
+        swift_m = _SWIFT_FRAME_RE.search(line)
+        if swift_m:
+            loc = swift_m.group(1)
+            frames.append((loc, _classify_frame_origin(loc)))
+            continue
+        sandbox_m = _SANDBOX_PATH_FRAME_RE.search(line)
+        if sandbox_m:
+            loc = sandbox_m.group(1)
+            frames.append((loc, _classify_frame_origin(loc)))
+            continue
     for loc, origin in frames:
         if origin == "target":
             return loc, origin
@@ -103,6 +156,99 @@ def _extract_error_kind(result: SmokeResult) -> str:
     return ""
 
 
+def _classify_rust_panic(
+    combined_tail: str,
+    top_frame_location: str,
+    origin: str,
+) -> tuple[ConfidenceLevel, bool, str] | None:
+    if not _RUST_PANIC_RE.search(combined_tail):
+        return None
+    if origin == "harness" and _RUST_UNWRAP_EXPECT_RE.search(combined_tail):
+        return "low", True, "harness unwrap/expect panic"
+    if origin == "target":
+        return "high", False, "rust panic in target code"
+    return "high", False, "rust panic in target code"
+
+
+def _classify_go_panic(
+    combined_tail: str,
+    top_frame_location: str,
+    origin: str,
+) -> tuple[ConfidenceLevel, bool, str] | None:
+    if not _GO_PANIC_RE.search(combined_tail):
+        return None
+    if not (
+        _GO_INDEX_OUT_OF_RANGE_RE.search(combined_tail)
+        or _GO_NIL_POINTER_RE.search(combined_tail)
+        or _GO_SLICE_BOUNDS_RE.search(combined_tail)
+    ):
+        return None
+    if origin == "harness":
+        return "low", True, "harness panic (likely oracle bug)"
+    return "high", False, "go panic in target code"
+
+
+def _classify_js_panic(
+    combined_tail: str,
+    top_frame_location: str,
+    origin: str,
+) -> tuple[ConfidenceLevel, bool, str] | None:
+    if not (_JS_PROTOTYPE_POLLUTION_RE.search(combined_tail) or _JS_MAX_CALL_STACK_RE.search(combined_tail)):
+        return None
+    if origin == "harness":
+        return "low", True, "harness JS/TS panic (likely oracle bug)"
+    return "high", False, "js/ts panic in target code"
+
+
+def _classify_jvm_exceptions(
+    combined_tail: str,
+    top_frame_location: str,
+    origin: str,
+    error_kind: str,
+) -> tuple[ConfidenceLevel, bool, str] | None:
+    if error_kind in ("IllegalArgumentException", "NumberFormatException"):
+        return "low", True, "likely expected JVM parse exception"
+    if error_kind in (
+        "NullPointerException",
+        "IndexOutOfBoundsException",
+        "ArrayIndexOutOfBoundsException",
+        "StackOverflowError",
+    ):
+        return "high", False, f"{error_kind} in target code"
+    return None
+
+
+def _classify_swift_panic(
+    combined_tail: str,
+    top_frame_location: str,
+    origin: str,
+) -> tuple[ConfidenceLevel, bool, str] | None:
+    harness_frame = bool(_SWIFT_HARNESS_FRAME_NAME_RE.search(top_frame_location))
+    if _SWIFT_FORCE_UNWRAP_RE.search(combined_tail) and harness_frame:
+        return "low", True, "harness force_unwrap panic"
+    if _SWIFT_FATAL_ERROR_RE.search(combined_tail) and harness_frame:
+        return "low", True, "harness fatal_error panic"
+    if (
+        _SWIFT_BOUNDS_TRAP_RE.search(combined_tail)
+        or _SWIFT_INTEGER_OVERFLOW_RE.search(combined_tail)
+        or (_SWIFT_FATAL_ERROR_RE.search(combined_tail) and origin == "target")
+    ):
+        return "high", False, "swift bounds/integer trap in target code"
+    return None
+
+
+def _classify_multilang_panic(
+    combined_tail: str,
+    top_frame_location: str,
+    origin: str,
+) -> tuple[ConfidenceLevel, bool, str] | None:
+    """Try Rust/Go/JS/Swift panic classifiers, returning the first match."""
+    for clf in (_classify_rust_panic, _classify_go_panic, _classify_js_panic, _classify_swift_panic):
+        if (hit := clf(combined_tail, top_frame_location, origin)) is not None:
+            return hit
+    return None
+
+
 def validate_crash_result(
     result: SmokeResult,
     *,
@@ -133,6 +279,10 @@ def validate_crash_result(
             confidence = "medium"
             is_likely_fp = False
             reasons.append(f"{error_kind} outside /src/ ({origin})")
+    elif (lang_hit := _classify_multilang_panic(combined_tail, top_frame_location, origin)) is not None:
+        confidence = lang_hit[0]
+        is_likely_fp = lang_hit[1]
+        reasons.append(lang_hit[2])
     elif error_kind in _HIGH_PY_EXCEPTIONS:
         if origin == "target":
             if not has_public_callers and result.execs <= 2:
@@ -153,6 +303,29 @@ def validate_crash_result(
         confidence = "low"
         is_likely_fp = True
         reasons.append("harness assertion")
+    elif error_kind in ("IllegalArgumentException", "NumberFormatException"):
+        if result.execs <= 5:
+            confidence = "low"
+            is_likely_fp = True
+            reasons.append(f"{error_kind} likely expected JVM parse exception (execs={result.execs})")
+        else:
+            confidence = "high"
+            is_likely_fp = False
+            reasons.append(f"{error_kind} in target code ({top_frame_location})")
+    elif error_kind in (
+        "NullPointerException",
+        "IndexOutOfBoundsException",
+        "ArrayIndexOutOfBoundsException",
+        "StackOverflowError",
+    ):
+        if result.execs <= 5:
+            confidence = "low"
+            is_likely_fp = True
+            reasons.append(f"{error_kind} likely expected JVM exception (execs={result.execs})")
+        else:
+            confidence = "high"
+            is_likely_fp = False
+            reasons.append(f"{error_kind} in target code ({top_frame_location})")
     elif error_kind.endswith("Error") and result.execs <= 5:
         confidence = "low"
         is_likely_fp = True

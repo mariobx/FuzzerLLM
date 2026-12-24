@@ -3,6 +3,7 @@
 import typer
 
 from fuzzer_llm.cli.audit_cmd import audit_command
+from fuzzer_llm.cli.build_cmd import build_command
 from fuzzer_llm.cli.compare_cmd import compare_command
 from fuzzer_llm.cli.corpus_cmd import corpus_health_command
 from fuzzer_llm.cli.diff_cmd import diff_command
@@ -35,6 +36,7 @@ app.command("oss-fuzz-export")(oss_fuzz_export_command)
 app.command("lint-oss-fuzz")(lint_oss_fuzz_command)
 app.command("audit-bundles")(audit_bundle_command)
 app.command("set-contact")(set_oss_fuzz_contact_command)
+app.command("build")(build_command)
 register_verify_cmd(app)
 register_evolve_cmd(app)
 
