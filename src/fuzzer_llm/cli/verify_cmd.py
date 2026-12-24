@@ -93,6 +93,16 @@ VERIFY_HELP = (
 )
 
 
+def _detect_bundle_language(bundle_dir: Path) -> str:
+    if (bundle_dir / "atheris_harness.py").is_file() or (bundle_dir / "harness.py").is_file():
+        return "python"
+    if (bundle_dir / "fuzz_target.cc").is_file() or (bundle_dir / "fuzz_target.cpp").is_file():
+        return "cpp"
+    if (bundle_dir / "fuzz_target.c").is_file():
+        return "c"
+    return "python"
+
+
 def _find_bundle_dirs(run_dir: Path) -> list[Path]:
     if not run_dir.exists():
         return []
@@ -104,9 +114,14 @@ def _find_bundle_dirs(run_dir: Path) -> list[Path]:
     for candidate in sorted(run_dir.iterdir()):
         if not candidate.is_dir():
             continue
-        if (candidate / "atheris_harness.py").is_file() or (
-            candidate / "fuzz.dict"
-        ).is_file() or (candidate / "harness.py").is_file():
+        if (
+            (candidate / "atheris_harness.py").is_file()
+            or (candidate / "fuzz_target.c").is_file()
+            or (candidate / "fuzz_target.cc").is_file()
+            or (candidate / "fuzz_target.cpp").is_file()
+            or (candidate / "fuzz.dict").is_file()
+            or (candidate / "harness.py").is_file()
+        ):
             bundles.append(candidate)
     if bundles:
         return bundles
@@ -183,7 +198,7 @@ def _run_verify(
     def _verify_one(bdir: Path) -> SmokeResult:
         return run_smoke_verification(
             bdir,
-            language="python",
+            language=_detect_bundle_language(bdir),
             src_dir=src_dir,
             python_bin=python_bin,
             seconds=seconds,

@@ -38,4 +38,10 @@
 - **Wave C Live Known-Bug Benchmark (`eval_benchmark/`, 2026-12-24, `bwrap` verified):**
   - `nous/anthropic/claude-haiku-5.5`: **2G/6S/0B/0R**, **0 blind**, **0 `NameError`**, **0 `dict_error`**, **92.8s** gen, **$0.01501** accurate cost, **up to 1.77M execs in 4s**, caught our real planted `IndexError` in `parse_tlv_packet` (`execs=130`, `cov=7`) autonomously!
   - `nous/deepseek/deepseek-v4.1-flash-1214:tee`: **0G/4S/0B/4R**, **0 blind**, **0 `NameError`**, **0 `dict_error`**, **470.4s** gen, **$0.00812** accurate cost; 4/8 returned empty/null JSON under Nous `:tee` routing.
-  - Closed-loop `fuzzerllm verify --repair`: repaired Haiku's `eval_mini_expr_67` missed `ExprEvalError` in **1 attempt (`crash_candidate -> passed_with_cov`)** inside `bwrap`!
+  - Closed-loop `fuzzerllm verify --repair`: repaired Haiku's `eval_mini_expr_67` missed `ExprEvalError` in **1 attempt (`crash_candidate -> passed_with_cov`)** inside `bwrap` (`260,516 execs`, `cov=21` in 4.05s)!
+- **Wave D C/libFuzzer+ASan+UBSan live `bwrap` proof (`eval_benchmark/targets/c_parsers/`, 2026-12-24):**
+  - `haiku-5.5` generated **3/3 `GOLD` C harnesses in 33s (0 repairs)**.
+  - `fuzzerllm verify --dangerously-execute-created-code --sandbox bwrap` compiled all 3 with `clang -fsanitize=fuzzer,address,undefined` inside zero-network `bwrap`:
+    - `checksum_packet_36`: **`passed_with_cov` · 9,665,096 execs (1.93M/s)**
+    - `decode_packet_field_22`: **CAUGHT `AddressSanitizer: stack-buffer-overflow` (15,179 execs, `cov=22`)**
+    - `parse_packet_header_5`: **CAUGHT `AddressSanitizer: SEGV` null-deref at `buggy_packet.c:17:22` (82 execs, `cov=35`)**

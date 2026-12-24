@@ -265,6 +265,211 @@ def _find_site_packages(python_bin: str) -> Path | None:
     return None
 
 
+def _classify_c_smoke_result(
+    exit_code: int | None,
+    combined_output: str,
+    *,
+    timed_out: bool = False,
+) -> tuple[SmokeStatus, str, str]:
+    lines = combined_output.splitlines()
+    for line in lines:
+        if "ParseDictionaryFile: error" in line:
+            return "dict_error", "ParseDictionaryFile", line.strip()
+    if timed_out or "libFuzzer: timeout" in combined_output or "ALARM: working on the last Unit" in combined_output:
+        return "timeout", "timeout", "wall/unit timeout"
+    for marker, kind in (
+        ("ERROR: AddressSanitizer:", "AddressSanitizer"),
+        ("ERROR: LeakSanitizer:", "LeakSanitizer"),
+        ("runtime error:", "UBSan"),
+        ("SUMMARY: UndefinedBehaviorSanitizer:", "UBSan"),
+        ("ERROR: libFuzzer: deadly signal", "deadly_signal"),
+    ):
+        for line in lines:
+            if marker in line:
+                return "crash_candidate", kind, line.strip()
+    if "error:" in combined_output and exit_code not in (0, None):
+        for line in lines:
+            if "error:" in line:
+                return "compile_error", "compile_error", line.strip()
+    if exit_code not in (0, None):
+        for line in reversed(lines):
+            if line.strip():
+                return "crash_candidate", f"exit_{exit_code}", line.strip()
+    return "passed_with_cov", "", ""
+
+
+def _run_c_smoke_in_sandbox(
+    bundle_dir: Path,
+    *,
+    language: str,
+    src_dir: Path | None,
+    seconds: int,
+    max_len: int,
+    sandbox_tier: str,
+    policy: SandboxPolicy,
+    use_dict: bool,
+    max_tail_chars: int,
+) -> SmokeResult:
+    harness_name = "fuzz_target.cc" if language == "cpp" else "fuzz_target.c"
+    harness_path = bundle_dir / harness_name
+    if not harness_path.is_file():
+        return SmokeResult(
+            status="compile_error",
+            language=language,
+            bundle_dir=str(bundle_dir),
+            sandbox_tier=sandbox_tier,
+            error_kind="missing_harness",
+            error_summary=f"Missing {harness_name}",
+        )
+    compiler = "clang++" if language == "cpp" else "clang"
+    if shutil.which(compiler) is None:
+        return SmokeResult(
+            status="unsupported_language",
+            language=language,
+            bundle_dir=str(bundle_dir),
+            sandbox_tier=sandbox_tier,
+            error_summary=f"Compiler {compiler!r} not installed on host.",
+        )
+    with tempfile.TemporaryDirectory(prefix="fuzzerllm-csmoke-") as tmp_str:
+        tmp_dir = Path(tmp_str)
+        corpus_dir = tmp_dir / "corpus"
+        corpus_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(harness_path, tmp_dir / harness_name)
+        seeds_dir = bundle_dir / "seeds"
+        if seeds_dir.is_dir():
+            for sf in seeds_dir.iterdir():
+                if sf.is_file():
+                    shutil.copy2(sf, corpus_dir / sf.name)
+        dict_path: Path | None = None
+        if use_dict and (bundle_dir / "fuzz.dict").is_file():
+            dict_path = tmp_dir / "fuzz.dict"
+            shutil.copy2(bundle_dir / "fuzz.dict", dict_path)
+
+        ro_binds: list[tuple[Path, str]] = []
+        extra_srcs: list[str] = []
+        inc_flags: list[str] = []
+        if src_dir is not None and src_dir.is_dir():
+            ro_binds.append((src_dir.resolve(), "/src"))
+            inc_flags.append("-I/src")
+            for src_f in sorted(src_dir.rglob("*.c" if language == "c" else "*.cc")):
+                rel = src_f.relative_to(src_dir).as_posix()
+                extra_srcs.append(f"/src/{rel}")
+
+        bin_path = "/work/fuzz_bin" if sandbox_tier != "rlimit-unsandboxed" else str(tmp_dir / "fuzz_bin")
+        h_arg = f"/work/{harness_name}" if sandbox_tier != "rlimit-unsandboxed" else str(tmp_dir / harness_name)
+        c_arg = "/work/corpus" if sandbox_tier != "rlimit-unsandboxed" else str(corpus_dir)
+        art_arg = "/work/" if sandbox_tier != "rlimit-unsandboxed" else f"{tmp_dir}/"
+        if sandbox_tier == "rlimit-unsandboxed" and src_dir is not None and src_dir.is_dir():
+            inc_flags = [f"-I{src_dir.resolve()}"]
+            extra_srcs = [str(src_dir.resolve() / p.removeprefix("/src/")) for p in extra_srcs]
+
+        compile_argv = [
+            compiler,
+            "-g",
+            "-O1",
+            "-fsanitize=fuzzer,address,undefined",
+            *inc_flags,
+            h_arg,
+            *extra_srcs,
+            "-o",
+            bin_path,
+        ]
+        env = build_scrubbed_env()
+        t0 = time.monotonic()
+
+        def _wrap(argv: list[str]) -> list[str]:
+            if sandbox_tier == "bwrap":
+                return build_bwrap_cmd(argv, work_dir=tmp_dir, read_only_binds=ro_binds, env=env, policy=policy)
+            if sandbox_tier in ("incus", "docker", "podman"):
+                return build_container_cmd(sandbox_tier, argv, work_dir=tmp_dir, read_only_binds=ro_binds, env=env, policy=policy)  # type: ignore[arg-type]
+            return argv
+
+        if sandbox_tier == "rlimit-unsandboxed" and not policy.allow_unsandboxed:
+            return SmokeResult(
+                status="sandbox_unavailable",
+                language=language,
+                bundle_dir=str(bundle_dir),
+                sandbox_tier=sandbox_tier,
+                error_summary="Refusing unsandboxed C execution without allow_unsandboxed=True.",
+            )
+
+        cproc = subprocess.run(
+            _wrap(compile_argv),
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        if cproc.returncode != 0:
+            comb = _decode_output(cproc.stdout) + "\n" + _decode_output(cproc.stderr)
+            st, ek, es = _classify_c_smoke_result(cproc.returncode, comb)
+            return SmokeResult(
+                status="compile_error" if st != "dict_error" else st,
+                language=language,
+                bundle_dir=str(bundle_dir),
+                sandbox_tier=sandbox_tier,
+                exit_code=cproc.returncode,
+                duration_seconds=round(time.monotonic() - t0, 3),
+                error_kind=ek or "compile_error",
+                error_summary=es,
+                stdout_tail=_decode_output(cproc.stdout)[-max_tail_chars:],
+                stderr_tail=_decode_output(cproc.stderr)[-max_tail_chars:],
+            )
+
+        run_argv = [
+            bin_path,
+            c_arg,
+            f"-max_total_time={seconds}",
+            f"-timeout={max(2, min(seconds, 5))}",
+            f"-max_len={max_len}",
+            f"-artifact_prefix={art_arg}",
+            "-print_final_stats=1",
+        ]
+        if dict_path is not None:
+            d_arg = "/work/fuzz.dict" if sandbox_tier != "rlimit-unsandboxed" else str(dict_path)
+            run_argv.append(f"-dict={d_arg}")
+        try:
+            rproc = subprocess.run(
+                _wrap(run_argv),
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=seconds + 10,
+                check=False,
+            )
+            exit_code = rproc.returncode
+            out, err = _decode_output(rproc.stdout), _decode_output(rproc.stderr)
+            timed_out = False
+        except subprocess.TimeoutExpired as exc:
+            exit_code, timed_out = None, True
+            out, err = _decode_output(exc.stdout), _decode_output(exc.stderr)
+        comb = out + "\n" + err
+        parsed = parse_libfuzzer_output(comb)
+        st, ek, es = _classify_c_smoke_result(exit_code, comb, timed_out=timed_out)
+        return SmokeResult(
+            status=st,
+            language=language,
+            bundle_dir=str(bundle_dir),
+            sandbox_tier=sandbox_tier,
+            exit_code=exit_code,
+            duration_seconds=round(time.monotonic() - t0, 3),
+            execs=int(parsed["execs"]),
+            exec_per_sec=float(parsed["exec_per_sec"]),
+            cov_edges=int(parsed["cov_edges"]),
+            features=int(parsed["features"]),
+            new_units=int(parsed["new_units"]),
+            slowest_unit_sec=float(parsed["slowest_unit_sec"]),
+            peak_rss_mb=int(parsed["peak_rss_mb"]),
+            blind_warning=bool(parsed["blind_warning"]),
+            error_kind=ek,
+            error_summary=es,
+            crash_artifact=str(parsed["crash_artifact"]),
+            stdout_tail=out[-max_tail_chars:],
+            stderr_tail=err[-max_tail_chars:],
+        )
+
+
 def run_smoke_verification(
     bundle_dir: Path,
     *,
@@ -490,6 +695,19 @@ def run_smoke_verification(
                 stderr_tail=stderr_tail,
                 diagnostics=diagnostics,
             )
+
+    if language in ("c", "cpp"):
+        return _run_c_smoke_in_sandbox(
+            bundle_dir,
+            language=language,
+            src_dir=src_dir,
+            seconds=seconds,
+            max_len=max_len,
+            sandbox_tier=sandbox_tier,
+            policy=policy,
+            use_dict=use_dict,
+            max_tail_chars=max_tail_chars,
+        )
 
     return SmokeResult(
         status="unsupported_language",
