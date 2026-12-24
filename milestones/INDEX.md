@@ -201,7 +201,7 @@ flowchart TD
 | `M133` | [`M133_wire_directed_fuzzing.md`](M133_wire_directed_fuzzing.md) | Wire `directed_distance` & `directed_export` via `directed_runner.py` | `[x]` |
 | `M134` | [`M134_wire_mutators_and_scaffolds.md`](M134_wire_mutators_and_scaffolds.md) | Wire CmpLog, LibAFL, LPM proto & Gramatron via `power_pack.py` | `[x]` |
 | `M135` | [`M135_wire_runtime_repair_loop.md`](M135_wire_runtime_repair_loop.md) | PromptFuzz-inspired closed-loop runtime smoke-repair (`smoke_repair.py`) | `[x]` |
-| `M136` | [`M136_wave_b_tests.md`](M136_wave_b_tests.md) | Unit & integration tests for all Wave B wired modules | `[ ]` |
+| `M136` | [`M136_wave_b_tests.md`](M136_wave_b_tests.md) | Unit & integration tests for all Wave B wired modules | `[x]` |
 | `M137` | [`M137_known_bug_benchmark.md`](M137_known_bug_benchmark.md) | Standalone `eval_benchmark/` with seeded real parser/state bugs + runner | `[ ]` |
 
 ---
