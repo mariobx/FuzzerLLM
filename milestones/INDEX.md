@@ -192,7 +192,7 @@ flowchart TD
 | `M124` | [`M124_verify_cli_and_danger_flag.md`](M124_verify_cli_and_danger_flag.md) | `fuzzerllm verify` CLI & opt-in `--dangerously-execute-created-code` flag | `[ ]` |
 | `M125` | [`M125_cross_lang_soundness_a.md`](M125_cross_lang_soundness_a.md) | Cross-language static soundness hardening for C/C++ & Rust | `[ ]` |
 | `M126` | [`M126_cross_lang_soundness_b.md`](M126_cross_lang_soundness_b.md) | Cross-language static soundness hardening for Go, JS/TS, Kotlin & Swift | `[ ]` |
-| `M127` | [`M127_provider_cost_tracking.md`](M127_provider_cost_tracking.md) | Accurate Nous/DeepSeek/Haiku/Luna/Kimi pricing fallback & `unpriced_calls` tracking | `[ ]` |
+| `M127` | [`M127_provider_cost_tracking.md`](M127_provider_cost_tracking.md) | Accurate Nous/DeepSeek/Haiku/Luna/Kimi pricing fallback & `unpriced_calls` tracking | `[x]` |
 | `M128` | [`M128_coverage_prompt_mutation.md`](M128_coverage_prompt_mutation.md) | PromptFuzz-inspired coverage-guided prompt mutation & dict harvester | `[ ]` |
 | `M129` | [`M129_wave_a_tests.md`](M129_wave_a_tests.md) | Wave A unit + real `bwrap` sandbox integration tests | `[ ]` |
 | `M130` | [`M130_wave_a_live_gate.md`](M130_wave_a_live_gate.md) | Wave A host triage & live `fuzzerllm verify` gate on real `sqlparse` bundles | `[ ]` |
