@@ -186,7 +186,7 @@ flowchart TD
 | `M116`–`M119` | — | Round 11–12 cross-machine 9-language live sweep (`kotlin-semver`, `tinycsv` + 7 core repos) & `corpus_deduper` `None` fix | `[x]` |
 | `M120a` | [`M120a_structure_and_code_quality_cleanup.md`](M120a_structure_and_code_quality_cleanup.md) | Pre-triage `src/fuzzer_llm/` cleanup (`py.typed`, `__version__` sync, strict Ruff `E,F,I,UP,B,SIM`, legacy-vs-canonical docs, `ARCHITECTURE.md`, `pipeline_reporting.py`, `pipeline_helpers.py`) | `[x]` |
 | `M120` | — | Final host triage & 120-milestone capstone gate (`384 passed`, `87%` cov, strict Ruff, JS, `doctor`, wheel, grep audits) | `[x]` |
-| `M121` | [`M121_sandbox_policy_and_detector.md`](M121_sandbox_policy_and_detector.md) | Tiered sandbox policy, detector (`incus`/`docker`/`podman`/`bwrap`/`rlimit`), OS install guide & scrubbed env | `[ ]` |
+| `M121` | [`M121_sandbox_policy_and_detector.md`](M121_sandbox_policy_and_detector.md) | Tiered sandbox policy, detector (`incus`/`docker`/`podman`/`bwrap`/`rlimit`), OS install guide & scrubbed env | `[x]` |
 | `M122` | [`M122_smoke_runner_and_feedback.md`](M122_smoke_runner_and_feedback.md) | Bounded sandboxed smoke-fuzz runner & libFuzzer/Atheris output parser (`SmokeResult`) | `[ ]` |
 | `M123` | [`M123_runtime_repair_loop.md`](M123_runtime_repair_loop.md) | Runtime failure diagnosis, crash-vs-defect classifier & repair prompt formatter | `[ ]` |
 | `M124` | [`M124_verify_cli_and_danger_flag.md`](M124_verify_cli_and_danger_flag.md) | `fuzzerllm verify` CLI & opt-in `--dangerously-execute-created-code` flag | `[ ]` |
