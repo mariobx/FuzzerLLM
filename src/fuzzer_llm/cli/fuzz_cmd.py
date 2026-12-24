@@ -109,7 +109,6 @@ def fuzz_command(
         None, "--max-batch-cost-usd", help="Batch-wide USD budget."
     ),
     max_repairs: int = typer.Option(6, "--max-repairs", help="Repair loop attempt cap."),
-    preflight_runs: int = typer.Option(50, "--preflight-runs", help="Preflight run count."),
     limit: int | None = typer.Option(None, "--limit", "-n", help="Max targets to process."),
     smell: bool = typer.Option(False, "--smell", help="Only smelly targets."),
     smell_threshold: float = typer.Option(65.0, "--smell-threshold", help="Maintainability cutoff."),
@@ -241,8 +240,6 @@ def fuzz_command(
                     max_repairs=max_repairs,
                     use_llm_triage=not heuristic_triage,
                     resume_checkpoints=resumed,
-                    preflight_runs=preflight_runs,
-                    preflight_timeout=timeout if timeout is not None else 20,
                     max_target_cost_usd=max_cost_usd,
                     csv_logger=csv_logger,
                     lm_overrides=lm_overrides,

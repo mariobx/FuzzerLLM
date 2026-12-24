@@ -49,7 +49,6 @@ from fuzzer_llm.target_ingestion.target_discovery import TargetCandidate
 from fuzzer_llm.verification_engine.dspy_harness_repair import repair_harness_spec
 from fuzzer_llm.verification_engine.harness_regression_guard import audit_harness_regression
 
-
 StaticStatus = Literal["CLEAN", "HARNESS_DEFECT", "UNVERIFIED"]
 RepairFn = Callable[..., AtherisHarnessSpec]
 
@@ -107,14 +106,8 @@ def run_self_healing_repair_loop(
         # Validate the current candidate purely with static checks (no
         # subprocess execution): structure against the AST and behaviour against
         # the baseline regression guard.
-        try:
-            static = validate_harness_spec(current_spec)
-            static_violations: list[str] = list(
-                getattr(static, "violations", None) or []
-            )
-        except Exception:
-            static = None
-            static_violations = []
+        static = validate_harness_spec(current_spec)
+        static_violations = list(static.issues)
 
         audit = audit_harness_regression(baseline_spec, current_spec)
         audit_violations: list[str] = list(
@@ -123,7 +116,7 @@ def run_self_healing_repair_loop(
 
         violations: list[str] = [*static_violations, *audit_violations]
 
-        if static is not None and getattr(static, "passed", False) and not violations:
+        if static is not None and static.is_valid and not violations:
             static_status = "CLEAN"
             break
 

@@ -134,7 +134,6 @@ def run_target_pipeline(
     max_repairs: int = 6,
     use_llm_triage: bool = True,
     resume_checkpoints: bool = True,
-    preflight_timeout: int = 20,
     max_target_cost_usd: float | None = None,
     csv_logger: RunMetricsCSVLogger | None = None,
     kb: AtherisKnowledgeBase | None = None,
@@ -294,8 +293,7 @@ def run_target_pipeline(
             harness_dir,
             stage_configs["repair"],
             kb=kb,
-            max_attempts=max_repairs,
-            preflight_timeout=preflight_timeout,
+            max_repairs=max_repairs,
             cost_tracker=GLOBAL_COST_TRACKER,
             lm_override=repair_lm,
             event_callback=_repair_event,
@@ -313,7 +311,7 @@ def run_target_pipeline(
         duration = time.monotonic() - started
         final_spec = repair_result.final_spec
         ast_validation = validate_harness_spec(final_spec)
-        static_status = "passed" if ast_validation.is_valid else "failed"
+        static_status = repair_result.final_status
         static_checks_passed = 1 if ast_validation.is_valid else 0
         static_checks_failed = 0 if ast_validation.is_valid else len(ast_validation.issues) or 1
         static_checks_skipped = 0
