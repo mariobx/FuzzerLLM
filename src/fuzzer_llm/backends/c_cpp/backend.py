@@ -75,6 +75,11 @@ class _BaseCCppBackend:
             )
         else:
             std_flag = "-std=c++17" if self.language == "cpp" else "-std=c11"
+            include_flags: list[str] = []
+            hdr_path = (src_dir / spec.target_import_or_header).resolve()
+            if hdr_path.parent.is_dir() and hdr_path.parent != src_dir.resolve():
+                include_flags.extend(["-I", str(hdr_path.parent)])
+            include_flags.extend(["-I", str(src_dir)])
             cmd = [
                 cc_bin,
                 "-fsyntax-only",
@@ -82,8 +87,7 @@ class _BaseCCppBackend:
                 "-Wall",
                 "-Wextra",
                 "-fno-color-diagnostics",
-                "-I",
-                str(src_dir),
+                *include_flags,
                 str(harness_path),
             ]
             t0 = time.monotonic()
