@@ -154,6 +154,27 @@ flowchart TD
 | `M38` | [`M38_differential_oracle_verifier.md`](M38_differential_oracle_verifier.md) | Static oracle strength & anti-tautology auditor (local model built) | `[x]` |
 | `M39` | [`M39_cpp_macro_context.md`](M39_cpp_macro_context.md) | Header-only C++ macro/template/call-site context extractor (local model built) | `[x]` |
 | `M40` | [`M40_wire_m37_m39_pipeline.md`](M40_wire_m37_m39_pipeline.md) | Wire `M37`–`M39` into `multilang_pipeline.py` (local model patched) | `[x]` |
+| `M41` | [`M41_sarif_loader.md`](M41_sarif_loader.md) | SARIF 2.1.0 importer & sink prioritizer (`sarif_loader.py`) | `[x]` |
+| `M42` | [`M42_blocker_analyzer.md`](M42_blocker_analyzer.md) | Fuzz Introspector–style static blocker analyzer (`blocker_analyzer.py`) | `[x]` |
+| `M43` | [`M43_sink_scanner.md`](M43_sink_scanner.md) | Multi-lang dangerous sink scanner (`sink_scanner.py`) | `[x]` |
+| `M44` | [`M44_sarif_exporter.md`](M44_sarif_exporter.md) | SARIF 2.1.0 exporter (`sarif_exporter.py`, NYX built) | `[x]` |
+| `M45` | [`M45_tests_m41_m44.md`](M45_tests_m41_m44.md) | Unit tests for `M41`–`M44` (`tests/test_m41_m44.py`, NYX built) | `[x]` |
+| `M46` | [`M46_corpus_deduper.md`](M46_corpus_deduper.md) | SHA-256 + 3-byte Jaccard static corpus deduplicator (`corpus_deduper.py`) | `[x]` |
+| `M47` | [`M47_ci_templates.md`](M47_ci_templates.md) | ClusterFuzzLite & GitLab CI pack (`ci_templates.py`) | `[x]` |
+| `M48` | [`M48_libafl_scaffold.md`](M48_libafl_scaffold.md) | AFL++ CmpLog & LibAFL scaffold (`libafl_scaffold.py`) | `[x]` |
+| `M49` | [`M49_false_crash_guard.md`](M49_false_crash_guard.md) | Static false-positive crash guard (`false_crash_guard.py`, 100% cov) | `[x]` |
+| `M50` | [`M50_tests_m46_m49.md`](M50_tests_m46_m49.md) | Unit tests for `M46`–`M49` (`tests/test_m46_m49.py`, 29 tests) | `[x]` |
+| `M51` | [`M51_reachability.md`](M51_reachability.md) | Call-graph BFS reachability & complexity scorer (`reachability.py`) | `[x]` |
+| `M52` | [`M52_repro_packager.md`](M52_repro_packager.md) | Deterministic SHA-256 checksums & `reproduce.md` (`repro_packager.py`) | `[x]` |
+| `M53` | [`M53_audit_cmd.md`](M53_audit_cmd.md) | `fuzzerllm audit <run_dir>` CLI subcommand (`audit_cmd.py`) | `[x]` |
+| `M54` | [`M54_diff_cmd.md`](M54_diff_cmd.md) | `fuzzerllm diff <run_a> <run_b>` CLI subcommand (`diff_cmd.py`) | `[x]` |
+| `M55` | [`M55_tests_m51_m54.md`](M55_tests_m51_m54.md) | Unit tests for `M51`–`M54` (`tests/test_m51_m54.py`) | `[x]` |
+| `M56` | [`M56_html_report.md`](M56_html_report.md) | Standalone offline XSS-escaped HTML report (`html_report.py`, NYX built) | `[x]` |
+| `M56b` | [`M56b_oss_fuzz_compliance.md`](M56b_oss_fuzz_compliance.md) | Strict Google OSS-Fuzz PR compliance validator (`oss_fuzz_compliance.py`) | `[x]` |
+| `M57` | — | Wire `M41`–`M56b` into `app.py`, `fuzz_cmd.py`, `multilang_pipeline.py` (local model patched) | `[x]` |
+| `M58` | [`M58_tests_m56_m57.md`](M58_tests_m56_m57.md) | Integration tests for HTML report, OSS-Fuzz compliance & CLI (`test_m56_m57.py`, NYX built) | `[x]` |
+| `M59` | — | Round 10 live sweep (`pico`, `cjson`, `httparse` `q=100.0`, `gjson`, `audit`, `diff`, `compliant: true`) | `[x]` |
+| `M60` | — | 60-milestone capstone gate: `337 passed`, `86.27%` cov, `ruff`, `JS`, `doctor`, wheel `133` files, audits `CLEAN` | `[x]` |
 
 ---
 

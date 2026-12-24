@@ -66,3 +66,15 @@ Added 2 brand-new unseen real-world HTTP parser repos (`picohttpparser` C, `http
 - **R9 Aggregate (21 targets):** **`16/21` GOLD (`76.2%`), `18/21` CLEAN (`85.7%`), `14/21` first-pass (`66.7%`)**
 - **Unseen HTTP parsers:** `picohttpparser` **`3/3` GOLD** · `httparse` **`3/3` GOLD (`0-rep` × 3)**
 - **Local-model-authored `M37`–`M40`:** `unsloth/ornith` authored and self-fixed `seed_generator.py` (`96%` cov), `oracle_auditor.py` (`98%` cov), `cpp_context.py` (`87%` cov), `tests/test_m37_m39.py`, and applied 11 JSON patches to wire `multilang_pipeline.py` (verified live on `picohttpparser`: `GOLD q=90.0`, 0-rep, `13.5s`, 12 merged HTTP seeds + `oracle_audit`).
+
+## Round 10 (`M59`–`M60`) — Full 60-Milestone Capstone (Ananke + NYX, OSS-Fuzz Compliant)
+
+All `M41`–`M58` modules, tests, and wiring patches were authored and self-fixed by local models (`unsloth/ornith` on Ananke + `nyx/gemma-4-26B-A4B-it` on NYX) with `0` direct host code edits.
+
+- **Live R10 `unsloth/ornith` results:**
+  - `cjson` (`--oracle-mode roundtrip --html-report`): **GOLD `q=85.0` (0-rep, `10.5s`)**
+  - `gjson` (`--html-report`): **GOLD `q=85.0` (0-rep, `10.4s`)**
+  - `httparse` (Rust): **GOLD `q=100.0` (`rep=1`, `73.2s`)**
+  - `picohttpparser` (`--html-report --ci-pack --export-sarif`): `oss_fuzz_compliance.json` **`{"compliant": true, "issues": []}`**, plus `checksums.json`, `reproduce.md`, `.github/workflows/clusterfuzzlite.yml`, `report.html`, `pico.sarif`
+- **Live CLI verification:** `fuzzerllm audit` (`audit_pico.sarif`) and `fuzzerllm diff` (Markdown table comparing `pico` vs `cjson`) both verified live.
+- **M60 Final Gate:** `ruff check src tests` clean · **`337 passed in 9.50s`, `86.27%` coverage** · `node --check` clean (4 JS modules) · `fuzzerllm doctor` `8/8 [OK]` · wheel `133` files (`25` KB) · all grep audits `CLEAN`.

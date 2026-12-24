@@ -2,6 +2,8 @@
 
 import typer
 
+from fuzzer_llm.cli.audit_cmd import audit_command
+from fuzzer_llm.cli.diff_cmd import diff_command
 from fuzzer_llm.cli.doctor_cmd import doctor_command
 from fuzzer_llm.cli.fuzz_cmd import fuzz_command
 from fuzzer_llm.cli.rank_cmd import rank_command
@@ -16,6 +18,8 @@ app.command("fuzz")(fuzz_command)
 app.command("rank")(rank_command)
 app.command("view")(view_command)
 app.command("doctor")(doctor_command)
+app.command("audit")(audit_command)
+app.command("diff")(diff_command)
 
 
 def main() -> None:

@@ -105,7 +105,7 @@ def test_multilang_batch_synthesizes_repairs_and_exports_c_bundle(tmp_path: Path
     assert (bundle / "fuzz_target.c").is_file()
     assert (bundle / "build.sh").is_file()
     assert (bundle / "run.sh").is_file()
-    assert (bundle / "seeds" / "seed_000.bin").is_file()
+    assert any((bundle / "seeds").glob("seed_*.bin"))
     assert (bundle / "reports" / "static_checks.json").is_file()
     assert (bundle / "reports" / "repair_history.json").is_file()
     assert (out_dir / "target_ranking.json").is_file()

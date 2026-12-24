@@ -39,12 +39,16 @@ def render_project_yaml(
         "# Auto-generated OSS-Fuzz project.yaml scaffold (static-only, no execution)",
         f"homepage: \"{homepage}\"",
         f"main_repo: \"{main_repo}\"",
+        "primary_contact: \"security@example.com\"",
+        "auto_ccs: []",
         "language: " + lang,
         "sanitizers:",
         sanitizers_yaml,
+        "  # memory (for c/c++)",
         "fuzzing_engines:",
         "  - libfuzzer",
-        "  # afl (optional secondary engine)",
+        "  - afl",
+        "  - honggfuzz",
         "",
     ]
     return "\n".join(lines)
@@ -122,7 +126,13 @@ def render_oss_fuzz_build_sh(
     else:
         lines.append(f"# Unknown language '{lang}' — add custom build steps here.")
 
-    lines.append("")
+    lines += [
+        "",
+        "# Optional dictionary and seed corpus",
+        "[ -f fuzz.dict ] && cp fuzz.dict $OUT/.dict",
+        "[ -d seeds ] && zip -j $OUT/_seed_corpus.zip seeds/*",
+        "",
+    ]
     return "\n".join(lines)
 
 

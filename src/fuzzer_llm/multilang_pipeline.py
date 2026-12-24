@@ -25,14 +25,20 @@ from fuzzer_llm.backends import get_backend, load_all_backends
 from fuzzer_llm.backends.base import EmittedFile, LanguageBackend
 from fuzzer_llm.cost_tracker import GLOBAL_COST_TRACKER, PipelineCostTracker
 from fuzzer_llm.export.bundle_exporter import export_bundle
+from fuzzer_llm.export.repro_packager import write_bundle_checksums, write_reproduce_guide
+from fuzzer_llm.ingestion.blocker_analyzer import analyze_fuzz_blockers
 from fuzzer_llm.ingestion.ckg_builder import CodeKnowledgeGraph, SymbolNode, UsageSnippet, build_ckg
 from fuzzer_llm.ingestion.constraints import analyze_target_constraints
+from fuzzer_llm.ingestion.corpus_deduper import dedupe_and_minimize_seeds
 from fuzzer_llm.ingestion.cpp_context import extract_cpp_header_context
 from fuzzer_llm.ingestion.dict_miner import merge_dict_tokens, mine_dict_tokens
 from fuzzer_llm.ingestion.filters import filter_symbols
 from fuzzer_llm.ingestion.ranker import RankedTarget, load_ranking_weights, rank_symbols, write_ranking_outputs
+from fuzzer_llm.ingestion.reachability import analyze_reachability
+from fuzzer_llm.ingestion.sarif_loader import compute_sarif_boost, load_sarif_findings
 from fuzzer_llm.ingestion.scanner import LanguageId, discover_source_files
 from fuzzer_llm.ingestion.seed_generator import generate_format_seeds, merge_seeds
+from fuzzer_llm.ingestion.sink_scanner import scan_dangerous_sinks, summarize_sinks
 from fuzzer_llm.ir.harness_spec import HarnessSpec, SeedInputSpec
 from fuzzer_llm.ir.static_checks import StaticAuditReport
 from fuzzer_llm.kb.kb_loader import load_language_kb
@@ -40,7 +46,9 @@ from fuzzer_llm.logging_config import RunMetricsCSVLogger
 from fuzzer_llm.pipeline_events import GLOBAL_EVENT_BUS
 from fuzzer_llm.prompt_loader import parse_llm_json
 from fuzzer_llm.system_config import SYSTEM_CONFIG, StageLLMConfig
+from fuzzer_llm.verification.false_crash_guard import check_false_crash_risks
 from fuzzer_llm.verification.oracle_auditor import audit_harness_oracles
+from fuzzer_llm.verification.oss_fuzz_compliance import validate_oss_fuzz_bundle
 from fuzzer_llm.verification.quality_scorer import score_harness_quality
 from fuzzer_llm.verification.regression_guard import audit_spec_regression
 from fuzzer_llm.verification.static_engine import verify_spec_statically
@@ -632,7 +640,9 @@ def run_multilang_target(
     constraints = analyze_target_constraints(symbol, ckg, src_dir)
     constraint_block = constraints.format_prompt_block()
     oracle_note = _format_oracle_note(oracle_mode, constraints.roundtrip_pair)
-    extra_ctx_parts = [p for p in (constraint_block, oracle_note) if p]
+    blocker_report = analyze_fuzz_blockers(symbol)
+    blocker_block = blocker_report.format_prompt_block()
+    extra_ctx_parts = [p for p in (constraint_block, oracle_note, blocker_block) if p]
     extra_block = "\n".join(extra_ctx_parts)
     if extra_block:
         helper_ctx = f"{helper_ctx}\n\n{extra_block}".strip()
@@ -742,6 +752,7 @@ def run_multilang_target(
     )
     gen_seeds = generate_format_seeds(symbol, constraints)
     merged_seeds = [SeedInputSpec.model_validate(s) if isinstance(s, dict) else s for s in merge_seeds(best_spec.seed_inputs, gen_seeds)]
+    merged_seeds = [SeedInputSpec.model_validate(s) for s in dedupe_and_minimize_seeds([s.model_dump(mode="json") for s in merged_seeds])]
     best_spec = best_spec.model_copy(update={"seed_inputs": merged_seeds})
     code_text = "\n".join(
         ef.content
@@ -750,6 +761,9 @@ def run_multilang_target(
     )
     qscore = score_harness_quality(best_spec, code_text, best_report, constraints)
     oracle_audit = audit_harness_oracles(symbol.language, code_text, roundtrip_pair=constraints.roundtrip_pair, target_callable=symbol.qualname)
+    sink_summary = summarize_sinks(scan_dangerous_sinks(symbol.language, symbol.source_code or ""))
+    reach = analyze_reachability(symbol, ckg)
+    fc_risks = check_false_crash_risks(symbol.language, code_text)
     tier, tier_reasons = _grade_quality_tier(best_spec, best_report)
     cost_summary = tracker.get_target_summary() if hasattr(tracker, "get_target_summary") else {}
     export_bundle(
@@ -762,10 +776,16 @@ def run_multilang_target(
         triage_payload={"strategy": best_spec.strategy, "priority_score": ranked.priority_score},
         repair_history=repair_history,
         cost_summary=cost_summary,
-        quality_score={**qscore.model_dump(mode="json"), "oracle_audit": oracle_audit.model_dump(mode="json")},
+        quality_score={**qscore.model_dump(mode="json"), "oracle_audit": oracle_audit.model_dump(mode="json"), "sink_summary": sink_summary, "reachability": reach.model_dump(mode="json"), "false_crash_risks": [r.model_dump(mode="json") for r in fc_risks], "blockers": blocker_report.model_dump(mode="json")},
         oracle_mode=oracle_mode,
         constraints_block=constraint_block,
     )
+    write_reproduce_guide(bundle_dir, symbol.target_id, symbol.language, engine)
+    oss_fuzz_rep = validate_oss_fuzz_bundle(bundle_dir, symbol.language)
+    (bundle_dir / "reports" / "oss_fuzz_compliance.json").write_text(
+        json.dumps(oss_fuzz_rep.model_dump(mode="json"), indent=2) + "\n", encoding="utf-8"
+    )
+    write_bundle_checksums(bundle_dir)
     elapsed = round(time.monotonic() - t0, 2)
     summary = MultilangTargetSummary(
         target_id=symbol.target_id,
@@ -848,6 +868,7 @@ def run_multilang_batch(
     engine_override: str | None = None,
     oracle_mode: str = "auto",
     min_score: float = 0.0,
+    sarif_path: Path | None = None,
     limit: int | None = None,
     all_targets: bool = False,
     ranking_weights_path: Path | None = None,
@@ -869,6 +890,17 @@ def run_multilang_batch(
     )
     weights = load_ranking_weights(ranking_weights_path)
     write_ranking_outputs(run_root_dir, ranked, rejected, weights, str(src_dir))
+    if sarif_path is not None:
+        sarif_findings = load_sarif_findings(sarif_path)
+        ranked = sorted(
+            ranked,
+            key=lambda target: (
+                target.priority_score + compute_sarif_boost(ckg.symbols[target.target_id], sarif_findings)[0]
+                if target.target_id in ckg.symbols
+                else target.priority_score
+            ),
+            reverse=True,
+        )
     for rej in rejected:
         update_run_metadata_index(run_root_dir, filtered_entry=rej)
 

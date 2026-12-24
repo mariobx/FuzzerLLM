@@ -18,6 +18,9 @@ from fuzzer_llm.cli.resume import (
     save_run_manifest,
 )
 from fuzzer_llm.cost_tracker import GLOBAL_COST_TRACKER, CostBudgetExceededError
+from fuzzer_llm.export.ci_templates import write_ci_pack
+from fuzzer_llm.export.html_report import write_html_report
+from fuzzer_llm.export.sarif_exporter import collect_audit_sarif_items, write_sarif_report
 from fuzzer_llm.logging_config import RunMetricsCSVLogger, configure_pipeline_logging
 from fuzzer_llm.main_pipeline_orchestrator import run_target_pipeline
 from fuzzer_llm.main_pipeline_orchestrator import run_target_pipeline as _DEFAULT_LEGACY_ORCHESTRATOR
@@ -143,6 +146,10 @@ def fuzz_command(
     ),
     max_repairs: int = typer.Option(6, "--max-repairs", help="Repair loop attempt cap."),
     oracle_mode: str = typer.Option("auto", "--oracle-mode", help="Oracle synthesis mode: auto, crash-only, roundtrip, differential."),
+    export_sarif: Path | None = typer.Option(None, "--export-sarif", help="Write SARIF 2.1.0 report path."),  # noqa: B008
+    html_report: bool = typer.Option(False, "--html-report", help="Write standalone offline report.html inside run dir."),
+    ci_pack: bool = typer.Option(False, "--ci-pack", help="Write ClusterFuzzLite & GitLab CI templates inside run dir."),
+    sarif_input: Path | None = typer.Option(None, "--sarif", help="Optional SARIF 2.1.0 input to prioritize flagged sinks."),  # noqa: B008
     limit: int | None = typer.Option(None, "--limit", "-n", help="Max targets to process."),
     smell: bool = typer.Option(False, "--smell", help="Only smelly targets."),
     smell_threshold: float = typer.Option(65.0, "--smell-threshold", help="Maintainability cutoff."),
@@ -289,6 +296,7 @@ def fuzz_command(
                     max_repairs=max_repairs,
                     oracle_mode=oracle_mode,
                     resume_checkpoints=resumed,
+                    sarif_path=sarif_input,
                     completed_ids=completed_ids,
                     csv_logger=csv_logger,
                     lm_overrides=lm_overrides,
@@ -304,6 +312,15 @@ def fuzz_command(
                     f"err={s.error_count} warn={s.warning_count} repairs={s.repair_attempts} "
                     f"({s.elapsed_seconds:.1f}s)"
                 )
+            if html_report:
+                report_path = write_html_report(run_root_dir)
+                typer.echo(f"Wrote HTML report: {report_path}")
+            if export_sarif is not None:
+                sarif_path = write_sarif_report(export_sarif, collect_audit_sarif_items(run_root_dir))
+                typer.echo(f"Wrote SARIF report: {sarif_path}")
+            if ci_pack and summaries:
+                write_ci_pack(run_root_dir, summaries[0].language, summaries[0].slug)
+                typer.echo("Wrote CI templates into run dir.")
         else:
             candidates, filtered_records = discover_targets(
                 repo_dir,
