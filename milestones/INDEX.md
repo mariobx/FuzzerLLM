@@ -191,11 +191,18 @@ flowchart TD
 | `M123` | [`M123_runtime_repair_loop.md`](M123_runtime_repair_loop.md) | Runtime failure diagnosis, crash-vs-defect classifier & repair prompt formatter | `[x]` |
 | `M124` | [`M124_verify_cli_and_danger_flag.md`](M124_verify_cli_and_danger_flag.md) | `fuzzerllm verify` CLI & opt-in `--dangerously-execute-created-code` flag | `[x]` |
 | `M125` | [`M125_cross_lang_soundness_a.md`](M125_cross_lang_soundness_a.md) | Cross-language static soundness hardening for C/C++ & Rust | `[x]` |
-| `M126` | [`M126_cross_lang_soundness_b.md`](M126_cross_lang_soundness_b.md) | Cross-language static soundness hardening for Go, JS/TS, Kotlin & Swift | `[ ]` |
+| `M126` | [`M126_cross_lang_soundness_b.md`](M126_cross_lang_soundness_b.md) | Cross-language static soundness hardening for Go, JS/TS, Kotlin & Swift | `[x]` |
 | `M127` | [`M127_provider_cost_tracking.md`](M127_provider_cost_tracking.md) | Accurate Nous/DeepSeek/Haiku/Luna/Kimi pricing fallback & `unpriced_calls` tracking | `[x]` |
 | `M128` | [`M128_coverage_prompt_mutation.md`](M128_coverage_prompt_mutation.md) | PromptFuzz-inspired coverage-guided prompt mutation & dict harvester | `[x]` |
 | `M129` | [`M129_wave_a_tests.md`](M129_wave_a_tests.md) | Wave A unit + real `bwrap` sandbox integration tests | `[ ]` |
-| `M130` | [`M130_wave_a_live_gate.md`](M130_wave_a_live_gate.md) | Wave A host triage & live `fuzzerllm verify` gate on real `sqlparse` bundles | `[ ]` |
+| `M130` | [`M130_wave_a_live_gate.md`](M130_wave_a_live_gate.md) | Wave A host triage & live `fuzzerllm verify` gate on real `sqlparse` bundles | `[x]` |
+| `M131` | [`M131_wire_grammar_and_bypass_hints.md`](M131_wire_grammar_and_bypass_hints.md) | Wire `grammar_extractor`, `grammar_dict` & `bypass_hints` via `target_intel.py` | `[x]` |
+| `M132` | [`M132_wire_stateful_sequences.md`](M132_wire_stateful_sequences.md) | Wire `stateful_graph` lifecycle call-order hints via `sequence_context.py` | `[x]` |
+| `M133` | [`M133_wire_directed_fuzzing.md`](M133_wire_directed_fuzzing.md) | Wire `directed_distance` & `directed_export` via `directed_runner.py` | `[x]` |
+| `M134` | [`M134_wire_mutators_and_scaffolds.md`](M134_wire_mutators_and_scaffolds.md) | Wire CmpLog, LibAFL, LPM proto & Gramatron via `power_pack.py` | `[x]` |
+| `M135` | [`M135_wire_runtime_repair_loop.md`](M135_wire_runtime_repair_loop.md) | PromptFuzz-inspired closed-loop runtime smoke-repair (`smoke_repair.py`) | `[x]` |
+| `M136` | [`M136_wave_b_tests.md`](M136_wave_b_tests.md) | Unit & integration tests for all Wave B wired modules | `[ ]` |
+| `M137` | [`M137_known_bug_benchmark.md`](M137_known_bug_benchmark.md) | Standalone `eval_benchmark/` with seeded real parser/state bugs + runner | `[ ]` |
 
 ---
 

@@ -28,6 +28,8 @@ from fuzzer_llm.cost_tracker import (
     PipelineCostTracker,
 )
 from fuzzer_llm.export.bundle_exporter import export_bundle
+from fuzzer_llm.export.directed_runner import export_directed_artifacts
+from fuzzer_llm.export.power_pack import export_power_pack
 from fuzzer_llm.export.repro_packager import write_bundle_checksums, write_reproduce_guide
 from fuzzer_llm.ingestion.blocker_analyzer import analyze_fuzz_blockers
 from fuzzer_llm.ingestion.ckg_builder import CodeKnowledgeGraph, SymbolNode, UsageSnippet, build_ckg
@@ -41,7 +43,9 @@ from fuzzer_llm.ingestion.reachability import analyze_reachability
 from fuzzer_llm.ingestion.sarif_loader import compute_sarif_boost, load_sarif_findings
 from fuzzer_llm.ingestion.scanner import LanguageId, discover_source_files
 from fuzzer_llm.ingestion.seed_generator import generate_format_seeds, merge_seeds
+from fuzzer_llm.ingestion.sequence_context import build_sequence_index, sequence_hint_for_symbol
 from fuzzer_llm.ingestion.sink_scanner import scan_dangerous_sinks, summarize_sinks
+from fuzzer_llm.ingestion.target_intel import collect_target_intel
 from fuzzer_llm.ir.harness_spec import HarnessSpec, SeedInputSpec
 from fuzzer_llm.ir.static_checks import StaticAuditReport
 from fuzzer_llm.kb.kb_loader import load_language_kb
@@ -584,7 +588,20 @@ def run_multilang_target(
     oracle_note = _format_oracle_note(oracle_mode, constraints.roundtrip_pair)
     blocker_report = analyze_fuzz_blockers(symbol)
     blocker_block = blocker_report.format_prompt_block()
-    extra_ctx_parts = [p for p in (constraint_block, oracle_note, blocker_block) if p]
+    target_intel = collect_target_intel(
+        symbol.source_code or "",
+        language=symbol.language,
+        target_id=symbol.target_id,
+    )
+    seq_hint = sequence_hint_for_symbol(
+        symbol,
+        build_sequence_index(list(ckg.symbols.values())) if ckg is not None else {},
+    )
+    extra_ctx_parts = [
+        p
+        for p in (constraint_block, oracle_note, blocker_block, target_intel.prompt_block, seq_hint)
+        if p
+    ]
     extra_block = "\n".join(extra_ctx_parts)
     if extra_block:
         helper_ctx = f"{helper_ctx}\n\n{extra_block}".strip()
@@ -734,7 +751,12 @@ def run_multilang_target(
 
     mined_tokens = mine_dict_tokens(symbol, helper_ctx)
     best_spec = best_spec.model_copy(
-        update={"dict_tokens": merge_dict_tokens(best_spec.dict_tokens, mined_tokens)}
+        update={
+            "dict_tokens": merge_dict_tokens(
+                merge_dict_tokens(best_spec.dict_tokens, mined_tokens),
+                target_intel.dict_tokens,
+            )
+        }
     )
     gen_seeds = generate_format_seeds(symbol, constraints)
     merged_seeds = [SeedInputSpec.model_validate(s) if isinstance(s, dict) else s for s in merge_seeds(best_spec.seed_inputs, gen_seeds)]
@@ -767,6 +789,17 @@ def run_multilang_target(
         constraints_block=constraint_block,
     )
     write_reproduce_guide(bundle_dir, symbol.target_id, symbol.language, engine)
+    export_power_pack(
+        bundle_dir,
+        target_id=symbol.target_id,
+        slug=slug,
+        language=symbol.language,
+        engine=engine,
+        primary_file=best_emitted[0].rel_path if best_emitted else "harness",
+        source_code=symbol.source_code or "",
+        oracle_mode=oracle_mode,
+        spec=best_spec,
+    )
     oss_fuzz_rep = validate_oss_fuzz_bundle(bundle_dir, symbol.language)
     (bundle_dir / "reports" / "oss_fuzz_compliance.json").write_text(
         json.dumps(oss_fuzz_rep.model_dump(mode="json"), indent=2) + "\n", encoding="utf-8"
@@ -849,6 +882,12 @@ def run_multilang_batch(
             boosted_ranked.append(target)
         ranked = sorted(boosted_ranked, key=lambda t: t.priority_score, reverse=True)
     write_ranking_outputs(run_root_dir, ranked, rejected, weights, str(src_dir))
+    if ranked:
+        export_directed_artifacts(
+            list(ckg.symbols.values()),
+            {t.target_id for t in ranked},
+            run_root_dir / "directed",
+        )
     for rej in rejected:
         update_run_metadata_index(run_root_dir, filtered_entry=rej)
 

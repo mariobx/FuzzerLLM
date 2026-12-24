@@ -1,12 +1,8 @@
-"""Power-Pack Bundle Exporter.
-
-Wraps the static scaffold generators (CmpLog, LibAFL, Proto, custom
-mutators, and build indexers) into a single call that emits optional
-advanced fuzzing artifacts inside ``<bundle_dir>/power_pack/``.
-"""
+"""Power-pack bundle exporter wrapping static scaffold generators."""
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -26,29 +22,18 @@ from fuzzer_llm.export.libafl_scaffold import (
     render_libafl_cargo_toml,
 )
 from fuzzer_llm.export.proto_mutator import render_proto_schema
+from fuzzer_llm.ingestion.grammar_extractor import extract_grammar_from_source
 
 __all__ = ["export_power_pack"]
 
 _POWER_PACK_DIR = "power_pack"
 
 
-def _write_text(path: Path, content: str) -> str:
-    """Write text to path, creating parents, and return the relative path."""
+def _write_text(bundle_dir: Path, rel_name: str, content: str) -> str:
+    path = bundle_dir / _POWER_PACK_DIR / rel_name
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(content, encoding="utf-8")
-    return str(path.relative_to(path.parents[0]))
-
-
-def _extract_grammar(source_code: str) -> Any | None:
-    """Best-effort grammar extraction from source code without execution."""
-    try:
-        from fuzzer_llm.ingestion.grammar_extractor import (
-            extract_grammar_from_source,
-        )
-
-        return extract_grammar_from_source(source_code)
-    except Exception:
-        return None
+    return f"{_POWER_PACK_DIR}/{rel_name}"
 
 
 def export_power_pack(
@@ -61,13 +46,13 @@ def export_power_pack(
     primary_file: str,
     source_code: str = "",
     oracle_mode: str = "auto",
+    spec: Any = None,
 ) -> dict[str, str]:
-    """Write optional advanced fuzzing scaffolds into bundle_dir/power_pack/.
+    """Write optional advanced fuzzing scaffolds into ``bundle_dir/power_pack/``.
 
-    Returns {artifact_name: relative_path_str}.
+    Returns ``{artifact_name: relative_path_str}``.
     """
     bundle_dir = Path(bundle_dir)
-    power_pack_dir = bundle_dir / _POWER_PACK_DIR
     artifacts: dict[str, str] = {}
 
     manifest = render_harness_manifest(
@@ -79,103 +64,74 @@ def export_power_pack(
         oracle_mode=oracle_mode,
     )
     artifacts["manifest.json"] = _write_text(
-        power_pack_dir / "manifest.json", manifest.model_dump_json(indent=2)
+        bundle_dir,
+        "manifest.json",
+        json.dumps(manifest, indent=2, sort_keys=True) + "\n",
     )
 
     if language in {"c", "cpp"}:
         artifacts["afl_cmplog.sh"] = _write_text(
-            power_pack_dir / "afl_cmplog.sh",
+            bundle_dir,
+            "afl_cmplog.sh",
             render_afl_cmplog_sh(primary_file, slug, language=language),
+        )
+        artifacts["CMakeLists.txt"] = _write_text(
+            bundle_dir,
+            "CMakeLists.txt",
+            render_cmake_fuzz_targets([slug]),
         )
 
     if language in {"rust", "c", "cpp"}:
-        crate_name = f"{slug}-libafl"
         artifacts["Cargo.libafl.toml"] = _write_text(
-            power_pack_dir / "Cargo.libafl.toml",
-            render_libafl_cargo_toml(crate_name, slug),
+            bundle_dir,
+            "Cargo.libafl.toml",
+            render_libafl_cargo_toml(f"{slug}-libafl", slug),
         )
 
-    grammar = _extract_grammar(source_code)
-    if grammar is not None:
-        try:
+    if language == "rust":
+        artifacts["Cargo.toml"] = _write_text(
+            bundle_dir,
+            "Cargo.toml",
+            render_cargo_fuzz_manifest(slug, [slug]),
+        )
+    elif language == "go":
+        artifacts["go.mod"] = _write_text(
+            bundle_dir,
+            "go.mod",
+            render_go_mod(f"example.com/{slug}"),
+        )
+
+    if source_code.strip():
+        grammar = extract_grammar_from_source(
+            source_code,
+            language=language,
+            target_id=target_id,
+        )
+        if grammar.rules:
             automaton = build_grammar_automaton(grammar)
             artifacts["grammar_automaton.json"] = _write_text(
-                power_pack_dir / "grammar_automaton.json",
-                __import__("json").dumps(automaton, indent=2, sort_keys=True),
+                bundle_dir,
+                "grammar_automaton.json",
+                json.dumps(automaton, indent=2, sort_keys=True) + "\n",
             )
-        except Exception:
-            pass
-
-    if language == "python":
-        tokens: list[str] = []
-        try:
-            from fuzzer_llm.ingestion.grammar_extractor import (
-                extract_grammar_from_source,
-            )
-
-            extracted = extract_grammar_from_source(source_code)
-            if extracted is not None:
-                terminals = getattr(extracted, "terminals", None)
-                if terminals:
-                    tokens = [str(t) for t in terminals]
-        except Exception:
-            tokens = []
-        if tokens:
+        tokens = [str(t) for t in grammar.terminals]
+        if tokens and spec is not None:
             artifacts["mutator.proto"] = _write_text(
-                power_pack_dir / "mutator.proto",
-                render_proto_schema(
-                    __import__(
-                        "fuzzer_llm.ir.harness_spec", fromlist=["HarnessSpec"]
-                    ).HarnessSpec(target_id=target_id, strategy=slug),
-                    grammar,
-                ),
+                bundle_dir,
+                "mutator.proto",
+                render_proto_schema(spec, grammar),
             )
+        if tokens and language == "python":
             artifacts["mutator.py"] = _write_text(
-                power_pack_dir / "mutator.py",
+                bundle_dir,
+                "mutator.py",
                 render_aflpp_python_mutator(tokens),
             )
-    elif language == "c":
-        tokens = []
-        try:
-            from fuzzer_llm.ingestion.grammar_extractor import (
-                extract_grammar_from_source,
-            )
-
-            extracted = extract_grammar_from_source(source_code)
-            if extracted is not None:
-                terminals = getattr(extracted, "terminals", None)
-                if terminals:
-                    tokens = [str(t) for t in terminals]
-        except Exception:
-            tokens = []
-        if tokens:
+        elif tokens and language in {"c", "cpp"}:
             artifacts["mutator.c"] = _write_text(
-                power_pack_dir / "mutator.c",
+                bundle_dir,
+                "mutator.c",
                 render_aflpp_c_mutator(tokens),
             )
-
-    try:
-        cmake = render_cmake_fuzz_targets([slug])
-        artifacts["CMakeLists.txt"] = _write_text(
-            power_pack_dir / "CMakeLists.txt", cmake
-        )
-    except Exception:
-        pass
-
-    try:
-        cargo = render_cargo_fuzz_manifest(slug, [slug])
-        artifacts["Cargo.toml"] = _write_text(
-            power_pack_dir / "Cargo.toml", cargo
-        )
-    except Exception:
-        pass
-
-    try:
-        go_mod = render_go_mod(f"example.com/{slug}")
-        artifacts["go.mod"] = _write_text(
-            power_pack_dir / "go.mod", go_mod
-        )
-    except Exception:
-        pass
 
     return artifacts
