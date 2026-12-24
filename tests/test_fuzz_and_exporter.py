@@ -8,7 +8,7 @@ from pathlib import Path
 from fuzzer_llm.intermediate_representation.harness_ast_validator import (
     ASTValidationResult,
 )
-from fuzzer_llm.intermediate_representation.harness_spec import AtherisHarnessSpec
+from fuzzer_llm.intermediate_representation.harness_spec import AtherisHarnessSpec, SeedInputSpec
 from fuzzer_llm.pipeline_events import PipelineEventBus
 from fuzzer_llm.verification_engine.trajectory_exporter import (
     grade_quality_tier,
@@ -19,11 +19,18 @@ from fuzzer_llm.verification_engine.trajectory_exporter import (
 def _make_spec(
     *,
     invariants: list[str] | None = None,
-    seed_inputs: list[str] | None = None,
+    seed_inputs: list[SeedInputSpec] | None = None,
 ) -> AtherisHarnessSpec:
     return AtherisHarnessSpec(
+        target_id="mod:parse",
+        target_import_module="mod",
+        target_callable="parse",
         invariants=invariants if invariants is not None else ["len(data) <= 8"],
-        seed_inputs=seed_inputs if seed_inputs is not None else [],
+        seed_inputs=(
+            seed_inputs
+            if seed_inputs is not None
+            else [SeedInputSpec(name="s1", content_utf8="seed")]
+        ),
     )
 
 

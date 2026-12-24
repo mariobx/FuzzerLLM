@@ -20,7 +20,7 @@ from fuzzer_llm.verification_engine.harness_regression_guard import (
     audit_harness_regression,
 )
 
-KB_EXAMPLES_DIR = Path("references/atheris_kb/02_examples")
+KB_EXAMPLES_DIR = Path("references/kb/python/02_examples")
 
 VALID_BODY = """
     target_fn(fdp.ConsumeInt(3))

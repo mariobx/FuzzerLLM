@@ -62,6 +62,8 @@ class RepairAttemptRecord(BaseModel):
     kb_doc_ids: list[str] = Field(default_factory=list)
     candidate_spec: AtherisHarnessSpec | None = None
     regression_violations: list[str] = Field(default_factory=list)
+    regression_rejected: bool = False
+    cycle_detected: bool = False
     static_status: StaticStatus = "UNVERIFIED"
 
 
@@ -69,9 +71,10 @@ class RepairLoopResult(BaseModel):
     """Final state of a self-healing repair loop run."""
 
     final_spec: AtherisHarnessSpec
-    final_status: StaticStatus
+    final_status: StaticStatus = "CLEAN"
     attempts: list[RepairAttemptRecord] = Field(default_factory=list)
     cycles_detected: int = 0
+    regression_rejections: int = 0
 
 
 def run_self_healing_repair_loop(
@@ -84,7 +87,7 @@ def run_self_healing_repair_loop(
     max_repairs: int = 6,
     cost_tracker: PipelineCostTracker | None = None,
     lm_override: Any = None,
-    repair_fn: RepairFn = repair_harness_spec,
+    repair_fn: RepairFn | None = None,
     event_callback: Callable[[str, dict[str, Any]], None] | None = None,
 ) -> RepairLoopResult:
     """Run the bounded self-healing repair loop for one harness spec.
@@ -93,39 +96,31 @@ def run_self_healing_repair_loop(
     attempt recorded. Stops early on a ``CLEAN`` static status; budget
     overruns propagate.
     """
+    active_repair_fn = repair_fn if repair_fn is not None else repair_harness_spec
     seen_hashes: set[str] = {initial_spec.canonical_hash()}
     baseline_spec = initial_spec
     current_spec = initial_spec
 
     attempts: list[RepairAttemptRecord] = []
     cycles_detected = 0
+    regression_rejections = 0
+    cycle_pending = False
     feedback_extra = ""
     static_status: StaticStatus = "UNVERIFIED"
 
     for attempt in range(1, max_repairs + 1):
-        # Validate the current candidate purely with static checks (no
-        # subprocess execution): structure against the AST and behaviour against
-        # the baseline regression guard.
         static = validate_harness_spec(current_spec)
-        static_violations = list(static.issues)
+        static_violations = [
+            f"{iss.code}: {iss.message}" if hasattr(iss, "code") and hasattr(iss, "message") else str(iss)
+            for iss in static.issues
+        ]
 
-        audit = audit_harness_regression(baseline_spec, current_spec)
-        audit_violations: list[str] = list(
-            getattr(audit, "violations", None) or []
-        )
-
-        violations: list[str] = [*static_violations, *audit_violations]
-
-        if static is not None and static.is_valid and not violations:
+        if static.is_valid and not static_violations:
             static_status = "CLEAN"
             break
 
-        if static is None:
-            static_status = "UNVERIFIED"
-        else:
-            static_status = "HARNESS_DEFECT"
-
-        diagnostic = "\n".join(violations)
+        static_status = "HARNESS_DEFECT"
+        diagnostic = "\n".join(static_violations)
         if feedback_extra:
             diagnostic = diagnostic + "\n" + feedback_extra
 
@@ -150,21 +145,23 @@ def run_self_healing_repair_loop(
             for record in attempts
         ]
 
-        cycle_hit = (
-            next((r for r in reversed(attempts) if r.candidate_spec is None), None)
-            is not None
-        )
+        repair_kwargs: dict[str, Any] = {
+            "cost_tracker": cost_tracker,
+            "lm_override": lm_override,
+        }
+        if cycle_pending:
+            repair_kwargs["cycle_detected"] = True
+            repair_kwargs["temperature_override"] = max(llm_cfg.temperature, 0.5)
 
         try:
-            candidate_spec = repair_fn(
+            candidate_spec = active_repair_fn(
                 current_spec,
                 candidate,
                 diagnostic,
                 kb_context,
                 prior_attempts,
                 llm_cfg,
-                cost_tracker=cost_tracker,
-                lm_override=lm_override,
+                **repair_kwargs,
             )
         except CostBudgetExceededError:
             raise
@@ -184,10 +181,46 @@ def run_self_healing_repair_loop(
                 event_callback("repair_failed", {"attempt": attempt, "error": str(exc)})
             continue
 
-        if candidate_spec.canonical_hash() in seen_hashes:
+        cand_hash = candidate_spec.canonical_hash()
+        is_cycle = cand_hash in seen_hashes
+        if is_cycle:
             cycles_detected += 1
+        cycle_pending = is_cycle
+        seen_hashes.add(cand_hash)
 
-        seen_hashes.add(candidate_spec.canonical_hash())
+        audit = audit_harness_regression(baseline_spec, candidate_spec)
+        audit_violations: list[str] = list(getattr(audit, "violations", None) or [])
+        is_regression = bool(audit_violations) and not getattr(audit, "passed", True)
+        if is_regression:
+            regression_rejections += 1
+            feedback_extra = (
+                "Regression guard rejected weakening patch:\n" + "\n".join(audit_violations)
+            )
+            attempts.append(
+                RepairAttemptRecord(
+                    attempt=attempt,
+                    rejected_spec=current_spec,
+                    diagnostic=diagnostic,
+                    kb_doc_ids=kb_doc_ids,
+                    candidate_spec=candidate_spec,
+                    regression_violations=audit_violations,
+                    regression_rejected=True,
+                    cycle_detected=is_cycle,
+                    static_status="HARNESS_DEFECT",
+                )
+            )
+            if event_callback is not None:
+                event_callback(
+                    "repair_attempt",
+                    {
+                        "attempt": attempt,
+                        "static_status": "HARNESS_DEFECT",
+                        "cycle_detected": is_cycle,
+                        "regression_rejected": True,
+                    },
+                )
+            continue
+
         rejected_spec = current_spec
         current_spec = candidate_spec
         feedback_extra = ""
@@ -199,7 +232,8 @@ def run_self_healing_repair_loop(
                 diagnostic=diagnostic,
                 kb_doc_ids=kb_doc_ids,
                 candidate_spec=candidate_spec,
-                regression_violations=list(audit_violations),
+                regression_violations=audit_violations,
+                cycle_detected=is_cycle,
                 static_status=static_status,
             )
         )
@@ -209,7 +243,7 @@ def run_self_healing_repair_loop(
                 {
                     "attempt": attempt,
                     "static_status": static_status,
-                    "cycle_detected": cycle_hit,
+                    "cycle_detected": is_cycle,
                 },
             )
 
@@ -218,6 +252,7 @@ def run_self_healing_repair_loop(
         final_status=static_status,
         attempts=attempts,
         cycles_detected=cycles_detected,
+        regression_rejections=regression_rejections,
     )
 
 

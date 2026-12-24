@@ -194,7 +194,7 @@ class TestGetLlmKwargs:
         assert "response_format" not in kwargs
         assert kwargs["model"] == "openai/gemma-4-12B-agentic-v2"
         assert kwargs["api_base"] == cfg.nyx_api_base
-        assert kwargs["max_tokens"] == 4096
+        assert kwargs["max_tokens"] == 6144
 
     def test_remote_config_without_keys_omits_them(self):
         c = SystemEnvironmentConfig(openai_api_key=None)

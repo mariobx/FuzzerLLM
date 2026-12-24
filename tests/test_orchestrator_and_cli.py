@@ -79,25 +79,11 @@ def _mock_triage(fuzzable: bool) -> MagicMock:
 
 
 def _mock_repair_result(passed: bool = True) -> SimpleNamespace:
-    preflight = SimpleNamespace(
-        passed=passed,
-        classification="PASS" if passed else "HARNESS_BUG",
-        cov_edges=7,
-    )
     return SimpleNamespace(
         attempts=[SimpleNamespace(number=1)],
-        final_preflight=preflight,
+        final_status="CLEAN" if passed else "HARNESS_DEFECT",
         final_spec=SimpleNamespace(name="spec"),
-    )
-
-
-def _mock_fuzz_result() -> SimpleNamespace:
-    return SimpleNamespace(
-        completed=True,
-        runs=128,
-        cov_edges=11,
-        has_target_bug=False,
-        has_harness_bug=False,
+        cycles_detected=0,
     )
 
 
@@ -110,9 +96,8 @@ class _PipelineMocks:
         spec.model_dump.return_value = {"synthetic": True}
         self.synthesize = MagicMock(return_value=(spec, None))
         self.repair = MagicMock(return_value=_mock_repair_result(passed=passed))
-        self.fuzz = MagicMock(return_value=_mock_fuzz_result())
         self.write_bundle = MagicMock(return_value=Path("/tmp/does/not/exist/traj.json"))
-        self.grade = MagicMock(return_value=("TIER_A", ["fuzz ran"]))
+        self.grade = MagicMock(return_value=("GOLD", ["static clean"]))
 
     def patches(self) -> list:
         mod = "fuzzer_llm.main_pipeline_orchestrator"
@@ -120,8 +105,10 @@ class _PipelineMocks:
             patch(f"{mod}.triage_target", return_value=self.triage),
             patch(f"{mod}.synthesize_harness_spec", self.synthesize),
             patch(f"{mod}.run_self_healing_repair_loop", self.repair),
-            patch(f"{mod}.run_bounded_fuzz", self.fuzz),
-            patch(f"{mod}.validate_harness_spec", MagicMock(return_value={})),
+            patch(
+                f"{mod}.validate_harness_spec",
+                MagicMock(return_value=SimpleNamespace(is_valid=True, issues=[])),
+            ),
             patch(f"{mod}.write_trajectory_bundle", self.write_bundle),
             patch(f"{mod}.grade_quality_tier", self.grade),
         ]
@@ -148,7 +135,6 @@ def test_pipeline_fuzzable_target_creates_exact_four_zone_layout(tmp_path: Path)
             candidate,
             run_root,
             _stage_configs(),
-            fuzz_seconds=1,
             max_repairs=1,
             use_llm_triage=False,
             resume_checkpoints=False,
@@ -157,13 +143,12 @@ def test_pipeline_fuzzable_target_creates_exact_four_zone_layout(tmp_path: Path)
     assert summary.status == "completed"
     assert summary.target_id == candidate.target_id
     assert summary.slug == candidate.slug
-    assert summary.quality_tier == "TIER_A"
-    assert summary.preflight_classification == "PASS"
+    assert summary.quality_tier == "GOLD"
+    assert summary.static_status == "CLEAN"
     assert summary.repair_attempts == 1
-    assert summary.cov_edges == 11
-    assert summary.fuzz_runs == 128
-    assert not summary.has_target_bug
-    assert not summary.has_harness_bug
+    assert summary.static_checks_passed == 1
+    assert summary.static_checks_failed == 0
+    assert summary.static_checks_skipped == 0
 
     target_dir = run_root / candidate.slug
     assert target_dir.is_dir()
@@ -214,7 +199,6 @@ def test_pipeline_filtered_target_defers_directory_creation(tmp_path: Path) -> N
     # Downstream LLM stages never ran for the filtered target.
     mocks.synthesize.assert_not_called()
     mocks.repair.assert_not_called()
-    mocks.fuzz.assert_not_called()
 
 
 def test_save_and_load_run_manifest_round_trip(tmp_path: Path) -> None:

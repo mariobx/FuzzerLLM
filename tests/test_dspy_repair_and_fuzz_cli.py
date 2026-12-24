@@ -138,7 +138,9 @@ def _unpack(result):
 def _fake_pipeline_factory(calls: list):
     def fake_pipeline(*args, **kwargs):
         calls.append((args, kwargs))
-        return TargetExecutionSummary(target_id="m:f", slug="m_f", static_status="completed")
+        return TargetExecutionSummary(
+            target_id="m:f", slug="m_f", status="completed", static_status="CLEAN"
+        )
 
     return fake_pipeline
 
@@ -227,26 +229,32 @@ def test_trajectory_bronze_when_no_repair(tmp_path):
         make_candidate(),
         make_triage(),
         make_spec(),
-        ASTValidationResult(is_valid=True, fdp_calls=["fdp.ConsumeBytes"]),
+        ASTValidationResult(is_valid=True, calls_target=False, fdp_calls=["fdp.ConsumeBytes"]),
         None,
         {"cost_usd": 0.0},
         1.5,
     )
     data = json.loads(Path(bundle_path).read_text())
-    assert data["quality_tier"] == "BRONZE"
+    assert data["quality_tier"] == "REJECTED"
     assert "static_status" in data
     assert "tier_reasons" in data
 
 
 def test_trajectory_gold_when_all_green(tmp_path):
-    spec = make_spec()
-    repair = RepairLoopResult(final_spec=spec)
+    from fuzzer_llm.intermediate_representation.harness_spec import SeedInputSpec
+
+    spec = make_spec().model_copy(
+        update={"seed_inputs": [SeedInputSpec(name="s1", content_utf8="hi")]}
+    )
+    repair = RepairLoopResult(final_spec=spec, final_status="CLEAN")
     bundle_path = write_trajectory_bundle(
         tmp_path,
         make_candidate(),
         make_triage(),
         spec,
-        ASTValidationResult(is_valid=True, fdp_calls=["fdp.ConsumeBytes"]),
+        ASTValidationResult(
+            is_valid=True, calls_target=True, has_assertions=True, fdp_calls=["fdp.ConsumeBytes"]
+        ),
         repair,
         {"cost_usd": 0.0},
         1.5,
