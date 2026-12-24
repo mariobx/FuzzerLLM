@@ -353,6 +353,14 @@ def _run_c_smoke_in_sandbox(
             inc_flags.append("-I/src")
             for src_f in sorted(src_dir.rglob("*.c" if language == "c" else "*.cc")):
                 rel = src_f.relative_to(src_dir).as_posix()
+                low = rel.lower()
+                if any(tok in low for tok in ("/test", "/tests/", "/fuzz", "/bench", "/example", "/examples/", "test_", "bench_", "_test.")):
+                    continue
+                try:
+                    if re.search(r"\bint\s+main\s*\(", src_f.read_text(encoding="utf-8", errors="replace")):
+                        continue
+                except OSError:
+                    continue
                 extra_srcs.append(f"/src/{rel}")
 
         bin_path = "/work/fuzz_bin" if sandbox_tier != "rlimit-unsandboxed" else str(tmp_dir / "fuzz_bin")

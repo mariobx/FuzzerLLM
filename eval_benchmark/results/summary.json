@@ -1,0 +1,152 @@
+{
+  "results": [
+    {
+      "model": "nous/deepseek/deepseek-v4.1-flash-1214:tee",
+      "run_dir": "/home/mario/Work/FuzzerLLM/eval_benchmark/results/runs/nous_deepseek_deepseek-v4.1-flash-1214_tee/run_2026-12-24_15-18-59",
+      "fuzz_rc": 0,
+      "verify_rc": 0,
+      "targets_verified": 4,
+      "static_tiers": {
+        "GOLD": 0,
+        "SILVER": 4,
+        "BRONZE": 0,
+        "REJECTED": 4
+      },
+      "avg_static_q": 47.5,
+      "passed_with_cov": 4,
+      "passed_blind": 0,
+      "name_or_import_errors": 0,
+      "dict_errors": 0,
+      "bug_hits": 0,
+      "total_cov_edges": 45,
+      "avg_cov_edges": 11.2,
+      "cost_usd": 0.008122,
+      "gen_seconds": 470.36,
+      "verify_seconds": 20.41,
+      "details": [
+        {
+          "bundle": "python_buggy_parsers.py_SessionBuffer.close_181",
+          "status": "passed_with_cov",
+          "error_kind": "",
+          "cov_edges": 4,
+          "execs": 2953542,
+          "summary": ""
+        },
+        {
+          "bundle": "python_buggy_parsers.py_SessionBuffer.open_135",
+          "status": "passed_with_cov",
+          "error_kind": "",
+          "cov_edges": 11,
+          "execs": 1671005,
+          "summary": ""
+        },
+        {
+          "bundle": "python_buggy_parsers.py_decode_rle_45",
+          "status": "passed_with_cov",
+          "error_kind": "",
+          "cov_edges": 11,
+          "execs": 345763,
+          "summary": ""
+        },
+        {
+          "bundle": "python_buggy_parsers.py_parse_ini_section_98",
+          "status": "passed_with_cov",
+          "error_kind": "",
+          "cov_edges": 19,
+          "execs": 1639210,
+          "summary": ""
+        }
+      ]
+    },
+    {
+      "model": "nous/anthropic/claude-haiku-5.5",
+      "run_dir": "/home/mario/Work/FuzzerLLM/eval_benchmark/results/runs/nous_anthropic_claude-haiku-5.5/run_2026-12-24_15-27-10",
+      "fuzz_rc": 0,
+      "verify_rc": 0,
+      "targets_verified": 8,
+      "static_tiers": {
+        "GOLD": 2,
+        "SILVER": 6,
+        "BRONZE": 0,
+        "REJECTED": 0
+      },
+      "avg_static_q": 96.2,
+      "passed_with_cov": 6,
+      "passed_blind": 0,
+      "name_or_import_errors": 0,
+      "dict_errors": 0,
+      "bug_hits": 2,
+      "total_cov_edges": 74,
+      "avg_cov_edges": 9.2,
+      "cost_usd": 0.015007,
+      "gen_seconds": 92.84,
+      "verify_seconds": 30.67,
+      "details": [
+        {
+          "bundle": "python_buggy_parsers.py_SessionBuffer.close_181",
+          "status": "passed_with_cov",
+          "error_kind": "",
+          "cov_edges": 8,
+          "execs": 1769093,
+          "summary": ""
+        },
+        {
+          "bundle": "python_buggy_parsers.py_SessionBuffer.open_135",
+          "status": "passed_with_cov",
+          "error_kind": "",
+          "cov_edges": 10,
+          "execs": 1695388,
+          "summary": ""
+        },
+        {
+          "bundle": "python_buggy_parsers.py_SessionBuffer.read_170",
+          "status": "passed_with_cov",
+          "error_kind": "",
+          "cov_edges": 14,
+          "execs": 1775563,
+          "summary": ""
+        },
+        {
+          "bundle": "python_buggy_parsers.py_SessionBuffer.write_142",
+          "status": "passed_with_cov",
+          "error_kind": "",
+          "cov_edges": 5,
+          "execs": 954865,
+          "summary": ""
+        },
+        {
+          "bundle": "python_buggy_parsers.py_decode_rle_45",
+          "status": "passed_with_cov",
+          "error_kind": "",
+          "cov_edges": 11,
+          "execs": 294063,
+          "summary": ""
+        },
+        {
+          "bundle": "python_buggy_parsers.py_eval_mini_expr_67",
+          "status": "crash_candidate",
+          "error_kind": "exception",
+          "cov_edges": 0,
+          "execs": 1,
+          "summary": "=== Uncaught Python exception: ==="
+        },
+        {
+          "bundle": "python_buggy_parsers.py_parse_ini_section_98",
+          "status": "passed_with_cov",
+          "error_kind": "",
+          "cov_edges": 19,
+          "execs": 1679274,
+          "summary": ""
+        },
+        {
+          "bundle": "python_buggy_parsers.py_parse_tlv_packet_24",
+          "status": "crash_candidate",
+          "error_kind": "exception",
+          "cov_edges": 7,
+          "execs": 130,
+          "summary": "=== Uncaught Python exception: ==="
+        }
+      ]
+    }
+  ]
+}

@@ -45,3 +45,6 @@
     - `checksum_packet_36`: **`passed_with_cov` · 9,665,096 execs (1.93M/s)**
     - `decode_packet_field_22`: **CAUGHT `AddressSanitizer: stack-buffer-overflow` (15,179 execs, `cov=22`)**
     - `parse_packet_header_5`: **CAUGHT `AddressSanitizer: SEGV` null-deref at `buggy_packet.c:17:22` (82 execs, `cov=35`)**
+- **Wave D Real OSS Battle-Test (`picohttpparser` C + `tomli` Python, 2026-12-24, `bwrap` verified, `$0.01652` total):**
+  - `picohttpparser` (`$0.00688`): **4/4 compiled first try, 0 `dict_error`** — `parse_request` (`cov=201`, 3.38M execs), `parse_response` (`cov=201`, 3.07M execs), `parse_headers` (`cov=154`, 3.19M execs), `decode_chunked` (`cov=113`, hit `assert((size_t)ret <= bufsz)` semantic invariant check at 989 execs).
+  - `tomli` (`$0.00964`): **5/5 ran first try, 0 blind, 0 `NameError`, 0 `dict_error`** — `loads` (`cov=260`, 128K execs, hit `s=nan` via mined `"nan"` dict token!), `parse_value` (`cov=217`, 487K), `parse_inline_table` (`cov=206`, 432K), `parse_basic_str` (`cov=63`, 407K), `parse_basic_str_escape` (`cov=45`, 2.03M execs).
