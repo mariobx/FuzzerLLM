@@ -7,6 +7,70 @@ from typing import Any
 from fuzzer_llm.backends.base import EmittedFile
 from fuzzer_llm.ir.harness_spec import HarnessSpec
 
+_STD_HEADERS = frozenset(
+    {
+        "stdlib.h",
+        "string.h",
+        "stdio.h",
+        "stdint.h",
+        "stddef.h",
+        "stdbool.h",
+        "limits.h",
+        "math.h",
+        "ctype.h",
+        "errno.h",
+        "assert.h",
+        "time.h",
+        "inttypes.h",
+        "string",
+        "vector",
+        "cstddef",
+        "cstdint",
+        "cstdlib",
+        "cstring",
+        "cstdio",
+        "cmath",
+        "cctype",
+        "climits",
+        "algorithm",
+        "memory",
+        "map",
+        "set",
+        "unordered_map",
+        "unordered_set",
+        "sstream",
+        "iostream",
+        "array",
+        "optional",
+        "variant",
+        "stdexcept",
+        "utility",
+        "numeric",
+        "functional",
+        "span",
+        "string_view",
+        "tuple",
+        "fuzzer/FuzzedDataProvider.h",
+    }
+)
+
+
+def _normalize_include(raw: str) -> str | None:
+    s = raw.strip()
+    if not s:
+        return None
+    if s.startswith("#include"):
+        return s
+    cleaned = s
+    if not cleaned.startswith("/") and ".." not in cleaned.split("/"):
+        if cleaned.startswith("<") and cleaned.endswith(">"):
+            cleaned = cleaned[1:-1].strip()
+        elif cleaned.startswith('"') and cleaned.endswith('"'):
+            cleaned = cleaned[1:-1].strip()
+    if cleaned in _STD_HEADERS:
+        return f"#include <{cleaned}>"
+    return f'#include "{cleaned}"'
+
 
 def render_c_cpp_source(spec: HarnessSpec) -> str:
     is_cpp = spec.language == "cpp"
@@ -18,10 +82,12 @@ def render_c_cpp_source(spec: HarnessSpec) -> str:
     if is_cpp:
         lines.append("#include <fuzzer/FuzzedDataProvider.h>")
     lines.append(f'#include "{spec.target_import_or_header}"')
+    seen = set(lines)
     for inc in spec.extra_imports:
-        s = inc.strip()
-        if s:
-            lines.append(s)
+        norm = _normalize_include(inc)
+        if norm and norm not in seen:
+            seen.add(norm)
+            lines.append(norm)
     lines.append("")
     if spec.helper_code.strip():
         lines.extend([spec.helper_code.rstrip(), ""])

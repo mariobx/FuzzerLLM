@@ -15,6 +15,21 @@ def _slug(target_id: str) -> str:
     return _SLUG_RE.sub("_", target_id).strip("_").lower() or "target"
 
 
+def _normalize_rust_import(raw: str) -> str | None:
+    s = raw.strip()
+    if not s:
+        return None
+    if s.startswith(
+        ("use ", "extern ", "mod ", "#", "type ", "const ", "static ", "//")
+    ):
+        for p in ("use ", "extern ", "mod ", "type ", "const ", "static "):
+            if s.startswith(p) and not s.endswith(";"):
+                return s + ";"
+        return s
+    cleaned = s.rstrip(";")
+    return f"use {cleaned};"
+
+
 def render_rust_source(spec: HarnessSpec) -> str:
     is_libafl = spec.engine == "libafl"
     lines: list[str] = [
@@ -27,9 +42,12 @@ def render_rust_source(spec: HarnessSpec) -> str:
                 f"use {spec.target_import_or_header};",
             ]
         )
+        seen = {f"use {spec.target_import_or_header};"}
         for imp in spec.extra_imports:
-            if imp.strip():
-                lines.append(imp.strip())
+            norm = _normalize_rust_import(imp)
+            if norm and norm not in seen:
+                seen.add(norm)
+                lines.append(norm)
         lines.append("")
         if spec.helper_code.strip():
             lines.extend([spec.helper_code.rstrip(), ""])
@@ -48,9 +66,15 @@ def render_rust_source(spec: HarnessSpec) -> str:
             f"use {spec.target_import_or_header};",
         ]
     )
+    seen = {
+        "use libfuzzer_sys::fuzz_target;",
+        f"use {spec.target_import_or_header};",
+    }
     for imp in spec.extra_imports:
-        if imp.strip():
-            lines.append(imp.strip())
+        norm = _normalize_rust_import(imp)
+        if norm and norm not in seen:
+            seen.add(norm)
+            lines.append(norm)
     lines.append("")
     if spec.helper_code.strip():
         lines.extend([spec.helper_code.rstrip(), ""])
