@@ -41,6 +41,37 @@ def _normalize_js_ts_import(raw: str, is_ts: bool) -> str | None:
     )
 
 
+# Exact duplicate import lines for the Jazzer.js data provider that can appear
+# inside harness_body when @jazzer.js/core was already imported at the top.
+_FDUPLICATE_IMPORTS = frozenset(
+    {
+        'const { FuzzedDataProvider } = require("@jazzer.js/core");',
+        'import { FuzzedDataProvider } from "@jazzer.js/core";',
+    }
+)
+
+
+def _import_redeclares_target(norm: str, target_bare: str, header: str) -> bool:
+    """True when a normalized import re-declares *target_bare* from the target module.
+
+    Prevents duplicate-identifier errors such as
+    ``Identifier 'parse' has already been declared``.
+    """
+    if not norm:
+        return False
+    redecl = re.compile(
+        r"(?:import\s*\{[^}]*"
+        + re.escape(target_bare)
+        + r"\b[^}]*\}"
+        r"|\bconst\s*\{[^}]*"
+        + re.escape(target_bare)
+        + r"\b[^}]*\}\s*=\s*require\(",
+        re.IGNORECASE,
+    )
+    stripped = header.lstrip("./")
+    return bool(redecl.search(norm)) and (stripped in norm or header in norm)
+
+
 def render_js_ts_source(spec: HarnessSpec) -> str:
     is_ts = spec.language == "ts"
     async_kw = "async " if spec.strategy == "async_coroutine" else ""
@@ -56,7 +87,9 @@ def render_js_ts_source(spec: HarnessSpec) -> str:
         lines.append(target_import)
         for imp in spec.extra_imports:
             norm = _normalize_js_ts_import(imp, is_ts)
-            if norm and norm not in seen:
+            if norm and norm not in seen and not _import_redeclares_target(
+                norm, target_bare, spec.target_import_or_header
+            ):
                 seen.add(norm)
                 lines.append(norm)
         lines.append("")
@@ -69,7 +102,9 @@ def render_js_ts_source(spec: HarnessSpec) -> str:
         lines.append(target_import)
         for imp in spec.extra_imports:
             norm = _normalize_js_ts_import(imp, is_ts)
-            if norm and norm not in seen:
+            if norm and norm not in seen and not _import_redeclares_target(
+                norm, target_bare, spec.target_import_or_header
+            ):
                 seen.add(norm)
                 lines.append(norm)
         lines.append("")
@@ -86,7 +121,10 @@ def render_js_ts_source(spec: HarnessSpec) -> str:
             idx = next(i for i, ln in enumerate(lines) if ln == target_import)
             lines.insert(idx + 1, fd_import)
 
-    for bl in spec.harness_body.rstrip().splitlines() or ["void data;"]:
+    body = spec.harness_body.rstrip().splitlines() or ["void data;"]
+    if "@jazzer.js/core" in "\n".join(lines):
+        body = [bl for bl in body if bl.strip() not in _FDUPLICATE_IMPORTS]
+    for bl in body:
         lines.append(f"  {bl}" if bl.strip() else "")
     lines.extend(["};" if not is_ts else "}", ""])
     return "\n".join(lines)
