@@ -21,8 +21,6 @@ from fuzzer_llm.target_ingestion.dspy_target_router import TargetTriageDecision
 from fuzzer_llm.target_ingestion.target_discovery import TargetCandidate
 from fuzzer_llm.verification_engine import dspy_harness_repair
 from fuzzer_llm.verification_engine.dspy_harness_repair import repair_harness_spec
-from fuzzer_llm.verification_engine.fuzz_runner import FuzzRunResult
-from fuzzer_llm.verification_engine.preflight_gate import PreflightResult
 from fuzzer_llm.verification_engine.repair_loop import RepairLoopResult
 from fuzzer_llm.verification_engine.trajectory_exporter import write_trajectory_bundle
 
@@ -140,7 +138,7 @@ def _unpack(result):
 def _fake_pipeline_factory(calls: list):
     def fake_pipeline(*args, **kwargs):
         calls.append((args, kwargs))
-        return TargetExecutionSummary(target_id="m:f", slug="m_f", status="completed")
+        return TargetExecutionSummary(target_id="m:f", slug="m_f", static_status="completed")
 
     return fake_pipeline
 
@@ -231,23 +229,18 @@ def test_trajectory_bronze_when_no_repair(tmp_path):
         make_spec(),
         ASTValidationResult(is_valid=True, fdp_calls=["fdp.ConsumeBytes"]),
         None,
-        None,
         {"cost_usd": 0.0},
         1.5,
     )
     data = json.loads(Path(bundle_path).read_text())
     assert data["quality_tier"] == "BRONZE"
+    assert "static_status" in data
+    assert "tier_reasons" in data
 
 
 def test_trajectory_gold_when_all_green(tmp_path):
     spec = make_spec()
-    repair = RepairLoopResult(
-        final_spec=spec,
-        final_preflight=PreflightResult(
-            passed=True, classification="CLEAN", exit_code=0
-        ),
-    )
-    fuzz = FuzzRunResult(completed=True, exit_code=0, runs=100, cov_edges=5)
+    repair = RepairLoopResult(final_spec=spec)
     bundle_path = write_trajectory_bundle(
         tmp_path,
         make_candidate(),
@@ -255,12 +248,13 @@ def test_trajectory_gold_when_all_green(tmp_path):
         spec,
         ASTValidationResult(is_valid=True, fdp_calls=["fdp.ConsumeBytes"]),
         repair,
-        fuzz,
         {"cost_usd": 0.0},
         1.5,
     )
     data = json.loads(Path(bundle_path).read_text())
     assert data["quality_tier"] == "GOLD"
+    assert "static_status" in data
+    assert "tier_reasons" in data
 
 
 def test_cli_fuzz_happy_path(tmp_path, monkeypatch):

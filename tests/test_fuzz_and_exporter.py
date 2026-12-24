@@ -1,9 +1,8 @@
-"""Tests for Stage 6 fuzz runner, trajectory exporter grading/index, and event bus."""
+"""Tests for trajectory exporter grading/index and event bus."""
 
 from __future__ import annotations
 
 import json
-import sys
 from pathlib import Path
 
 from fuzzer_llm.intermediate_representation.harness_ast_validator import (
@@ -11,199 +10,96 @@ from fuzzer_llm.intermediate_representation.harness_ast_validator import (
 )
 from fuzzer_llm.intermediate_representation.harness_spec import AtherisHarnessSpec
 from fuzzer_llm.pipeline_events import PipelineEventBus
-from fuzzer_llm.verification_engine.fuzz_runner import run_bounded_fuzz
-from fuzzer_llm.verification_engine.preflight_gate import PreflightResult
 from fuzzer_llm.verification_engine.trajectory_exporter import (
     grade_quality_tier,
     update_run_metadata_index,
 )
 
-CLEAN_TARGET = (
-    "def parse(data: bytes) -> int:\n"
-    "    total = 0\n"
-    "    for b in data:\n"
-    "        total = (total + b) % 251\n"
-    "    return total\n"
-)
 
-BUGGY_TARGET = (
-    "def parse(data: bytes) -> int:\n"
-    "    if len(data) > 0:\n"
-    "        raise AssertionError('planted target bug')\n"
-    "    return 0\n"
-)
-
-_CLEAN_HARNESS_BODY = '''\
-import sys
-import atheris
-
-with atheris.instrument_imports():
-    import target
-
-
-def TestOneInput(data: bytes) -> None:
-    target.parse(data)
-
-
-atheris.Setup(sys.argv, TestOneInput, enable_python_coverage=True)
-atheris.Fuzz()
-'''
-
-CLEAN_HARNESS = _CLEAN_HARNESS_BODY
-BUGGY_HARNESS = _CLEAN_HARNESS_BODY
-
-
-def _write_synthetic_target(root: Path, harness_src: str, target_src: str | None) -> Path:
-    """Create a synthetic target layout; return the harness path."""
-    root.mkdir(parents=True, exist_ok=True)
-    if target_src is not None:
-        (root / "target.py").write_text(target_src, encoding="utf-8")
-    harness_path = root / "harness.py"
-    harness_path.write_text(harness_src, encoding="utf-8")
-    return harness_path
-
-
-def test_live_bounded_fuzz_on_clean_target(tmp_path: Path) -> None:
-    """A clean synthetic target fuzzes live, completes, and parses stats."""
-    source_root = tmp_path / "clean_target"
-    harness_path = _write_synthetic_target(source_root, CLEAN_HARNESS, CLEAN_TARGET)
-    target_file = source_root / "target.py"
-    crashes_dir = tmp_path / "clean_target" / "crashes"
-
-    result = run_bounded_fuzz(
-        harness_path,
-        source_root,
-        target_file,
-        crashes_dir,
-        max_total_time=3,
-        max_runs=100,
-        python_executable=sys.executable,
-    )
-
-    assert result.completed
-    assert not result.timed_out
-    assert result.exit_code == 0
-    assert result.runs > 0
-    assert result.cov_edges > 0
-    assert not result.has_target_bug
-    assert not result.has_harness_bug
-    assert result.crashes == []
-    assert (crashes_dir / "triage_report.json").exists()
-
-
-def test_live_crash_discovery_and_replay_with_planted_bug(tmp_path: Path) -> None:
-    """A planted AssertionError is discovered, replayed, and triaged as TARGET_BUG."""
-    source_root = tmp_path / "buggy_target"
-    harness_path = _write_synthetic_target(source_root, BUGGY_HARNESS, BUGGY_TARGET)
-    target_file = source_root / "target.py"
-    crashes_dir = source_root / "crashes"
-
-    result = run_bounded_fuzz(
-        harness_path,
-        source_root,
-        target_file,
-        crashes_dir,
-        max_total_time=3,
-        python_executable=sys.executable,
-    )
-
-    assert result.has_target_bug is True
-    assert result.has_harness_bug is False
-    assert len(result.crashes) >= 1
-    crash = result.crashes[0]
-    assert crash.classification == "TARGET_BUG"
-    assert crash.reproduced
-
-    report_path = crashes_dir / "triage_report.json"
-    assert report_path.exists()
-    report = json.loads(report_path.read_text(encoding="utf-8"))
-    assert report["has_target_bug"] is True
-    assert report["has_harness_bug"] is False
-    assert len(report["crashes"]) >= 1
-    assert report["crashes"][0]["classification"] == "TARGET_BUG"
-    assert any(
-        entry["classification"] == "TARGET_BUG"
-        and "AssertionError"
-        in (
-            str(entry.get("exception_type", ""))
-            + str(entry.get("traceback_excerpt", ""))
-        )
-        for entry in report["crashes"]
-    )
-
-
-def _grade(
+def _make_spec(
     *,
-    passed: bool = True,
-    classification: str = "CLEAN",
-    preflight_cov: int = 0,
-    fuzz: object | None = None,
-    ast_valid: bool = True,
-    fdp_calls: list[str] | None = None,
     invariants: list[str] | None = None,
-) -> tuple[str, list[str]]:
-    preflight = PreflightResult.model_construct(
-        passed=passed,
-        classification=classification,
-        cov_edges=preflight_cov,
-        exit_code=0 if passed else 1,
+    seed_inputs: list[str] | None = None,
+) -> AtherisHarnessSpec:
+    return AtherisHarnessSpec(
+        invariants=invariants if invariants is not None else ["len(data) <= 8"],
+        seed_inputs=seed_inputs if seed_inputs is not None else [],
     )
-    ast_validation = ASTValidationResult.model_construct(
-        is_valid=ast_valid,
+
+
+def _make_ast_validation(
+    *,
+    is_valid: bool = True,
+    calls_target: bool = True,
+    has_assertions: bool = True,
+    fdp_calls: list[str] | None = None,
+) -> ASTValidationResult:
+    return ASTValidationResult(
+        is_valid=is_valid,
+        calls_target=calls_target,
+        has_assertions=has_assertions,
         fdp_calls=fdp_calls if fdp_calls is not None else ["atheris.instrument"],
     )
-    spec = AtherisHarnessSpec.model_construct(
-        invariants=invariants if invariants is not None else ["len(data) <= 8"]
-    )
-    return grade_quality_tier(preflight, fuzz, spec, ast_validation)
-
-
-def _fuzz_result(**overrides: object) -> object:
-    from fuzzer_llm.verification_engine.fuzz_runner import FuzzRunResult
-
-    defaults = {
-        "completed": True,
-        "exit_code": 0,
-        "runs": 100,
-        "cov_edges": 5,
-        "has_target_bug": False,
-        "has_harness_bug": False,
-    }
-    defaults.update(overrides)
-    return FuzzRunResult(**defaults)
 
 
 def test_grade_quality_tier_gold() -> None:
-    tier, reasons = _grade(fuzz=_fuzz_result())
+    # Valid, calls_target, CLEAN, non-empty seeds, and assertions/invariants/fdp.
+    tier, reasons = grade_quality_tier(
+        _make_spec(),
+        _make_ast_validation(),
+        static_status="CLEAN",
+    )
     assert tier == "GOLD"
     assert reasons
 
 
 def test_grade_quality_tier_silver() -> None:
-    # No invariants and no target bug: GOLD fails but SILVER conditions hold.
-    tier, reasons = _grade(fuzz=_fuzz_result(), invariants=[])
+    # CLEAN run missing seed inputs cannot reach GOLD.
+    tier, reasons = grade_quality_tier(
+        _make_spec(seed_inputs=[]),
+        _make_ast_validation(),
+        static_status="CLEAN",
+    )
     assert tier == "SILVER"
     assert reasons
 
 
-def test_grade_quality_tier_rejected() -> None:
-    tier, reasons = _grade(ast_valid=False, fuzz=_fuzz_result())
-    assert tier == "REJECTED"
-    assert any("AST validation failed" in r for r in reasons)
+def test_grade_quality_tier_bronze() -> None:
+    # UNVERIFIED static status cannot reach GOLD/SILVER.
+    tier, reasons = grade_quality_tier(
+        _make_spec(),
+        _make_ast_validation(),
+        static_status="UNVERIFIED",
+    )
+    assert tier == "BRONZE"
+    assert reasons
 
-    tier2, _ = _grade(
-        passed=False,
-        classification="HARNESS_DEFECT",
-        fuzz=_fuzz_result(has_harness_bug=True),
+
+def test_grade_quality_tier_rejected() -> None:
+    # is_valid=False -> REJECTED.
+    tier, reasons = grade_quality_tier(
+        _make_spec(),
+        _make_ast_validation(is_valid=False),
+        static_status="CLEAN",
+    )
+    assert tier == "REJECTED"
+    assert reasons
+
+    # calls_target=False -> REJECTED.
+    tier2, _ = grade_quality_tier(
+        _make_spec(),
+        _make_ast_validation(calls_target=False),
+        static_status="CLEAN",
     )
     assert tier2 == "REJECTED"
 
-
-def test_grade_quality_tier_bronze() -> None:
-    # No fuzz result at all -> cannot reach GOLD/SILVER.
-    tier, reasons = _grade()
-    assert tier == "BRONZE"
-    assert reasons
+    # HARNESS_DEFECT static status -> REJECTED.
+    tier3, _ = grade_quality_tier(
+        _make_spec(),
+        _make_ast_validation(),
+        static_status="HARNESS_DEFECT",
+    )
+    assert tier3 == "REJECTED"
 
 
 def test_update_run_metadata_index_atomic_upsert(tmp_path: Path) -> None:
