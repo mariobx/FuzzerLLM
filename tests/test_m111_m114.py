@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 from pathlib import Path
 
@@ -221,3 +222,125 @@ def test_server_resolves_kotlin_and_swift_harnesses(tmp_path: Path):
             assert (await sw_resp.json())["harness"] == "// swift harness"
 
     asyncio.run(_run())
+
+
+def test_visualizer_assets_no_store_and_strict_csp(tmp_path: Path):
+    static_dir = Path("src/fuzzer_llm/visualizer/static")
+    index_html = (static_dir / "index.html").read_text(encoding="utf-8")
+    styles_css = (static_dir / "styles.css").read_text(encoding="utf-8")
+    assert "http://" not in index_html and "https://" not in index_html
+    assert "http://" not in styles_css and "https://" not in styles_css
+    assert "<style" not in index_html.lower()
+    assert 'style="' not in index_html.lower()
+
+    async def _run():
+        app = create_app(tmp_path)
+        async with TestServer(app) as server, TestClient(server) as client:
+            idx = await client.get("/")
+            assert idx.status == 200
+            assert idx.headers.get("Cache-Control") == "no-store"
+            html = await idx.text()
+            for asset in ("styles.css", "api.js", "highlight.js", "charts.js", "quality.js", "insights.js", "renderers.js", "app.js"):
+                assert asset in html
+                resp = await client.get(f"/static/{asset}")
+                assert resp.status == 200, asset
+                assert resp.headers.get("Cache-Control") == "no-store", asset
+
+    asyncio.run(_run())
+
+
+def test_api_tab_enriched_fields_and_seed_safety(tmp_path: Path):
+    run_dir = tmp_path / "run"
+    slug = "py_parse"
+    tdir = run_dir / slug
+    (tdir / "context").mkdir(parents=True)
+    (tdir / "reports").mkdir(parents=True)
+    (tdir / "oss_fuzz").mkdir(parents=True)
+    (tdir / "seeds").mkdir(parents=True)
+
+    (tdir / "atheris_harness.py").write_text("import atheris\n")
+    (tdir / "build.sh").write_text("#!/bin/sh\necho build\n")
+    (tdir / "run.sh").write_text("#!/bin/sh\necho run\n")
+    (tdir / "reproduce.md").write_text("# Reproduce\n")
+    (tdir / "fuzz.dict").write_text('"SELECT"\n')
+    (tdir / "seeds_manifest.json").write_text(json.dumps({"count": 1}))
+    (tdir / "context" / "symbol.json").write_text(json.dumps({"name": "parse", "source_code": "def parse(x): pass"}))
+    (tdir / "context" / "triage_decision.json").write_text(json.dumps({"verdict": "fuzz"}))
+    (tdir / "reports" / "quality_score.json").write_text(json.dumps({"total": 95, "p1_oracle": 25}))
+    (tdir / "reports" / "static_checks.json").write_text(json.dumps({"overall_status": "CLEAN", "error_count": 0}))
+    (tdir / "reports" / "summary_card.md").write_text("# Card\n")
+    (tdir / "reports" / "target_report.md").write_text("# Report\n")
+    (tdir / "reports" / "oss_fuzz_compliance.json").write_text(json.dumps({"compliant": True}))
+    (tdir / "oss_fuzz" / "project.yaml").write_text("language: python\n")
+    (tdir / "oss_fuzz" / "Dockerfile").write_text("FROM base\n")
+    (tdir / "oss_fuzz" / "build.sh").write_text("#!/bin/sh\n")
+
+    # 18 seeds with long content + 1 escaping symlink
+    for i in range(18):
+        (tdir / "seeds" / f"seed_{i:03d}.txt").write_text("A" * 800)
+    outside = tmp_path / "secret.txt"
+    outside.write_text("SECRET")
+    with contextlib.suppress(OSError):
+        (tdir / "seeds" / "000_escape.txt").symlink_to(outside)
+
+    (run_dir / "metadata_index.json").write_text(
+        json.dumps(
+            {
+                "runs": [
+                    {
+                        "target_id": "python:mod.py:parse:1",
+                        "slug": slug,
+                        "language": "python",
+                        "engine": "atheris",
+                        "quality_tier": "GOLD",
+                        "quality_score": 95.0,
+                        "oracle_strength": "strong",
+                        "error_count": 0,
+                        "warning_count": 1,
+                        "repair_attempts": 1,
+                        "elapsed_seconds": 4.2,
+                        "calls_target": True,
+                        "has_assertions": True,
+                        "first_pass_clean": False,
+                    }
+                ]
+            }
+        )
+    )
+
+    async def _run():
+        app = create_app(run_dir)
+        async with TestServer(app) as server, TestClient(server) as client:
+            tabs = await (await client.get("/api/tabs")).json()
+            assert tabs[0]["oracle_strength"] == "strong"
+            assert tabs[0]["engine"] == "atheris"
+            assert tabs[0]["calls_target"] is True
+            assert tabs[0]["repair_attempts"] == 1
+            assert tabs[0]["first_pass_clean"] is False
+
+            detail = await (await client.get("/api/tab/1")).json()
+            assert detail["harness_lang"] == "python"
+            assert detail["harness_path"] == f"{slug}/atheris_harness.py"
+            assert detail["symbol"]["name"] == "parse"
+            assert detail["triage_decision"]["verdict"] == "fuzz"
+            assert "echo build" in detail["build_sh"]
+            assert "echo run" in detail["run_sh"]
+            assert detail["reproduce_md"].startswith("# Reproduce")
+            assert '"SELECT"' in detail["dict_text"]
+            assert detail["seeds_manifest"] == {"count": 1}
+            assert detail["quality_score"]["total"] == 95
+            assert detail["static_checks"]["overall_status"] == "CLEAN"
+            assert detail["summary_card_md"].startswith("# Card")
+            assert detail["target_report_md"].startswith("# Report")
+            assert detail["oss_fuzz"]["project_yaml"].startswith("language: python")
+            assert detail["oss_fuzz"]["dockerfile"].startswith("FROM base")
+            assert detail["oss_fuzz"]["build_sh"].startswith("#!/bin/sh")
+            assert detail["oss_fuzz"]["compliance"] == {"compliant": True}
+
+            previews = detail["seed_previews"]
+            assert len(previews) <= 16
+            assert all("SECRET" not in (p.get("content") or p.get("preview") or "") for p in previews)
+            assert all(len(p.get("content") or p.get("preview") or "") <= 512 for p in previews)
+
+    asyncio.run(_run())
+

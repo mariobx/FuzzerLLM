@@ -3,105 +3,285 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; font-src 'self';">
   <title>FuzzerLLM Visualizer</title>
   <link rel="stylesheet" href="static/styles.css">
   <script src="static/api.js" defer></script>
-  <script src="static/renderers.js" defer></script>
+  <script src="static/highlight.js" defer></script>
+  <script src="static/charts.js" defer></script>
   <script src="static/quality.js" defer></script>
   <script src="static/insights.js" defer></script>
+  <script src="static/renderers.js" defer></script>
   <script src="static/app.js" defer></script>
 </head>
 <body>
   <header id="app-header">
-    <h1>FuzzerLLM Visualizer</h1>
-    <div id="run-summary" aria-live="polite">Static-only multi-language harness run</div>
-    <div id="compliance-badge" aria-live="polite"></div>
-    <div id="sse-status" role="status">disconnected</div>
-    <button id="btn-toggle-filtered" type="button" aria-expanded="false">
-      Filtered candidates
-    </button>
+    <div class="brand-group">
+      <span id="sse-dot" class="status-dot dot-idle" aria-hidden="true"></span>
+      <h1>FuzzerLLM</h1>
+      <span id="run-name-pill" class="mono-pill" title="Active run"></span>
+      <span id="model-pill" class="mono-pill muted" title="Synthesis model"></span>
+    </div>
+
+    <nav class="mode-switch" aria-label="Workspace mode">
+      <button class="mode-btn mode-active" data-mode="targets" type="button" aria-pressed="true">
+        <span>Targets</span>
+        <span id="mode-targets-count" class="count-tag">0</span>
+      </button>
+      <button class="mode-btn" data-mode="overview" type="button" aria-pressed="false">Overview</button>
+      <button class="mode-btn" data-mode="live" type="button" aria-pressed="false">Live</button>
+    </nav>
+
+    <div class="header-actions">
+      <div id="compliance-badge" aria-live="polite"></div>
+      <button id="btn-toggle-filtered" class="btn-subtle" type="button" aria-expanded="false" aria-controls="filtered-drawer">
+        <span>Filtered</span>
+        <span id="filtered-count-badge" class="count-tag">0</span>
+      </button>
+      <span id="sse-status" class="sse-pill" role="status">disconnected</span>
+    </div>
   </header>
-
-  <section id="lang-filter-bar" aria-label="Language filters"></section>
-  <nav id="tab-bar" role="tablist" aria-label="Targets"></nav>
-
-  <main>
-    <section id="stage-strip" aria-label="Pipeline stages">
-      <div class="stage" data-stage="1a">1a — Scan &amp; Filter</div>
-      <div class="stage" data-stage="1b">1b — Rank &amp; Route</div>
-      <div class="stage" data-stage="2">2 — Synthesize</div>
-      <div class="stage" data-stage="3">3 — Static Checks</div>
-      <div class="stage" data-stage="4">4 — Repair</div>
-      <div class="stage" data-stage="5">5 — Export Bundle</div>
-    </section>
-
-    <section id="target-panels">
-      <article id="target-meta" class="panel">
-        <h2>Target metadata</h2>
-        <div class="panel-body"></div>
-      </article>
-      <article id="tier-reasons" class="panel">
-        <h2>Tier reasons</h2>
-        <div class="panel-body"></div>
-      </article>
-      <article id="cost-summary" class="panel">
-        <h2>Cost summary</h2>
-        <div class="panel-body"></div>
-      </article>
-      <article id="static-checks-matrix" class="panel">
-        <h2>Static check matrix</h2>
-        <div class="panel-body"></div>
-      </article>
-      <article id="quality-score" class="panel">
-        <h2>QuartetFuzz quality (P1–P4)</h2>
-        <div class="panel-body"></div>
-      </article>
-      <article id="bundle-extras" class="panel panel-wide">
-        <h2>OSS-Fuzz scaffold &amp; dictionary</h2>
-        <div class="panel-body"></div>
-      </article>
-      <article id="usage-snippets" class="panel">
-        <h2>Caller / test usage snippets</h2>
-        <div class="panel-body"></div>
-      </article>
-      <article class="panel">
-        <h2>Repair loop</h2>
-        <div class="repair-controls">
-          <button id="repair-prev" type="button">Prev</button>
-          <span id="repair-indicator"></span>
-          <button id="repair-next" type="button">Next</button>
-        </div>
-        <div id="repair-details" class="panel-body"></div>
-      </article>
-      <article id="harness-code" class="panel panel-wide">
-        <h2>Generated bundle</h2>
-        <div class="panel-body"></div>
-      </article>
-      <article id="fuzz-stats" class="panel">
-        <h2>Static status</h2>
-        <div class="panel-body"></div>
-      </article>
-      <article id="crash-tbody" class="panel">
-        <h2>Crash artifacts</h2>
-        <div class="panel-body"></div>
-      </article>
-      <article id="ranking-table" class="panel panel-wide">
-        <h2>Target ranking</h2>
-        <div class="panel-body"></div>
-      </article>
-    </section>
-  </main>
 
   <aside id="filtered-drawer" hidden aria-label="Filtered candidates">
     <div id="filtered-controls">
-      <input id="filtered-search" type="search" placeholder="Search filtered…" aria-label="Search filtered candidates">
-      <button id="filtered-prev" type="button" aria-label="Previous page">&larr;</button>
-      <span id="filtered-page">0 / 0</span>
-      <button id="filtered-next" type="button" aria-label="Next page">&rarr;</button>
+      <input id="filtered-search" type="search" placeholder="Search filtered candidates…" aria-label="Search filtered candidates">
+      <div class="filtered-pager">
+        <button id="filtered-prev" class="btn-subtle" type="button" aria-label="Previous page">&larr;</button>
+        <span id="filtered-page">0 / 0</span>
+        <button id="filtered-next" class="btn-subtle" type="button" aria-label="Next page">&rarr;</button>
+      </div>
     </div>
     <ul id="filtered-list"></ul>
   </aside>
 
-  <footer id="app-footer">FuzzerLLM visualizer — zero target execution</footer>
+  <main id="app-main">
+    <section id="view-targets" class="mode-view mode-view-targets" aria-label="Targets code workspace">
+      <aside id="target-sidebar" aria-label="Target list">
+        <div class="sidebar-controls">
+          <div class="sidebar-filter-row">
+            <input id="target-search" type="search" placeholder="Filter targets… (/)" aria-label="Filter targets">
+            <select id="tier-filter" aria-label="Filter by quality tier">
+              <option value="all">All tiers</option>
+              <option value="GOLD">GOLD</option>
+              <option value="SILVER">SILVER</option>
+              <option value="BRONZE">BRONZE</option>
+              <option value="REJECTED">REJECTED</option>
+            </select>
+          </div>
+          <div id="lang-filter-bar" aria-label="Language filters"></div>
+        </div>
+        <nav id="tab-bar" role="tablist" aria-label="Targets"></nav>
+      </aside>
+
+      <section id="target-workspace" aria-label="Target inspector">
+        <div id="verdict-bar" class="verdict-bar">
+          <div id="verdict-info" class="verdict-info">
+            <div class="verdict-empty">Select a target to inspect its fuzz harness and evidence.</div>
+          </div>
+          <div class="verdict-actions">
+            <button id="btn-toggle-wrap" class="btn-subtle" type="button" aria-pressed="false" title="Toggle line wrap">Wrap</button>
+            <button id="btn-copy-harness" class="btn-subtle" type="button" title="Copy active harness code">Copy</button>
+          </div>
+        </div>
+
+        <nav id="workspace-subtabs" class="subtab-bar" role="tablist" aria-label="Target views">
+          <button class="subtab-btn active" data-subtab="harness" type="button" role="tab" aria-selected="true">Harness</button>
+          <button class="subtab-btn" data-subtab="split" type="button" role="tab" aria-selected="false">Split: Source ↔ Harness</button>
+          <button class="subtab-btn" data-subtab="source" type="button" role="tab" aria-selected="false">Target Source</button>
+          <button class="subtab-btn" data-subtab="scripts" type="button" role="tab" aria-selected="false">build.sh / run.sh</button>
+          <button class="subtab-btn" data-subtab="ossfuzz" type="button" role="tab" aria-selected="false">OSS-Fuzz</button>
+          <button class="subtab-btn" data-subtab="checks" type="button" role="tab" aria-selected="false">Checks &amp; Repairs</button>
+          <button class="subtab-btn" data-subtab="seeds" type="button" role="tab" aria-selected="false">Seeds &amp; Dict</button>
+          <button class="subtab-btn" data-subtab="callers" type="button" role="tab" aria-selected="false">Callers</button>
+        </nav>
+
+        <div id="workspace-body" class="workspace-body">
+          <div id="subtab-harness" class="subtab-pane active" role="tabpanel">
+            <div id="harness-code-view" class="code-viewport"></div>
+          </div>
+
+          <div id="subtab-split" class="subtab-pane" role="tabpanel" hidden>
+            <div class="split-pane">
+              <div id="split-source-pane" class="split-col">
+                <div class="pane-header">
+                  <span class="pane-title">Target Source</span>
+                  <span id="split-source-meta" class="pane-meta"></span>
+                </div>
+                <div id="split-source-code" class="code-viewport"></div>
+              </div>
+              <div id="split-harness-pane" class="split-col">
+                <div class="pane-header">
+                  <span class="pane-title">Generated Harness</span>
+                  <span id="split-harness-meta" class="pane-meta"></span>
+                </div>
+                <div id="split-harness-code" class="code-viewport"></div>
+              </div>
+            </div>
+          </div>
+
+          <div id="subtab-source" class="subtab-pane" role="tabpanel" hidden>
+            <div id="source-meta-bar" class="source-meta-bar"></div>
+            <div id="source-code-view" class="code-viewport"></div>
+          </div>
+
+          <div id="subtab-scripts" class="subtab-pane subtab-scroll" role="tabpanel" hidden>
+            <div id="scripts-view" class="stack-view"></div>
+          </div>
+
+          <div id="subtab-ossfuzz" class="subtab-pane subtab-scroll" role="tabpanel" hidden>
+            <div id="ossfuzz-view" class="stack-view"></div>
+            <article id="bundle-extras" class="panel panel-wide">
+              <h2>Bundle Extras</h2>
+              <div class="panel-body"></div>
+            </article>
+          </div>
+
+          <div id="subtab-checks" class="subtab-pane subtab-scroll" role="tabpanel" hidden>
+            <div class="checks-grid">
+              <article id="quality-score" class="panel">
+                <h2>Quality (P1–P4)</h2>
+                <div class="panel-body"></div>
+              </article>
+              <article id="static-checks-matrix" class="panel">
+                <h2>Static Checks</h2>
+                <div class="panel-body"></div>
+              </article>
+              <article id="repair-panel" class="panel panel-wide">
+                <h2>Repair History</h2>
+                <div id="repair-history-body" class="panel-body"></div>
+              </article>
+              <article id="target-meta" class="panel">
+                <h2>Target Metadata</h2>
+                <div class="panel-body"></div>
+              </article>
+              <article id="tier-reasons" class="panel">
+                <h2>Tier Reasons</h2>
+                <div class="panel-body"></div>
+              </article>
+              <article id="cost-summary" class="panel">
+                <h2>Cost &amp; Tokens</h2>
+                <div class="panel-body"></div>
+              </article>
+              <article id="fuzz-stats" class="panel">
+                <h2>Static Status</h2>
+                <div class="panel-body"></div>
+              </article>
+              <article id="crash-tbody" class="panel">
+                <h2>Crash Artifacts</h2>
+                <div class="panel-body"></div>
+              </article>
+            </div>
+          </div>
+
+          <div id="subtab-seeds" class="subtab-pane subtab-scroll" role="tabpanel" hidden>
+            <div id="seeds-dict-view" class="stack-view"></div>
+          </div>
+
+          <div id="subtab-callers" class="subtab-pane subtab-scroll" role="tabpanel" hidden>
+            <div id="callers-view" class="stack-view"></div>
+          </div>
+        </div>
+      </section>
+    </section>
+
+    <section id="view-overview" class="mode-view mode-view-scroll" aria-label="Run overview" hidden>
+      <div class="overview-container">
+        <div id="run-summary" aria-live="polite"></div>
+
+        <div class="charts-grid">
+          <article id="chart-tiers" class="chart-card">
+            <div class="chart-head">
+              <h2>Tier Distribution</h2>
+              <span class="chart-sub">GOLD / SILVER / BRONZE / REJECTED</span>
+            </div>
+            <div class="chart-body"></div>
+          </article>
+          <article id="chart-scores" class="chart-card">
+            <div class="chart-head">
+              <h2>Quality Score Distribution</h2>
+              <span class="chart-sub">QuartetFuzz P1–P4 total</span>
+            </div>
+            <div class="chart-body"></div>
+          </article>
+          <article id="chart-languages" class="chart-card">
+            <div class="chart-head">
+              <h2>Language Breakdown</h2>
+              <span class="chart-sub">Targets by source language</span>
+            </div>
+            <div class="chart-body"></div>
+          </article>
+          <article id="chart-outcomes" class="chart-card">
+            <div class="chart-head">
+              <h2>Repair &amp; First-Pass Stats</h2>
+              <span class="chart-sub">Verification and repair funnel</span>
+            </div>
+            <div class="chart-body"></div>
+          </article>
+        </div>
+
+        <article id="ranking-table" class="panel panel-wide">
+          <h2>All Targets Ledger</h2>
+          <div class="panel-body"></div>
+        </article>
+      </div>
+    </section>
+
+    <section id="view-live" class="mode-view mode-view-scroll" aria-label="Live pipeline monitor" hidden>
+      <div class="live-container">
+        <section id="stage-strip" aria-label="Pipeline stages">
+          <div class="stage pending" data-stage="1a">
+            <div class="stage-num">1a</div>
+            <div class="stage-name">Scan &amp; Filter</div>
+            <div class="stage-status">Pending</div>
+          </div>
+          <div class="stage pending" data-stage="1b">
+            <div class="stage-num">1b</div>
+            <div class="stage-name">Rank &amp; Route</div>
+            <div class="stage-status">Pending</div>
+          </div>
+          <div class="stage pending" data-stage="2">
+            <div class="stage-num">2</div>
+            <div class="stage-name">Synthesize</div>
+            <div class="stage-status">Pending</div>
+          </div>
+          <div class="stage pending" data-stage="3">
+            <div class="stage-num">3</div>
+            <div class="stage-name">Static Checks</div>
+            <div class="stage-status">Pending</div>
+          </div>
+          <div class="stage pending" data-stage="4">
+            <div class="stage-num">4</div>
+            <div class="stage-name">Repair</div>
+            <div class="stage-status">Pending</div>
+          </div>
+          <div class="stage pending" data-stage="5">
+            <div class="stage-num">5</div>
+            <div class="stage-name">Export Bundle</div>
+            <div class="stage-status">Pending</div>
+          </div>
+        </section>
+
+        <div class="live-split">
+          <article class="panel live-col">
+            <div class="live-panel-head">
+              <h2>Live SSE Event Stream</h2>
+              <span id="live-event-count" class="mono-meta">0 events</span>
+            </div>
+            <div id="live-event-feed" class="live-feed panel-body"></div>
+          </article>
+
+          <article class="panel live-col">
+            <div class="live-panel-head">
+              <h2>Recent Completed Targets</h2>
+              <span id="live-recent-count" class="mono-meta">0 targets</span>
+            </div>
+            <div id="live-recent-targets" class="live-recent panel-body"></div>
+          </article>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden>Copied!</div>
 </body>
 </html>

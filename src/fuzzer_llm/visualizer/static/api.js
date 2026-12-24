@@ -2,6 +2,10 @@
 (function (global) {
   "use strict";
 
+  var MAX_SSE_RETRIES = 10;
+  var SSE_BASE_BACKOFF_MS = 1000;
+  var SSE_MAX_BACKOFF_MS = 15000;
+
   function fetchJson(url) {
     return fetch(url).then(function (res) {
       if (!res.ok) throw new Error("HTTP " + res.status);
@@ -32,16 +36,25 @@
     return fetchJson(url);
   }
 
-  var MAX_SSE_RETRIES = 10;
-  var SSE_BASE_BACKOFF_MS = 1000;
-  var SSE_MAX_BACKOFF_MS = 15000;
+  function fetchCompliance() {
+    return fetchJson("api/compliance").catch(function () {
+      return { projects: {}, compliant_count: 0, total: 0 };
+    });
+  }
 
-  function connectEventStream(handlers) {
-    var onStatus = handlers.onStatus || function () {};
-    var onMessage = handlers.onMessage || function () {};
+  function fetchSummary() {
+    return fetchJson("api/summary").catch(function () {
+      return {};
+    });
+  }
+
+  function connectSSE(onEvent, onStatus) {
+    var emitEvent = typeof onEvent === "function" ? onEvent : function () {};
+    var emitStatus = typeof onStatus === "function" ? onStatus : function () {};
+
     if (typeof EventSource === "undefined") {
-      onStatus("Offline", false);
-      return null;
+      emitStatus("Offline", false);
+      return { close: function () {} };
     }
 
     var state = {
@@ -54,7 +67,7 @@
     function scheduleReconnect() {
       if (state.stopped) return;
       if (state.attempts >= MAX_SSE_RETRIES) {
-        onStatus("Offline", false);
+        emitStatus("Offline", false);
         return;
       }
       state.attempts += 1;
@@ -62,7 +75,7 @@
         SSE_BASE_BACKOFF_MS * Math.pow(2, state.attempts - 1),
         SSE_MAX_BACKOFF_MS
       );
-      onStatus("Reconnecting (" + state.attempts + "/" + MAX_SSE_RETRIES + ")", false);
+      emitStatus("Reconnecting (" + state.attempts + "/" + MAX_SSE_RETRIES + ")", false);
       state.timer = setTimeout(function () {
         state.timer = null;
         open();
@@ -74,31 +87,34 @@
       var source;
       try {
         source = new EventSource("api/events");
-      } catch (err) {
+      } catch (_err) {
         scheduleReconnect();
         return;
       }
       state.source = source;
-      source.onopen = function () {
+
+      source.addEventListener("open", function () {
         state.attempts = 0;
-        onStatus("Connected", true);
-      };
-      source.onerror = function () {
+        emitStatus("Connected", true);
+      });
+
+      source.addEventListener("error", function () {
         if (source.readyState === EventSource.CLOSED) {
           scheduleReconnect();
         } else {
-          onStatus("Reconnecting", false);
+          emitStatus("Reconnecting", false);
         }
-      };
-      source.onmessage = function (event) {
+      });
+
+      source.addEventListener("message", function (event) {
         var payload = null;
         try {
           payload = JSON.parse(event.data);
-        } catch (err) {
+        } catch (_err) {
           payload = null;
         }
-        onMessage(payload);
-      };
+        emitEvent(payload);
+      });
     }
 
     open();
@@ -117,11 +133,21 @@
     };
   }
 
+  function connectEventStream(handlers) {
+    var h = handlers || {};
+    return connectSSE(h.onMessage, h.onStatus);
+  }
+
   global.FuzzerApi = {
+    MAX_SSE_RETRIES: MAX_SSE_RETRIES,
+    fetchJson: fetchJson,
     fetchTabs: fetchTabs,
     fetchTab: fetchTab,
     fetchRanking: fetchRanking,
     fetchFiltered: fetchFiltered,
+    fetchCompliance: fetchCompliance,
+    fetchSummary: fetchSummary,
+    connectSSE: connectSSE,
     connectEventStream: connectEventStream,
   };
 })(window);

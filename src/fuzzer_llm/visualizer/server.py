@@ -27,9 +27,25 @@ from fuzzer_llm.pipeline_events import GLOBAL_EVENT_BUS
 logger = logging.getLogger(__name__)
 
 ARTIFACT_MAX_BYTES = 2 * 1024 * 1024  # 2 MB bound for /api/artifact text reads
+SEED_PREVIEW_MAX_BYTES = 512
+SEED_PREVIEW_MAX_COUNT = 16
 SSE_KEEPALIVE_SECONDS = 15.0
 SSE_QUEUE_TIMEOUT_SECONDS = 1.0
 RUN_ROOT_KEY: web.AppKey[Path] = web.AppKey("run_root_dir", Path)
+
+_HARNESS_EXT_LANG: dict[str, str] = {
+    ".py": "python",
+    ".c": "c",
+    ".cc": "cpp",
+    ".cpp": "cpp",
+    ".rs": "rust",
+    ".go": "go",
+    ".js": "js",
+    ".ts": "ts",
+    ".kt": "kotlin",
+    ".swift": "swift",
+}
+_NO_STORE_SUFFIXES = frozenset({".js", ".css", ".html"})
 
 
 def _safe_resolve_inside(run_root_dir: Path, requested_path: str) -> Path | None:
@@ -90,8 +106,17 @@ def _run_summary(index: int, run: dict[str, Any]) -> dict[str, Any]:
         "static_status": run.get("static_status"),
         "quality_score": run.get("quality_score"),
         "oracle_mode": run.get("oracle_mode"),
+        "oracle_strength": run.get("oracle_strength"),
         "cov_edges": run.get("cov_edges"),
         "has_target_bug": run.get("has_target_bug"),
+        "error_count": run.get("error_count"),
+        "warning_count": run.get("warning_count"),
+        "repair_attempts": run.get("repair_attempts"),
+        "elapsed_seconds": run.get("elapsed_seconds"),
+        "engine": run.get("engine"),
+        "calls_target": run.get("calls_target"),
+        "has_assertions": run.get("has_assertions"),
+        "first_pass_clean": run.get("first_pass_clean"),
     }
 
 
@@ -109,7 +134,7 @@ async def _serve_index(request: web.Request) -> web.FileResponse:
     index_html = static_dir / "index.html"
     if not index_html.is_file():
         return web.Response(status=404, text="index.html not found")
-    return web.FileResponse(index_html)
+    return web.FileResponse(index_html, headers={"Cache-Control": "no-store"})
 
 
 async def _serve_static(request: web.Request) -> web.FileResponse:
@@ -121,7 +146,12 @@ async def _serve_static(request: web.Request) -> web.FileResponse:
         return web.Response(status=403, text="forbidden: path escapes static/")
     if not resolved.is_file():
         return web.Response(status=404, text="not found")
-    return web.FileResponse(resolved)
+    headers = (
+        {"Cache-Control": "no-store"}
+        if resolved.suffix.lower() in _NO_STORE_SUFFIXES
+        else None
+    )
+    return web.FileResponse(resolved, headers=headers)
 
 
 async def _sse_events(request: web.Request) -> web.StreamResponse:
@@ -257,6 +287,56 @@ def _read_text_bounded_sync(path: Path, limit: int) -> str:
         return fh.read(limit)
 
 
+def _read_seed_previews_sync(
+    run_root_resolved: Path,
+    slug: str,
+    max_count: int = SEED_PREVIEW_MAX_COUNT,
+    max_bytes: int = SEED_PREVIEW_MAX_BYTES,
+) -> list[dict[str, Any]]:
+    """Read up to `max_count` bounded seed file previews strictly inside `run_root_resolved`."""
+    if not slug:
+        return []
+    seeds_dir = _safe_resolve_inside(run_root_resolved, f"{slug}/seeds")
+    if seeds_dir is None or not seeds_dir.is_dir():
+        return []
+    previews: list[dict[str, Any]] = []
+    try:
+        entries = sorted(seeds_dir.iterdir(), key=lambda p: p.name)
+    except OSError as exc:
+        logger.warning("failed to list seeds dir %s: %s", seeds_dir, exc)
+        return []
+    for entry in entries:
+        if len(previews) >= max_count:
+            break
+        try:
+            resolved = entry.resolve()
+        except OSError:
+            continue
+        if not resolved.is_relative_to(run_root_resolved) or not resolved.is_file():
+            continue
+        try:
+            size = resolved.stat().st_size
+            with resolved.open("rb") as fh:
+                raw = fh.read(max_bytes)
+        except OSError as exc:
+            logger.debug("skipping unreadable seed %s: %s", resolved, exc)
+            continue
+        previews.append(
+            {
+                "name": entry.name,
+                "size": size,
+                "preview": raw.decode("utf-8", errors="replace"),
+            }
+        )
+    return previews
+
+
+def _infer_harness_lang(harness_path: Path | None) -> str | None:
+    if harness_path is None:
+        return None
+    return _HARNESS_EXT_LANG.get(harness_path.suffix.lower())
+
+
 async def _api_tab(request: web.Request) -> web.Response:
     """GET /api/tab/{tab_index} -> 1-indexed bundle of a run's artifacts."""
     run_root_dir: Path = request.app[RUN_ROOT_KEY]
@@ -312,7 +392,7 @@ async def _api_tab(request: web.Request) -> web.Response:
         f"{slug}/harness/FuzzTarget.swift",
         "harness/atheris_harness.py",
     )
-    if harness_path is None:
+    if harness_path is None and slug:
         slug_dir = _safe_resolve_inside(run_root_resolved, slug)
         if slug_dir is not None and slug_dir.is_dir():
             for pat in (
@@ -332,12 +412,19 @@ async def _api_tab(request: web.Request) -> web.Response:
                     break
     build_sh_path = _resolve_first(f"{slug}/build.sh", f"{slug}/harness/build.sh")
     run_sh_path = _resolve_first(f"{slug}/run.sh", f"{slug}/harness/run.sh")
+    reproduce_md_path = _resolve_first(f"{slug}/reproduce.md")
+    symbol_path = _resolve_first(f"{slug}/context/symbol.json")
+    triage_decision_path = _resolve_first(f"{slug}/context/triage_decision.json")
+    seeds_manifest_path = _resolve_first(f"{slug}/seeds_manifest.json")
     static_checks_path = _resolve_first(
         f"{slug}/reports/static_checks.json",
         f"{slug}/metadata/static_checks.json",
         f"{slug}/static_checks.json",
     )
-    quality_score_path = _resolve_first(f"{slug}/reports/quality_score.json")
+    quality_score_path = _resolve_first(
+        f"{slug}/reports/quality_score.json",
+        f"{slug}/quality_score.json",
+    )
     cost_summary_path = _resolve_first(
         f"{slug}/reports/cost_summary.json",
         f"{slug}/cost_summary.json",
@@ -351,28 +438,54 @@ async def _api_tab(request: web.Request) -> web.Response:
         f"{slug}/usage_snippets.json",
     )
     summary_card_path = _resolve_first(f"{slug}/reports/summary_card.md")
+    target_report_path = _resolve_first(f"{slug}/reports/target_report.md")
     dict_path = _resolve_first(f"{slug}/fuzz.dict")
     oss_yaml_path = _resolve_first(f"{slug}/oss_fuzz/project.yaml")
     oss_dockerfile_path = _resolve_first(f"{slug}/oss_fuzz/Dockerfile")
+    oss_build_sh_path = _resolve_first(f"{slug}/oss_fuzz/build.sh")
+    oss_compliance_path = _resolve_first(
+        f"{slug}/reports/oss_fuzz_compliance.json",
+        f"{slug}/oss_fuzz_compliance.json",
+    )
     triage_path = _resolve_first(
         f"{slug}/crashes/triage_report.json", "crashes/triage_report.json"
     )
     events_path = _resolve_first(f"{slug}/metadata/events.jsonl", "metadata/events.jsonl")
 
+    loop = asyncio.get_running_loop()
     trajectory = _read_json_file(trajectory_path) if trajectory_path else None
     harness_source = await _read_text_bounded(harness_path) if harness_path else None
+    harness_rel_path: str | None = None
+    if harness_path is not None:
+        try:
+            harness_rel_path = harness_path.resolve().relative_to(run_root_resolved).as_posix()
+        except ValueError:
+            harness_rel_path = harness_path.name
+    harness_lang = _infer_harness_lang(harness_path)
     build_sh = await _read_text_bounded(build_sh_path) if build_sh_path else None
     run_sh = await _read_text_bounded(run_sh_path) if run_sh_path else None
+    reproduce_md = await _read_text_bounded(reproduce_md_path) if reproduce_md_path else None
+    symbol = _read_json_file(symbol_path) if symbol_path else None
+    triage_decision = _read_json_file(triage_decision_path) if triage_decision_path else None
+    seeds_manifest = _read_json_file(seeds_manifest_path) if seeds_manifest_path else None
+    seed_previews = await loop.run_in_executor(
+        None, _read_seed_previews_sync, run_root_resolved, slug
+    )
     static_checks = _read_json_file(static_checks_path) if static_checks_path else None
     quality_score = _read_json_file(quality_score_path) if quality_score_path else None
     raw_cost = _read_json_file(cost_summary_path) if cost_summary_path else None
     raw_repair_history = _read_json_file(repair_history_path) if repair_history_path else None
     raw_usage_snippets = _read_json_file(usage_snippets_path) if usage_snippets_path else None
     summary_card = await _read_text_bounded(summary_card_path) if summary_card_path else None
+    target_report_md = await _read_text_bounded(target_report_path) if target_report_path else None
     dict_text = await _read_text_bounded(dict_path) if dict_path else None
     oss_fuzz_yaml = await _read_text_bounded(oss_yaml_path) if oss_yaml_path else None
     oss_fuzz_dockerfile = (
         await _read_text_bounded(oss_dockerfile_path) if oss_dockerfile_path else None
+    )
+    oss_fuzz_build_sh = await _read_text_bounded(oss_build_sh_path) if oss_build_sh_path else None
+    oss_fuzz_compliance = (
+        _read_json_file(oss_compliance_path) if oss_compliance_path else None
     )
     triage_report = _read_json_file(triage_path) if triage_path else None
     events = _read_jsonl_lenient(events_path) if events_path else []
@@ -436,8 +549,15 @@ async def _api_tab(request: web.Request) -> web.Response:
             "trajectory": trajectory,
             "harness": harness_source,
             "harness_code": harness_source,
+            "harness_path": harness_rel_path,
+            "harness_lang": harness_lang,
+            "symbol": symbol,
+            "triage_decision": triage_decision,
             "build_sh": build_sh,
             "run_sh": run_sh,
+            "reproduce_md": reproduce_md,
+            "seeds_manifest": seeds_manifest,
+            "seed_previews": seed_previews,
             "static_checks": static_checks,
             "quality_score": quality_score,
             "cost_summary": cost_summary,
@@ -447,9 +567,17 @@ async def _api_tab(request: web.Request) -> web.Response:
             "stages": stages,
             "oracle_mode": oracle_mode,
             "summary_card": summary_card,
+            "summary_card_md": summary_card,
+            "target_report_md": target_report_md,
             "dict_text": dict_text,
             "oss_fuzz_yaml": oss_fuzz_yaml,
             "oss_fuzz_dockerfile": oss_fuzz_dockerfile,
+            "oss_fuzz": {
+                "project_yaml": oss_fuzz_yaml,
+                "dockerfile": oss_fuzz_dockerfile,
+                "build_sh": oss_fuzz_build_sh,
+                "compliance": oss_fuzz_compliance,
+            },
             "usage_snippets": usage_snippets,
             "triage_report": triage_report,
             "events": events,
@@ -599,6 +727,65 @@ def _synthesize_stages(
     }
 
 
+def _is_number(val: Any) -> bool:
+    return isinstance(val, (int, float)) and not isinstance(val, bool)
+
+
+def _is_zero_error_record(item: dict[str, Any]) -> bool:
+    err = item.get("error_count")
+    if _is_number(err):
+        return err == 0
+    return str(item.get("static_status") or "").upper() in ("CLEAN", "CLEAN_WITH_WARNINGS")
+
+
+def _sum_csv_cost(run_root_dir: Path) -> float | None:
+    csv_path = run_root_dir / "pipeline_runs.csv"
+    if not csv_path.is_file():
+        return None
+    total = 0.0
+    found = False
+    try:
+        with csv_path.open("r", encoding="utf-8", newline="") as fh:
+            for row in csv.DictReader(fh):
+                raw = row.get("total_cost_usd") or row.get("cost_usd")
+                if raw in (None, ""):
+                    continue
+                try:
+                    total += float(raw)
+                    found = True
+                except ValueError:
+                    continue
+    except OSError as exc:
+        logger.debug("failed reading cost from %s: %s", csv_path, exc)
+        return None
+    return round(total, 6) if found else None
+
+
+def _compute_total_cost(run_root_dir: Path, records: list[dict[str, Any]]) -> float | None:
+    total = 0.0
+    found = False
+    for r in records:
+        val = r.get("total_cost_usd")
+        if not _is_number(val):
+            val = r.get("cost_usd")
+        if _is_number(val):
+            total += float(val)
+            found = True
+    if found:
+        return round(total, 6)
+    return _sum_csv_cost(run_root_dir)
+
+
+def _read_manifest_model(run_root_dir: Path) -> str | None:
+    manifest_path = run_root_dir / "run_manifest.json"
+    if not manifest_path.is_file():
+        return None
+    manifest = _read_json_file(manifest_path)
+    if isinstance(manifest, dict) and manifest.get("model"):
+        return str(manifest["model"])
+    return None
+
+
 def _derive_summary_from_metadata(run_root_dir: Path) -> dict[str, Any]:
     """Build fallback run summary counts from metadata_index.json runs[]."""
     meta = _load_metadata_index(run_root_dir)
@@ -611,6 +798,7 @@ def _derive_summary_from_metadata(run_root_dir: Path) -> dict[str, Any]:
     tiers: dict[str, int] = {"GOLD": 0, "SILVER": 0, "BRONZE": 0, "REJECTED": 0}
     languages: set[str] = set()
     quality_scores: list[float] = []
+    zero_error_count = 0
     oracle_mode: str | None = None
     for r in valid_runs:
         tier = str(r.get("quality_tier") or "").upper()
@@ -620,22 +808,34 @@ def _derive_summary_from_metadata(run_root_dir: Path) -> dict[str, Any]:
         if lang:
             languages.add(lang)
         q = r.get("quality_score")
-        if isinstance(q, (int, float)):
+        if _is_number(q):
             quality_scores.append(float(q))
+        if _is_zero_error_record(r):
+            zero_error_count += 1
         if oracle_mode is None and r.get("oracle_mode"):
             oracle_mode = str(r["oracle_mode"])
     derived: dict[str, Any] = {
         "total_targets": len(valid_runs),
         "tiers": tiers,
+        "gold_count": tiers.get("GOLD", 0),
         "languages": sorted(languages),
         "avg_quality_score": (
             round(sum(quality_scores) / len(quality_scores), 1)
             if quality_scores
             else 0.0
         ),
+        "zero_error_count": zero_error_count,
+        "in_progress": True,
+        "run_name": run_root_dir.name,
     }
     if oracle_mode:
         derived["oracle_mode"] = oracle_mode
+    model = _read_manifest_model(run_root_dir)
+    if model is not None:
+        derived["model"] = model
+    total_cost_usd = _compute_total_cost(run_root_dir, valid_runs)
+    if total_cost_usd is not None:
+        derived["total_cost_usd"] = total_cost_usd
     return derived
 
 
@@ -644,6 +844,41 @@ async def _api_summary(request: web.Request) -> web.Response:
     summary_path = run_root_dir / "run_summary.json"
     data = _read_json_file(summary_path) if summary_path.is_file() else None
     if isinstance(data, dict):
+        # Preserve minimal override dicts verbatim (compatibility with tests asserting exact keys).
+        if "total_targets" in data or "targets" in data:
+            enriched = dict(data)
+            enriched.setdefault("run_name", run_root_dir.name)
+            enriched.setdefault("in_progress", False)
+            if "model" not in enriched:
+                model = _read_manifest_model(run_root_dir)
+                if model is not None:
+                    enriched["model"] = model
+            targets = enriched.get("targets")
+            records = (
+                [t for t in targets if isinstance(t, dict)]
+                if isinstance(targets, list)
+                else []
+            )
+            if not records:
+                meta_runs = _load_metadata_index(run_root_dir).get("runs")
+                if isinstance(meta_runs, list):
+                    records = [r for r in meta_runs if isinstance(r, dict)]
+            if "zero_error_count" not in enriched:
+                enriched["zero_error_count"] = sum(
+                    1 for r in records if _is_zero_error_record(r)
+                )
+            if "total_cost_usd" not in enriched:
+                total_cost = _compute_total_cost(run_root_dir, records)
+                if total_cost is None and targets:
+                    meta_runs = _load_metadata_index(run_root_dir).get("runs")
+                    if isinstance(meta_runs, list):
+                        total_cost = _compute_total_cost(
+                            run_root_dir,
+                            [r for r in meta_runs if isinstance(r, dict)],
+                        )
+                if total_cost is not None:
+                    enriched["total_cost_usd"] = total_cost
+            return web.json_response(enriched)
         return web.json_response(data)
     return web.json_response(_derive_summary_from_metadata(run_root_dir))
 
