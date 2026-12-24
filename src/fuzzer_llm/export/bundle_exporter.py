@@ -46,6 +46,7 @@ def _write_text_atomic(path: Path, text: str, executable: bool = False) -> None:
 
 
 def _escape_dict_token(tok: str) -> str:
+    """Format a token using libFuzzer-compatible dictionary escapes (\\xHH, \\\\, \\\")."""
     out: list[str] = []
     for ch in tok:
         code = ord(ch)
@@ -53,10 +54,8 @@ def _escape_dict_token(tok: str) -> str:
             out.append("\\\\")
         elif ch == '"':
             out.append('\\"')
-        elif ch == "\n":
-            out.append("\\n")
-        elif ch == "\t":
-            out.append("\\t")
+        elif code > 255:
+            out.extend(f"\\x{b:02X}" for b in ch.encode("utf-8"))
         elif code < 32 or code >= 127:
             out.append(f"\\x{code:02X}")
         else:

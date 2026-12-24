@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import builtins
 import re
 
 from fuzzer_llm.ir.harness_spec import HarnessSpec
@@ -226,6 +227,235 @@ def _walk_common_rules(
     return sorted(set(api_calls)), calls_target, has_assertions
 
 
+_BUILTIN_NAMES: frozenset[str] = frozenset(dir(builtins)) | frozenset(
+    {"__name__", "__file__", "__doc__", "__package__", "__spec__", "__annotations__"}
+)
+
+
+def _extract_target_names(node: ast.AST) -> set[str]:
+    names: set[str] = set()
+    if isinstance(node, ast.Name):
+        names.add(node.id)
+    elif isinstance(node, (ast.Tuple, ast.List)):
+        for elt in node.elts:
+            names.update(_extract_target_names(elt))
+    elif isinstance(node, ast.Starred):
+        names.update(_extract_target_names(node.value))
+    return names
+
+
+def _extract_pattern_names(pattern: ast.AST) -> set[str]:
+    names: set[str] = set()
+    for node in ast.walk(pattern):
+        if isinstance(node, (ast.MatchAs, ast.MatchStar)) and node.name:
+            names.add(node.name)
+        elif isinstance(node, ast.MatchMapping) and node.rest:
+            names.add(node.rest)
+    return names
+
+
+def _import_bound_names(stmt: ast.Import | ast.ImportFrom) -> tuple[set[str], bool]:
+    bound: set[str] = set()
+    if isinstance(stmt, ast.Import):
+        for alias in stmt.names:
+            bound.add(alias.asname or alias.name.split(".", 1)[0])
+        return bound, False
+    for alias in stmt.names:
+        if alias.name == "*":
+            return bound, True
+        bound.add(alias.asname or alias.name)
+    return bound, False
+
+
+def _collect_local_bindings(stmts: list[ast.stmt]) -> tuple[set[str], bool]:
+    """Collect names bound directly in a scope (without recursing into nested defs/classes)."""
+    bound: set[str] = set()
+    has_star = False
+    stack: list[ast.AST] = list(stmts)
+    while stack:
+        node = stack.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            bound.add(node.name)
+            continue
+        if isinstance(node, ast.Lambda):
+            continue
+        if isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+            continue
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            names, star = _import_bound_names(node)
+            bound.update(names)
+            has_star = has_star or star
+            continue
+        if isinstance(node, ast.Assign):
+            for t in node.targets:
+                bound.update(_extract_target_names(t))
+        elif isinstance(node, ast.AnnAssign) and node.target is not None or isinstance(node, (ast.For, ast.AsyncFor)):
+            bound.update(_extract_target_names(node.target))
+        elif isinstance(node, (ast.With, ast.AsyncWith)):
+            for item in node.items:
+                if item.optional_vars is not None:
+                    bound.update(_extract_target_names(item.optional_vars))
+        elif isinstance(node, ast.ExceptHandler) and node.name:
+            bound.add(node.name)
+        elif isinstance(node, ast.NamedExpr):
+            bound.update(_extract_target_names(node.target))
+        elif isinstance(node, ast.match_case):
+            bound.update(_extract_pattern_names(node.pattern))
+        elif isinstance(node, (ast.Global, ast.Nonlocal)):
+            bound.update(node.names)
+        for child in ast.iter_child_nodes(node):
+            stack.append(child)
+    return bound, has_star
+
+
+def _arg_names(args: ast.arguments) -> set[str]:
+    names = {a.arg for a in (*args.posonlyargs, *args.args, *args.kwonlyargs)}
+    if args.vararg:
+        names.add(args.vararg.arg)
+    if args.kwarg:
+        names.add(args.kwarg.arg)
+    return names
+
+
+def _find_undefined_names(
+    spec: HarnessSpec,
+    extra_import_trees: list[ast.AST],
+    helper_tree: ast.Module | None,
+    body_tree: ast.Module | None,
+) -> list[tuple[str, int]]:
+    """Detect loaded names not bound by imports, builtins, emitter prelude, or local scopes."""
+    module_scope: set[str] = set(_BUILTIN_NAMES) | {"os", "sys", "atheris"}
+    if spec.strategy == "async_coroutine":
+        module_scope.add("asyncio")
+    target_mod = (spec.target_import_or_header or "").strip()
+    if target_mod:
+        module_scope.add(target_mod.split(".", 1)[0])
+    if "." in spec.target_callable:
+        cls_name = spec.target_callable.split(".", 1)[0]
+        if (
+            cls_name
+            and cls_name.isidentifier()
+            and not re.search(rf"\b{re.escape(target_mod)}\.{re.escape(cls_name)}\b", spec.harness_body)
+            and re.search(rf"\b{re.escape(cls_name)}\s*\.", spec.harness_body)
+        ):
+            module_scope.add(cls_name)
+
+    has_star = False
+    # Handle bare dotted imports in spec.extra_imports (e.g. "re", "urllib.parse")
+    for raw_imp in spec.extra_imports:
+        stripped = raw_imp.strip()
+        if (
+            not stripped.startswith(("import ", "from "))
+            and re.fullmatch(r"^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$", stripped)
+        ):
+            module_scope.add(stripped.split(".", 1)[0])
+    for tree in extra_import_trees:
+        for node in getattr(tree, "body", ()):
+            if isinstance(node, (ast.Import, ast.ImportFrom)):
+                names, star = _import_bound_names(node)
+                module_scope.update(names)
+                has_star = has_star or star
+
+    if helper_tree is not None:
+        h_names, h_star = _collect_local_bindings(helper_tree.body)
+        module_scope.update(h_names)
+        has_star = has_star or h_star
+
+    if has_star:
+        return []
+
+    undefined: list[tuple[str, int]] = []
+    seen: set[str] = set()
+
+    def _visit_expr(node: ast.AST, env: set[str]) -> None:
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+            if node.id not in env and node.id not in seen:
+                seen.add(node.id)
+                undefined.append((node.id, getattr(node, "lineno", 0)))
+            return
+        if isinstance(node, ast.Lambda):
+            inner = env | _arg_names(node.args)
+            for d in (*node.args.defaults, *(x for x in node.args.kw_defaults if x is not None)):
+                _visit_expr(d, env)
+            _visit_expr(node.body, inner)
+            return
+        if isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+            inner = set(env)
+            for gen in node.generators:
+                _visit_expr(gen.iter, inner)
+                inner.update(_extract_target_names(gen.target))
+                for cond in gen.ifs:
+                    _visit_expr(cond, inner)
+            if isinstance(node, ast.DictComp):
+                _visit_expr(node.key, inner)
+                _visit_expr(node.value, inner)
+            else:
+                _visit_expr(node.elt, inner)
+            return
+        if isinstance(node, ast.NamedExpr):
+            _visit_expr(node.value, env)
+            env.update(_extract_target_names(node.target))
+            return
+        for child in ast.iter_child_nodes(node):
+            _visit_expr(child, env)
+
+    def _visit_stmt_list(stmts: list[ast.stmt], env: set[str]) -> None:
+        for stmt in stmts:
+            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                for dec in stmt.decorator_list:
+                    _visit_expr(dec, env)
+                for d in (*stmt.args.defaults, *(x for x in stmt.args.kw_defaults if x is not None)):
+                    _visit_expr(d, env)
+                if stmt.returns is not None:
+                    _visit_expr(stmt.returns, env)
+                for a in (*stmt.args.posonlyargs, *stmt.args.args, *stmt.args.kwonlyargs):
+                    if a.annotation is not None:
+                        _visit_expr(a.annotation, env)
+                local_bound, local_star = _collect_local_bindings(stmt.body)
+                if local_star:
+                    continue
+                inner = env | _arg_names(stmt.args) | local_bound
+                if stmt.name == "TestOneInput" and re.search(r"\bfdp\s*\.", spec.harness_body):
+                    inner.add("fdp")
+                _visit_stmt_list(stmt.body, inner)
+            elif isinstance(stmt, ast.ClassDef):
+                for dec in stmt.decorator_list:
+                    _visit_expr(dec, env)
+                for base in stmt.bases:
+                    _visit_expr(base, env)
+                for kw in stmt.keywords:
+                    _visit_expr(kw.value, env)
+                cls_bound, cls_star = _collect_local_bindings(stmt.body)
+                if cls_star:
+                    continue
+                _visit_stmt_list(stmt.body, env | cls_bound)
+            elif isinstance(stmt, (ast.Import, ast.ImportFrom)):
+                continue
+            else:
+                # Visit expressions inside statement while skipping nested defs/classes
+                for child in ast.iter_child_nodes(stmt):
+                    if isinstance(child, ast.stmt):
+                        _visit_stmt_list([child], env)
+                    elif isinstance(child, ast.ExceptHandler):
+                        if child.type is not None:
+                            _visit_expr(child.type, env)
+                        _visit_stmt_list(child.body, env)
+                    elif isinstance(child, ast.match_case):
+                        if child.guard is not None:
+                            _visit_expr(child.guard, env | _extract_pattern_names(child.pattern))
+                        _visit_stmt_list(child.body, env | _extract_pattern_names(child.pattern))
+                    elif isinstance(child, ast.withitem):
+                        _visit_expr(child.context_expr, env)
+                    elif isinstance(child, ast.expr):
+                        _visit_expr(child, env)
+
+    if helper_tree is not None:
+        _visit_stmt_list(helper_tree.body, set(module_scope))
+    if body_tree is not None:
+        _visit_stmt_list(body_tree.body, set(module_scope))
+    return undefined
+
+
 def validate_python_spec(spec: HarnessSpec) -> StaticAuditReport:
     """Validate a Python/Atheris HarnessSpec using all 11 static anti-cheat rules."""
     issues: list[ValidationIssue] = []
@@ -340,6 +570,17 @@ def validate_python_spec(spec: HarnessSpec) -> StaticAuditReport:
                 message=f"Target callable {spec.target_callable!r} is never invoked.",
             )
         )
+
+    # Rule 12: undefined name detection (pure AST, no external linter required)
+    if helper_tree is not None or body_tree is not None:
+        for name, lineno in _find_undefined_names(spec, extra_import_trees, helper_tree, body_tree):
+            issues.append(
+                ValidationIssue(
+                    code="undefined_name",
+                    message=f"Undefined name {name!r}; add the required import to extra_imports or define it in helper_code.",
+                    line=lineno,
+                )
+            )
 
     if spec.strategy == "async_coroutine" and "asyncio.run(" in spec.harness_body:
         issues.append(

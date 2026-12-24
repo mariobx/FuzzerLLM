@@ -80,3 +80,95 @@ def test_python_validator_catches_all_anti_cheat_rules() -> None:
         _py_spec(strategy="custom_mutator", helper_code="def CustomMutator(data, max_size, seed):\n    return data\n")
     )
     assert ok_mut.overall_status == "CLEAN"
+
+
+def test_python_emitter_instruments_target_and_non_stdlib_imports() -> None:
+    backend = PythonAtherisBackend()
+    spec = _py_spec(
+        target_import_or_header="sqlparse",
+        target_callable="parse",
+        extra_imports=[
+            "import json",
+            "import sqlparse",
+            "from sqlparse.exceptions import SQLParseError",
+            "from sqlparse import sql as sqlmod",
+        ],
+        harness_body=(
+            "fdp = atheris.FuzzedDataProvider(data)\n"
+            "text = fdp.ConsumeUnicodeNoSurrogates(64)\n"
+            "try:\n"
+            "    out = sqlparse.parse(text)\n"
+            "except SQLParseError:\n"
+            "    return\n"
+            "assert isinstance(out, tuple)\n"
+            "assert json.dumps(len(out)) is not None\n"
+            "assert sqlmod is not None\n"
+        ),
+    )
+    files = {e.rel_path: e.content for e in backend.emit_files(spec, None, [])}
+    src = files["atheris_harness.py"]
+    before, _, after = src.partition("with atheris.instrument_imports():")
+    assert "import json" in before
+    assert "sqlparse" not in before
+    assert "    import sqlparse" in after
+    assert "    from sqlparse.exceptions import SQLParseError" in after
+    assert "    from sqlparse import sql as sqlmod" in after
+    assert src.count("import sqlparse\n") == 1
+
+
+def test_python_validator_catches_undefined_target_name() -> None:
+    backend = PythonAtherisBackend()
+    bad_spec = _py_spec(
+        target_import_or_header="sqlparse.keywords",
+        target_callable="find_delimited_spans",
+        extra_imports=[],
+        harness_body=(
+            "fdp = atheris.FuzzedDataProvider(data)\n"
+            "text = fdp.ConsumeUnicodeNoSurrogates(64)\n"
+            "spans = find_delimited_spans(text)\n"
+            "assert spans is not None\n"
+        ),
+    )
+    report = backend.validate_spec(bad_spec)
+    assert report.overall_status == "HARNESS_DEFECT"
+    assert any(
+        i.code == "undefined_name" and "find_delimited_spans" in i.message
+        for i in report.steps[0].issues
+    )
+
+    fixed_spec = _py_spec(
+        target_import_or_header="sqlparse.keywords",
+        target_callable="find_delimited_spans",
+        extra_imports=["from sqlparse.keywords import find_delimited_spans"],
+        harness_body=bad_spec.harness_body,
+    )
+    assert backend.validate_spec(fixed_spec).overall_status == "CLEAN"
+
+
+def test_python_backend_flags_uninstrumented_target_import(tmp_path: Path) -> None:
+    backend = PythonAtherisBackend()
+    spec = _py_spec(target_import_or_header="sqlparse", target_callable="parse", harness_body="sqlparse.parse(data.decode('utf-8', 'replace'))\nassert True\n")
+    bad_harness = tmp_path / "atheris_harness.py"
+    bad_harness.write_text(
+        "import atheris\nimport sqlparse\nwith atheris.instrument_imports():\n    import sqlparse\n",
+        encoding="utf-8",
+    )
+    report = backend.run_static_checks(spec, [], tmp_path, tmp_path)
+    assert report.overall_status == "HARNESS_DEFECT"
+    assert any(
+        i.code == "uninstrumented_target_import"
+        for step in report.steps
+        for i in step.issues
+    )
+
+
+def test_escape_dict_token_uses_libfuzzer_hex_escapes() -> None:
+    from fuzzer_llm.export.bundle_exporter import _escape_dict_token
+
+    assert _escape_dict_token("\n") == '"\\x0A"'
+    assert _escape_dict_token("\r\n") == '"\\x0D\\x0A"'
+    assert _escape_dict_token("\t") == '"\\x09"'
+    assert _escape_dict_token('a"b\\c') == '"a\\"b\\\\c"'
+    assert _escape_dict_token("SELECT") == '"SELECT"'
+    assert _escape_dict_token("bad\x00\xff") == '"bad\\x00\\xFF"'
+

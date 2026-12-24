@@ -13,6 +13,12 @@ from fuzzer_llm.ir.harness_spec import HarnessSpec
 _BUILTIN_IMPORT_KEYS: frozenset[str] = frozenset({"os", "sys", "atheris"})
 
 
+def _get_stdlib_modules() -> frozenset[str]:
+    import sys as _sys
+
+    return frozenset(getattr(_sys, "stdlib_module_names", ()))
+
+
 def _canonical_import_key(line: str) -> str:
     stripped = line.strip()
     try:
@@ -24,8 +30,32 @@ def _canonical_import_key(line: str) -> str:
     return stripped
 
 
+def _is_stdlib_import(line: str, target_root: str) -> bool:
+    """Return True if an import statement imports only stdlib modules (never the target)."""
+    try:
+        tree = ast.parse(line.strip())
+    except SyntaxError:
+        return False
+    if len(tree.body) != 1:
+        return False
+    stdlib = _get_stdlib_modules()
+    stmt = tree.body[0]
+    if isinstance(stmt, ast.ImportFrom):
+        if stmt.level and stmt.level > 0:
+            return False
+        mod = (stmt.module or "").split(".", 1)[0]
+        if not mod or mod == target_root:
+            return False
+        return mod in stdlib
+    if isinstance(stmt, ast.Import):
+        roots = [a.name.split(".", 1)[0] for a in stmt.names]
+        return bool(roots) and all(r != target_root and r in stdlib for r in roots)
+    return False
+
+
 def _dedupe_extra_imports(spec: HarnessSpec) -> list[str]:
     seen = set(_BUILTIN_IMPORT_KEYS)
+    seen.add("from __future__ import annotations")
     if spec.strategy == "async_coroutine":
         seen.add("asyncio")
     out: list[str] = []
@@ -104,10 +134,20 @@ def emit_python_files(
             "import atheris",
         ]
     )
-    if extra_imports:
-        lines.extend(extra_imports)
-
     target_mod = spec.target_import_or_header
+    target_root = target_mod.split(".", 1)[0]
+    stdlib_imports: list[str] = []
+    instrumented_imports: list[str] = []
+    target_import_key = _canonical_import_key(f"import {target_mod}")
+    for line in extra_imports:
+        if _is_stdlib_import(line, target_root):
+            stdlib_imports.append(line)
+        elif _canonical_import_key(line) != target_import_key:
+            instrumented_imports.append(line)
+
+    if stdlib_imports:
+        lines.extend(stdlib_imports)
+
     cls_import_line: str | None = None
     if "." in spec.target_callable:
         cls_name = spec.target_callable.split(".", 1)[0]
@@ -117,7 +157,9 @@ def emit_python_files(
             and not re.search(rf"\b{re.escape(target_mod)}\.{re.escape(cls_name)}\b", spec.harness_body)
             and re.search(rf"\b{re.escape(cls_name)}\s*\.", spec.harness_body)
         ):
-            cls_import_line = f"    from {target_mod} import {cls_name}"
+            candidate = f"from {target_mod} import {cls_name}"
+            if _canonical_import_key(candidate) not in {_canonical_import_key(x) for x in instrumented_imports}:
+                cls_import_line = f"    {candidate}"
 
     lines.extend(
         [
@@ -125,6 +167,7 @@ def emit_python_files(
             "with atheris.instrument_imports():",
             f"    import {target_mod}",
             *([cls_import_line] if cls_import_line else []),
+            *(f"    {line}" for line in instrumented_imports),
             "",
         ]
     )

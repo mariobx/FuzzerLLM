@@ -189,8 +189,20 @@ def write_harness_bundle(
         dict_path = harness_dir / "fuzz.dict"
         entries = []
         for token in spec.dict_tokens:
-            escaped = token.replace("\\", "\\\\").replace('"', '\\"')
-            entries.append(f'"{escaped}"')
+            out: list[str] = []
+            for ch in token:
+                code = ord(ch)
+                if ch == "\\":
+                    out.append("\\\\")
+                elif ch == '"':
+                    out.append('\\"')
+                elif code > 255:
+                    out.extend(f"\\x{b:02X}" for b in ch.encode("utf-8"))
+                elif code < 32 or code >= 127:
+                    out.append(f"\\x{code:02X}")
+                else:
+                    out.append(ch)
+            entries.append('"' + "".join(out) + '"')
         dict_path.write_text("\n".join(entries) + "\n", encoding="utf-8")
         result["dict_path"] = dict_path
 

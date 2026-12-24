@@ -6,6 +6,7 @@ import ast
 import py_compile
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 from typing import Any
@@ -60,15 +61,54 @@ class PythonAtherisBackend:
         harness_path = bundle_dir / "atheris_harness.py"
         harness_src = harness_path.read_text(encoding="utf-8") if harness_path.is_file() else ""
 
-        # Step 1: full-file ast.parse
+        # Step 1: full-file ast.parse + instrumentation import-order check
         t0 = time.monotonic()
         try:
-            ast.parse(harness_src)
+            full_tree = ast.parse(harness_src)
+            target_root = (spec.target_import_or_header or "").split(".", 1)[0]
+            pre_inst_issues: list[ValidationIssue] = []
+            saw_instrument_with = False
+            for node in full_tree.body:
+                if (
+                    isinstance(node, ast.With)
+                    and any(
+                        isinstance(item.context_expr, ast.Call)
+                        and isinstance(item.context_expr.func, ast.Attribute)
+                        and isinstance(item.context_expr.func.value, ast.Name)
+                        and item.context_expr.func.value.id == "atheris"
+                        and item.context_expr.func.attr == "instrument_imports"
+                        for item in node.items
+                    )
+                ):
+                    saw_instrument_with = True
+                    continue
+                if (
+                    target_root
+                    and not saw_instrument_with
+                    and (
+                        (
+                            isinstance(node, ast.Import)
+                            and any(a.name.split(".", 1)[0] == target_root for a in node.names)
+                        )
+                        or (
+                            isinstance(node, ast.ImportFrom)
+                            and (node.module or "").split(".", 1)[0] == target_root
+                        )
+                    )
+                ):
+                    pre_inst_issues.append(
+                        ValidationIssue(
+                            code="uninstrumented_target_import",
+                            message=f"Target module {target_root!r} imported before atheris.instrument_imports().",
+                            line=getattr(node, "lineno", 0),
+                        )
+                    )
             steps.append(
                 StaticCheckStep(
                     name="python_ast_parse",
-                    status="passed",
+                    status="failed" if pre_inst_issues else "passed",
                     tool_used="builtin-ast",
+                    issues=pre_inst_issues,
                     duration_ms=int((time.monotonic() - t0) * 1000),
                 )
             )
@@ -116,8 +156,8 @@ class PythonAtherisBackend:
                 )
             )
 
-        # Step 4: optional ruff check
-        ruff_bin = shutil.which("ruff")
+        # Step 4: optional ruff check (check PATH, then active interpreter's bin dir)
+        ruff_bin = shutil.which("ruff") or shutil.which("ruff", path=str(Path(sys.executable).parent))
         if ruff_bin:
             t0 = time.monotonic()
             proc = subprocess.run(
@@ -146,7 +186,7 @@ class PythonAtherisBackend:
             steps.append(StaticCheckStep(name="ruff_check", status="skipped_tool_missing", tool_used="ruff"))
 
         # Step 5: optional mypy check (never follows imports)
-        mypy_bin = shutil.which("mypy")
+        mypy_bin = shutil.which("mypy") or shutil.which("mypy", path=str(Path(sys.executable).parent))
         if mypy_bin:
             t0 = time.monotonic()
             proc = subprocess.run(

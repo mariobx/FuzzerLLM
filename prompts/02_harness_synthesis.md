@@ -17,7 +17,7 @@ HarnessSpec v2.0 Fields:
 - expected_errors: list of narrow domain error types only (never broad catch-all base exceptions, errors, or panics)
 - helper_code: optional helper definitions WITHOUT outer entrypoint boilerplate
 - harness_body: inner body executed per fuzz input (must consume fuzz input AND invoke target_callable), WITHOUT outer entrypoint boilerplate
-- invariants: list of concrete property assertions (round-trip, idempotence, bounds, determinism); never tautologies
+- invariants: list of concrete property assertions (round-trip, idempotence, bounds, determinism); never tautologies; do not assert strict whitespace/raw-input losslessness on parsers or splitters unless the target guarantees it
 - seed_inputs: list of objects {"name": "...", "content_utf8": "..." or null, "content_hex": "..." or null}
 - dict_tokens: list of short grammar/protocol dictionary token strings
 - max_len: integer maximum input length (16..1048576)
