@@ -10,6 +10,12 @@ from pathlib import Path
 from typing import Any
 
 from fuzzer_llm.backends.base import EmittedFile
+from fuzzer_llm.export.oss_fuzz_pack import (
+    render_dockerfile,
+    render_oss_fuzz_build_sh,
+    render_project_yaml,
+    render_summary_card,
+)
 from fuzzer_llm.ir.harness_spec import HarnessSpec
 from fuzzer_llm.ir.static_checks import StaticAuditReport
 
@@ -70,37 +76,6 @@ def _safe_rel(bundle_dir: Path, rel_path: str) -> Path:
     return target
 
 
-_OSS_FUZZ_LANGUAGE_MAP = {
-    "c": "c++",
-    "cpp": "c++",
-    "python": "python",
-    "rust": "rust",
-    "go": "go",
-    "js": "javascript",
-    "ts": "javascript",
-}
-
-
-def _oss_fuzz_project_yaml(language: str) -> str:
-    oss_language = _OSS_FUZZ_LANGUAGE_MAP.get(language, "c++")
-    sanitizers = ["address"] if language == "go" else ["address", "undefined"]
-    lines = [
-        "# Auto-generated OSS-Fuzz project scaffold (non-executing).",
-        f"language: {oss_language}",
-        "sanitizers:",
-    ]
-    lines.extend(f"  - {name}" for name in sanitizers)
-    lines.extend(
-        [
-            "fuzzing_engines:",
-            "  - libfuzzer",
-            "homepage: https://example.com/repo",
-            "main_repo: https://example.com/repo",
-        ]
-    )
-    return "\n".join(lines) + "\n"
-
-
 def export_bundle(
     bundle_dir: Path,
     spec: HarnessSpec,
@@ -114,6 +89,7 @@ def export_bundle(
     cost_summary: dict[str, Any] | None = None,
     quality_score: dict[str, Any] | None = None,
     oracle_mode: str = "auto",
+    constraints_block: str = "",
 ) -> Path:
     """Write a complete portable harness bundle without executing any generated script."""
     root = bundle_dir.resolve()
@@ -176,13 +152,36 @@ def export_bundle(
             json.dumps(quality_score, indent=2) + "\n",
         )
 
-    _write_text_atomic(
-        root / "oss_fuzz" / "project.yaml",
-        _oss_fuzz_project_yaml(spec.language),
-    )
-
+    primary_rel = emitted_files[0].rel_path if emitted_files else "harness"
     target_id = spec.target_id
     slug = _slugify(target_id)
+    _write_text_atomic(
+        root / "oss_fuzz" / "project.yaml",
+        render_project_yaml(spec.language),
+    )
+    _write_text_atomic(
+        root / "oss_fuzz" / "Dockerfile",
+        render_dockerfile(spec.language, project_name=slug),
+    )
+    _write_text_atomic(
+        root / "oss_fuzz" / "build.sh",
+        render_oss_fuzz_build_sh(spec.language, primary_rel, slug),
+        executable=True,
+    )
+    _write_text_atomic(
+        root / "reports" / "summary_card.md",
+        render_summary_card(
+            target_id=target_id,
+            language=spec.language,
+            engine=spec.engine,
+            static_status=audit_report.overall_status,
+            oracle_mode=oracle_mode,
+            quality_score=quality_score,
+            dict_tokens=spec.dict_tokens,
+            seed_count=len(spec.seed_inputs),
+            constraints_block=constraints_block,
+        ),
+    )
     quality_score_line = (
         f" | **Quality Score:** {quality_score['total']}/100"
         if isinstance(quality_score, dict) and quality_score.get("total") is not None

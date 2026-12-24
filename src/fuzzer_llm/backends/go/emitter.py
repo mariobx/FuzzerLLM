@@ -68,11 +68,20 @@ def render_go_source(spec: HarnessSpec, symbol: Any = None) -> str:
         target_import = _normalize_go_import(header)
         lines.append(f'\t{target_import}')
         seen.add(target_import)
+    used_code = f"{spec.helper_code}\n{spec.harness_body}"
     for imp in spec.extra_imports:
         norm = _normalize_go_import(imp)
-        if norm and norm not in seen:
-            seen.add(norm)
-            lines.append(f'\t{norm}')
+        if not norm or norm in seen:
+            continue
+        # Keep blank/aliased imports intact; drop clearly unused plain stdlib/pkg imports.
+        stripped = norm.strip()
+        if stripped.startswith('"') and stripped.endswith('"'):
+            pkg_path = stripped[1:-1]
+            alias = pkg_path.rsplit("/", 1)[-1]
+            if alias and alias.isidentifier() and not re.search(rf"\b{re.escape(alias)}\s*\.", used_code):
+                continue
+        seen.add(norm)
+        lines.append(f"\t{norm}")
     lines.extend([")", ""])
     if spec.helper_code.strip():
         lines.extend([spec.helper_code.rstrip(), ""])

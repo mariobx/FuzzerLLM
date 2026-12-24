@@ -85,6 +85,8 @@ def _run_summary(index: int, run: dict[str, Any]) -> dict[str, Any]:
         "priority_score": run.get("priority_score"),
         "score_breakdown": run.get("score_breakdown"),
         "static_status": run.get("static_status"),
+        "quality_score": run.get("quality_score"),
+        "oracle_mode": run.get("oracle_mode"),
         "cov_edges": run.get("cov_edges"),
         "has_target_bug": run.get("has_target_bug"),
     }
@@ -276,9 +278,17 @@ async def _api_tab(request: web.Request) -> web.Response:
         return None
 
     trajectory_path = _resolve_first(
-        f"{slug}/metadata/{slug}_trajectory.json", f"{slug}_trajectory.json"
+        f"{slug}/trajectory/{slug}_trajectory.json",
+        f"{slug}/metadata/{slug}_trajectory.json",
+        f"{slug}_trajectory.json",
     )
     harness_path = _resolve_first(
+        f"{slug}/atheris_harness.py",
+        f"{slug}/fuzz_target.py",
+        f"{slug}/fuzz_target.c",
+        f"{slug}/fuzz_target.cc",
+        f"{slug}/fuzz_target.cpp",
+        f"{slug}/fuzz_target.rs",
         f"{slug}/harness/atheris_harness.py",
         f"{slug}/harness/fuzz_target.py",
         f"{slug}/harness/fuzz_target.c",
@@ -289,11 +299,26 @@ async def _api_tab(request: web.Request) -> web.Response:
         f"{slug}/harness/fuzz_target.ts",
         "harness/atheris_harness.py",
     )
-    build_sh_path = _resolve_first(f"{slug}/harness/build.sh", f"{slug}/build.sh")
-    run_sh_path = _resolve_first(f"{slug}/harness/run.sh", f"{slug}/run.sh")
+    if harness_path is None:
+        slug_dir = _safe_resolve_inside(run_root_resolved, slug)
+        if slug_dir is not None and slug_dir.is_dir():
+            for pat in ("*_fuzz_test.go", "fuzz_*.js", "fuzz_*.ts", "fuzz/fuzz_targets/*.rs", "fuzz_targets/*.rs"):
+                matches = sorted(p for p in slug_dir.glob(pat) if p.is_file())
+                if matches:
+                    harness_path = matches[0]
+                    break
+    build_sh_path = _resolve_first(f"{slug}/build.sh", f"{slug}/harness/build.sh")
+    run_sh_path = _resolve_first(f"{slug}/run.sh", f"{slug}/harness/run.sh")
     static_checks_path = _resolve_first(
-        f"{slug}/metadata/static_checks.json", f"{slug}/static_checks.json"
+        f"{slug}/reports/static_checks.json",
+        f"{slug}/metadata/static_checks.json",
+        f"{slug}/static_checks.json",
     )
+    quality_score_path = _resolve_first(f"{slug}/reports/quality_score.json")
+    summary_card_path = _resolve_first(f"{slug}/reports/summary_card.md")
+    dict_path = _resolve_first(f"{slug}/fuzz.dict")
+    oss_yaml_path = _resolve_first(f"{slug}/oss_fuzz/project.yaml")
+    oss_dockerfile_path = _resolve_first(f"{slug}/oss_fuzz/Dockerfile")
     triage_path = _resolve_first(
         f"{slug}/crashes/triage_report.json", "crashes/triage_report.json"
     )
@@ -304,10 +329,21 @@ async def _api_tab(request: web.Request) -> web.Response:
     build_sh = await _read_text_bounded(build_sh_path) if build_sh_path else None
     run_sh = await _read_text_bounded(run_sh_path) if run_sh_path else None
     static_checks = _read_json_file(static_checks_path) if static_checks_path else None
+    quality_score = _read_json_file(quality_score_path) if quality_score_path else None
+    summary_card = await _read_text_bounded(summary_card_path) if summary_card_path else None
+    dict_text = await _read_text_bounded(dict_path) if dict_path else None
+    oss_fuzz_yaml = await _read_text_bounded(oss_yaml_path) if oss_yaml_path else None
+    oss_fuzz_dockerfile = (
+        await _read_text_bounded(oss_dockerfile_path) if oss_dockerfile_path else None
+    )
     triage_report = _read_json_file(triage_path) if triage_path else None
     events = _read_jsonl_lenient(events_path) if events_path else []
     usage_snippets = (
         trajectory.get("usage_snippets", []) if isinstance(trajectory, dict) else []
+    )
+    oracle_mode = (
+        run.get("oracle_mode")
+        or (trajectory.get("oracle_mode") if isinstance(trajectory, dict) else None)
     )
 
     return web.json_response(
@@ -320,6 +356,12 @@ async def _api_tab(request: web.Request) -> web.Response:
             "build_sh": build_sh,
             "run_sh": run_sh,
             "static_checks": static_checks,
+            "quality_score": quality_score,
+            "oracle_mode": oracle_mode,
+            "summary_card": summary_card,
+            "dict_text": dict_text,
+            "oss_fuzz_yaml": oss_fuzz_yaml,
+            "oss_fuzz_dockerfile": oss_fuzz_dockerfile,
             "usage_snippets": usage_snippets,
             "triage_report": triage_report,
             "events": events,

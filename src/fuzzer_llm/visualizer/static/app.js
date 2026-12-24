@@ -83,6 +83,10 @@
     ui.renderCostSummary(state.tabData);
     ui.renderStageStrip(state.tabData);
     ui.renderStaticChecks(state.tabData);
+    if (window.FuzzerQuality) {
+      window.FuzzerQuality.renderQualityPanel(state.tabData);
+      window.FuzzerQuality.renderBundleExtras(state.tabData);
+    }
     ui.renderUsageSnippets(state.tabData);
     ui.renderRepairStepper(getAttempts(), state.repairAttempt);
     rerenderHarness();

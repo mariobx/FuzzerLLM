@@ -87,7 +87,7 @@ def test_emitter_normalization() -> None:
         target_import_or_header=".",
         target_callable="Read",
         extra_imports=["os", '"fmt"'],
-        harness_body="_ = Read(data)",
+        harness_body='_ = fmt.Sprintf("%v", os.Getenv("X"))\n_ = Read(data)',
     )
     sym = SimpleNamespace(source_code="package godotenv\nfunc Read() {}", abs_path="/tmp/godotenv/godotenv.go")
     go_src = render_go_source(go_spec, symbol=sym)

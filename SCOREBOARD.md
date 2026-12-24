@@ -52,3 +52,17 @@ Added 3 untouched harder repos (`simpleini` C++ header-only, `python-semver`, `g
   2. `backends/go/emitter.py`: emit in-package `package <pkg>` (not `package <pkg>_test`) when target is called bare locally.
   3. `backends/js_ts/emitter.py`: regex-strip single- and double-quoted duplicate `@jazzer.js/core` `FuzzedDataProvider` imports from both `helper_code` and `harness_body`.
   4. Verified post-fix live: `ornith/python-semver` (`q=100.0`), `ornith/gjson` (`q=85.0`), and `nyx/gemma-4-26B-A4B-it` `json5` (`GOLD q=90.0`, 0-rep).
+
+## Round 9 (`M36`) — Unseen HTTP Parsers, Round-Trip Mode & Multi-Target `SUMMARY.md`
+
+Added 2 brand-new unseen real-world HTTP parser repos (`picohttpparser` C, `httparse` Rust), `--oracle-mode roundtrip` on `cjson`, and `--limit 2` multi-target `python-semver-x2` (7 targets/model × 3 models = `21` targets).
+
+| Model | Host | Targets | GOLD | SILVER | CLEAN | REJECTED | First-Pass | Key Result |
+|---|---|---:|---:|---:|---:|---:|---:|---|
+| **`unsloth/qwen4`** | Ananke | 7 | **5** | 1 | **6** | 1 | **4** | `picohttpparser` GOLD `q=90.0`, `httparse` GOLD `q=95.0` (0-rep), `cjson-rt` GOLD `q=95.0` (0-rep), `python-semver-x2` `2/2` GOLD `q=100.0` |
+| **`unsloth/ornith`** | Ananke | 7 | **6** | 0 | **6** | 1 | **6** | `6/6` GOLD **all 0-rep** in `1m55s`: `picohttpparser` `q=90.0`, `httparse` `q=90.0`, `cjson-rt` `q=85.0`, `gjson` `q=85.0`, **`simpleini` `q=90.0` (0-rep)**, `Version.parse` `q=100.0` |
+| **`nyx/gemma-4-26B-A4B-it`** | NYX | 7 | **5** | 1 | **6** | 1 | **4** | `picohttpparser` GOLD `q=90.0`, `httparse` GOLD `q=90.0` (0-rep), `gjson` GOLD `q=85.0` (0-rep), `python-semver-x2` `2/2` GOLD `q=100.0` |
+
+- **R9 Aggregate (21 targets):** **`16/21` GOLD (`76.2%`), `18/21` CLEAN (`85.7%`), `14/21` first-pass (`66.7%`)**
+- **Unseen HTTP parsers:** `picohttpparser` **`3/3` GOLD** · `httparse` **`3/3` GOLD (`0-rep` × 3)**
+- **Local-model-authored `M37`–`M40`:** `unsloth/ornith` authored and self-fixed `seed_generator.py` (`96%` cov), `oracle_auditor.py` (`98%` cov), `cpp_context.py` (`87%` cov), `tests/test_m37_m39.py`, and applied 11 JSON patches to wire `multilang_pipeline.py` (verified live on `picohttpparser`: `GOLD q=90.0`, 0-rep, `13.5s`, 12 merged HTTP seeds + `oracle_audit`).

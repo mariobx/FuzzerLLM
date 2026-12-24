@@ -27,17 +27,20 @@ from fuzzer_llm.cost_tracker import GLOBAL_COST_TRACKER, PipelineCostTracker
 from fuzzer_llm.export.bundle_exporter import export_bundle
 from fuzzer_llm.ingestion.ckg_builder import CodeKnowledgeGraph, SymbolNode, UsageSnippet, build_ckg
 from fuzzer_llm.ingestion.constraints import analyze_target_constraints
+from fuzzer_llm.ingestion.cpp_context import extract_cpp_header_context
 from fuzzer_llm.ingestion.dict_miner import merge_dict_tokens, mine_dict_tokens
 from fuzzer_llm.ingestion.filters import filter_symbols
 from fuzzer_llm.ingestion.ranker import RankedTarget, load_ranking_weights, rank_symbols, write_ranking_outputs
 from fuzzer_llm.ingestion.scanner import LanguageId, discover_source_files
-from fuzzer_llm.ir.harness_spec import HarnessSpec
+from fuzzer_llm.ingestion.seed_generator import generate_format_seeds, merge_seeds
+from fuzzer_llm.ir.harness_spec import HarnessSpec, SeedInputSpec
 from fuzzer_llm.ir.static_checks import StaticAuditReport
 from fuzzer_llm.kb.kb_loader import load_language_kb
 from fuzzer_llm.logging_config import RunMetricsCSVLogger
 from fuzzer_llm.pipeline_events import GLOBAL_EVENT_BUS
 from fuzzer_llm.prompt_loader import parse_llm_json
 from fuzzer_llm.system_config import SYSTEM_CONFIG, StageLLMConfig
+from fuzzer_llm.verification.oracle_auditor import audit_harness_oracles
 from fuzzer_llm.verification.quality_scorer import score_harness_quality
 from fuzzer_llm.verification.regression_guard import audit_spec_regression
 from fuzzer_llm.verification.static_engine import verify_spec_statically
@@ -118,6 +121,7 @@ class MultilangTargetSummary(BaseModel):
     calls_target: bool = False
     quality_score: float = 0.0
     oracle_mode: str = "auto"
+    oracle_strength: str = "none"
     cost_usd: float = 0.0
     elapsed_seconds: float = 0.0
     bundle_dir: str | None = None
@@ -621,6 +625,10 @@ def run_multilang_target(
     cpp_header_ctx = _extract_cpp_class_header_context(symbol, src_dir, default_header)
     if cpp_header_ctx:
         helper_ctx = f"{helper_ctx}\n\n{cpp_header_ctx}".strip()
+    if symbol.language in ("c", "cpp"):
+        extracted_ctx = extract_cpp_header_context(symbol, src_dir).format_context()
+        if extracted_ctx:
+            helper_ctx = f"{helper_ctx}\n\n{extracted_ctx}".strip()
     constraints = analyze_target_constraints(symbol, ckg, src_dir)
     constraint_block = constraints.format_prompt_block()
     oracle_note = _format_oracle_note(oracle_mode, constraints.roundtrip_pair)
@@ -732,12 +740,16 @@ def run_multilang_target(
     best_spec = best_spec.model_copy(
         update={"dict_tokens": merge_dict_tokens(best_spec.dict_tokens, mined_tokens)}
     )
+    gen_seeds = generate_format_seeds(symbol, constraints)
+    merged_seeds = [SeedInputSpec.model_validate(s) if isinstance(s, dict) else s for s in merge_seeds(best_spec.seed_inputs, gen_seeds)]
+    best_spec = best_spec.model_copy(update={"seed_inputs": merged_seeds})
     code_text = "\n".join(
         ef.content
         for ef in best_emitted
         if not ef.executable and not ef.rel_path.endswith((".toml", ".json", ".yaml", ".md"))
     )
     qscore = score_harness_quality(best_spec, code_text, best_report, constraints)
+    oracle_audit = audit_harness_oracles(symbol.language, code_text, roundtrip_pair=constraints.roundtrip_pair, target_callable=symbol.qualname)
     tier, tier_reasons = _grade_quality_tier(best_spec, best_report)
     cost_summary = tracker.get_target_summary() if hasattr(tracker, "get_target_summary") else {}
     export_bundle(
@@ -750,8 +762,9 @@ def run_multilang_target(
         triage_payload={"strategy": best_spec.strategy, "priority_score": ranked.priority_score},
         repair_history=repair_history,
         cost_summary=cost_summary,
-        quality_score=qscore.model_dump(mode="json"),
+        quality_score={**qscore.model_dump(mode="json"), "oracle_audit": oracle_audit.model_dump(mode="json")},
         oracle_mode=oracle_mode,
+        constraints_block=constraint_block,
     )
     elapsed = round(time.monotonic() - t0, 2)
     summary = MultilangTargetSummary(
@@ -770,6 +783,7 @@ def run_multilang_target(
         cycles_detected=cycles_detected,
         calls_target=best_report.calls_target,
         quality_score=qscore.total,
+        oracle_strength=oracle_audit.oracle_strength,
         oracle_mode=oracle_mode,
         cost_usd=float(cost_summary.get("cost_usd", 0.0) or 0.0),
         elapsed_seconds=elapsed,
@@ -801,6 +815,7 @@ def _persist_run_records(
             "score_breakdown": ranked.score_breakdown,
             "static_status": summary.static_status,
             "quality_score": summary.quality_score,
+            "oracle_strength": summary.oracle_strength,
             "oracle_mode": summary.oracle_mode,
             "tier_reasons": tier_reasons,
             "has_target_bug": False,
@@ -884,4 +899,43 @@ def run_multilang_batch(
             lm_overrides=lm_overrides,
         )
         summaries.append(summary)
+    _write_run_summary(run_root_dir, summaries, oracle_mode=oracle_mode)
     return summaries
+
+
+def _write_run_summary(
+    run_root_dir: Path,
+    summaries: list[MultilangTargetSummary],
+    *,
+    oracle_mode: str = "auto",
+) -> None:
+    """Persist run-level JSON & Markdown summary cards (zero target execution)."""
+    run_root_dir.mkdir(parents=True, exist_ok=True)
+    gold = sum(1 for s in summaries if s.quality_tier == "GOLD")
+    silver = sum(1 for s in summaries if s.quality_tier == "SILVER")
+    bronze = sum(1 for s in summaries if s.quality_tier == "BRONZE")
+    rejected = sum(1 for s in summaries if s.quality_tier == "REJECTED")
+    avg_q = round(sum(s.quality_score for s in summaries) / len(summaries), 1) if summaries else 0.0
+    payload = {
+        "total_targets": len(summaries),
+        "oracle_mode": oracle_mode,
+        "tiers": {"GOLD": gold, "SILVER": silver, "BRONZE": bronze, "REJECTED": rejected},
+        "avg_quality_score": avg_q,
+        "targets": [s.model_dump(mode="json") for s in summaries],
+    }
+    (run_root_dir / "run_summary.json").write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    lines = [
+        "# FuzzerLLM Run Summary",
+        "",
+        f"- **Targets:** {len(summaries)} | **Oracle Mode:** `{oracle_mode}` | **Avg Quality:** {avg_q}/100",
+        f"- **Tiers:** GOLD={gold} · SILVER={silver} · BRONZE={bronze} · REJECTED={rejected}",
+        "",
+        "| Target | Lang | Tier | Static | Q (P1–P4) | Repairs | Time |",
+        "|---|---|---|---|---:|---:|---:|",
+    ]
+    for s in summaries:
+        lines.append(
+            f"| `{s.slug}` | {s.language} | {s.quality_tier} | {s.static_status} | "
+            f"{s.quality_score:.1f} | {s.repair_attempts} | {s.elapsed_seconds:.1f}s |"
+        )
+    (run_root_dir / "SUMMARY.md").write_text("\n".join(lines) + "\n", encoding="utf-8")

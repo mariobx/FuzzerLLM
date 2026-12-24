@@ -147,6 +147,15 @@ def _extract_constructor_hints(symbol: Any, src_dir: Path) -> list[str]:
                 i += 1
             if hints:
                 return hints
+            # Fallback for header-only template/typedef libraries (e.g. SimpleIni):
+            alias_hits = [
+                " ".join(ln.strip().split())[:140]
+                for ln in lines
+                if (ln.strip().startswith(("typedef ", "using ")) and cls in ln)
+                or re.search(rf"\b(?:struct|class)\s+{re.escape(cls)}\b", ln)
+            ]
+            if alias_hits:
+                return alias_hits[:6]
 
     elif symbol.language == "rust":
         path = src_dir / file_path

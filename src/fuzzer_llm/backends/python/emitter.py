@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import re
+import textwrap
 from typing import Any
 
 from fuzzer_llm.backends.base import EmittedFile
@@ -96,9 +97,10 @@ def emit_python_files(
     if spec.helper_code.strip():
         lines.extend([spec.helper_code.rstrip(), ""])
 
-    body_lines = spec.harness_body.rstrip().splitlines() or ["pass"]
+    dedented_body = textwrap.dedent(spec.harness_body).strip("\n")
+    body_lines = dedented_body.rstrip().splitlines() or ["pass"]
     lines.append("def TestOneInput(data: bytes) -> None:")
-    if re.search(r"\bfdp\s*\.", spec.harness_body) and not re.search(r"\bfdp\s*=", spec.harness_body):
+    if re.search(r"\bfdp\s*\.", dedented_body) and not re.search(r"\bfdp\s*=", dedented_body):
         lines.append("    fdp = atheris.FuzzedDataProvider(data)")
     for bl in body_lines:
         lines.append(f"    {bl}" if bl.strip() else "")

@@ -146,6 +146,14 @@ flowchart TD
 | `M30` | [`M30_quartetfuzz_quality_scorer.md`](M30_quartetfuzz_quality_scorer.md) | QuartetFuzz 4-principle `harness_quality_score` (P1–P4) + Go `t.Skip` warning | `[x]` |
 | `M31` | [`M31_oracle_modes_and_ossfuzz_bundle.md`](M31_oracle_modes_and_ossfuzz_bundle.md) | `--oracle-mode`, merged mined dict, `reports/quality_score.json` & OSS-Fuzz static scaffold | `[x]` |
 | `M32` | [`M32_hard_oss_stress_test.md`](M32_hard_oss_stress_test.md) | 10-OSS-repo hard stress test (`simpleini`, `python-semver`, `gjson` + TS) across 4 local models | `[x]` |
+| `M33` | — | Emitter hygiene (`textwrap.dedent`, Go unused import stripper, C++ typedef fallback) | `[x]` |
+| `M34` | — | OSS-Fuzz pack (`Dockerfile`, `build.sh`, `project.yaml`, `summary_card.md`) & run `SUMMARY.md` | `[x]` |
+| `M35` | — | Visualizer multi-lang bundle fix + `quality.js` P1–P4 panel & OSS-Fuzz preview | `[x]` |
+| `M36` | — | Round 9 stress test (`picohttpparser`, `httparse`, `cjson-rt`, `python-semver-x2`) | `[x]` |
+| `M37` | [`M37_corpus_seed_generator.md`](M37_corpus_seed_generator.md) | Format-aware 0-token corpus seed generator (local model built) | `[x]` |
+| `M38` | [`M38_differential_oracle_verifier.md`](M38_differential_oracle_verifier.md) | Static oracle strength & anti-tautology auditor (local model built) | `[x]` |
+| `M39` | [`M39_cpp_macro_context.md`](M39_cpp_macro_context.md) | Header-only C++ macro/template/call-site context extractor (local model built) | `[x]` |
+| `M40` | [`M40_wire_m37_m39_pipeline.md`](M40_wire_m37_m39_pipeline.md) | Wire `M37`–`M39` into `multilang_pipeline.py` (local model patched) | `[x]` |
 
 ---
 
