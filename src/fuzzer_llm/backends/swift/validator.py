@@ -123,6 +123,49 @@ def validate_swift_code(spec: HarnessSpec, emitted_code: str) -> StaticAuditRepo
             )
         )
 
+    # 8. Raw C-string literal warning
+    if "String(cString:" in emitted_code:
+        issues.append(
+            ValidationIssue(
+                message="Raw C-string literal may be unterminated",
+                code="swift_raw_cstring_unterminated",
+                severity="warning",
+            )
+        )
+
+    # 9. Manual memory allocation without deallocation warning
+    if ".allocate(" in emitted_code and ".deallocate(" not in emitted_code:
+        issues.append(
+            ValidationIssue(
+                message="Manual allocation without matching deallocation",
+                code="swift_manual_alloc_leak",
+                severity="warning",
+            )
+        )
+
+    # 10. Leaked async task warning
+    if (
+        "DispatchQueue.global" in emitted_code
+        or re.search(r"\bTask\s*\{", emitted_code)
+    ):
+        issues.append(
+            ValidationIssue(
+                message="Async task may not be awaited or cancelled",
+                code="swift_leaked_async_task",
+                severity="warning",
+            )
+        )
+
+    # 11. Silent optional try warning
+    if "try? " in emitted_code:
+        issues.append(
+            ValidationIssue(
+                message="Silent optional try may hide an error",
+                code="swift_silent_try_optional",
+                severity="warning",
+            )
+        )
+
     # 5. Required boilerplate
     if "@_cdecl(\"LLVMFuzzerTestOneInput\")" not in emitted_code:
         issues.append(

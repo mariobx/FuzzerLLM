@@ -3,7 +3,6 @@ from __future__ import annotations
 import re
 
 from fuzzer_llm.backends.kotlin.emitter import render_kotlin_source
-
 from fuzzer_llm.ir.harness_spec import HarnessSpec
 from fuzzer_llm.ir.static_checks import StaticAuditReport, StaticCheckStep, ValidationIssue
 
@@ -151,8 +150,39 @@ def validate_kotlin_code(spec: HarnessSpec, emitted_code: str) -> StaticAuditRep
             line=0
         ))
 
+    # 6. Deep Hardening Warnings
+    warning_issues = []
+    if re.search(r"\bGlobalScope\.(?:launch|async)\b", emitted_code):
+        warning_issues.append(ValidationIssue(
+            code="kotlin_global_scope",
+            severity="warning",
+            message="GlobalScope.launch/async used outside sandbox",
+            line=0
+        ))
+    if re.search(r"\.write(?:Text|Bytes)\s*\(", emitted_code) and not any(
+        k in emitted_code for k in ("createTemp", "temp")
+    ):
+        warning_issues.append(ValidationIssue(
+            code="kotlin_unsandboxed_file_write",
+            severity="warning",
+            message="Unsandboxed file write detected",
+            line=0
+        ))
+    if "runBlocking" in emitted_code and spec.strategy != "async_coroutine":
+        warning_issues.append(ValidationIssue(
+            code="kotlin_run_blocking_hint",
+            severity="warning",
+            message="runBlocking used outside async_coroutine strategy",
+            line=0
+        ))
+    if warning_issues:
+        steps.append(StaticCheckStep(name="deep_hardening", status="WARNING", issues=warning_issues))
+        issues.extend(warning_issues)
+    else:
+        steps.append(StaticCheckStep(name="deep_hardening", status="PASSED"))
+
     # Aggregating issues
-    all_issues = syntax_issues + regex_issues + fdp_issues + alloc_issues + unwrap_issues
+    all_issues = syntax_issues + regex_issues + fdp_issues + alloc_issues + unwrap_issues + warning_issues
     
     # API Calls check (FDP calls)
     api_calls = re.findall(r"\b(?:data|fdp|provider)\.\w+\s*\(", emitted_code)

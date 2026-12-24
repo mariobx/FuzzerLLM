@@ -245,6 +245,46 @@ def validate_go_code(spec: HarnessSpec, emitted_code: str) -> StaticAuditReport:
                     )
                 )
 
+    # 10. M79 Go deep hardening
+    if '"unsafe"' in emitted_code:
+        issues.append(
+            ValidationIssue(
+                code="go_unsafe_import",
+                message="The `unsafe` package must not be imported in generated Go fuzz harnesses.",
+                severity="error",
+            )
+        )
+
+    if re.search(r"\bgo\s+func\s*\(", emitted_code):
+        issues.append(
+            ValidationIssue(
+                code="go_goroutine_in_fuzz",
+                message="A goroutine (`go func(`) should not be spawned inside a Go fuzz body.",
+                severity="warning",
+            )
+        )
+
+    if (
+        re.search(r"\bos\.(?:Open|Create)\s*\(", emitted_code)
+        and not ("defer" in emitted_code and "Close()" in emitted_code)
+    ):
+        issues.append(
+            ValidationIssue(
+                code="go_missing_defer_close",
+                message="`os.Open`/`os.Create` call is missing a matching `defer ... Close()`.",
+                severity="warning",
+            )
+        )
+
+    if re.search(r"\bpanic\s*\(", spec.harness_body):
+        issues.append(
+            ValidationIssue(
+                code="go_panic_in_harness",
+                message="`panic(...)` is used inside the Go harness body.",
+                severity="warning",
+            )
+        )
+
     steps = [
         StaticCheckStep(
             name="tree_sitter_parse",

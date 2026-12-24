@@ -38,6 +38,22 @@ _FORBIDDEN_CALL_RE = re.compile(
 _INCLUDE_RE = re.compile(r'^\s*#\s*include\s*"([^"]+)"', re.MULTILINE)
 _FDP_CALL_RE = re.compile(r"\b(?:fdp|provider)\s*\.\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?:<[^>]*>\s*)?\(")
 _CATCH_ALL_EMPTY_RE = re.compile(r"catch\s*\(\s*\.\.\.\s*\)\s*\{\s*\}", re.DOTALL)
+_C_INVALID_RANGE_RE = re.compile(
+    r"ConsumeIntegralInRange<[^>]*>\(\s*(-?\d+)\s*,\s*(-?\d+)\s*\)"
+)
+_C_ALLOC_RE = re.compile(r"\b(?:malloc|calloc|strdup)\s*\(")
+_C_FREE_RE = re.compile(r"\bfree\s*\(")
+_C_UNBOUNDED_MALLOC_RE = re.compile(r"\bmalloc\s*\(\s*size\b")
+_C_FOPEN_RE = re.compile(r"\bfopen\s*\(")
+_C_FCLOSE_RE = re.compile(r"\bfclose\s*\(")
+_C_UNSAFE_STR_RE = re.compile(r"\b(?:gets|sprintf|strcpy|strcat)\s*\(")
+_CXX_NEW_RE = re.compile(r"\bnew\s+[A-Za-z_]")
+_CXX_DELETE_RE = re.compile(r"\bdelete\b")
+_CXX_UNIQUE_PTR_RE = re.compile(r"unique_ptr|shared_ptr|make_unique|make_shared")
+_CXX_EMPTY_CATCH_RE = re.compile(
+    r"catch\s*\([^)]*std::exception[^)]*\)\s*\{\s*\}", re.DOTALL
+)
+_CXX_REINTERPRET_CAST_RE = re.compile(r"reinterpret_cast<")
 _C_STR_CAST_RE = re.compile(r"\(\s*const\s+char\s*\*\s*\)\s*data|\b(?:strlen|strcmp|strtol)\s*\(\s*(?:\([^)]*\)\s*)?data\b")
 
 
@@ -173,6 +189,83 @@ def validate_c_cpp_code(spec: HarnessSpec, emitted_code: str) -> StaticAuditRepo
                 message="Fuzz input (`data`/`size`/`fdp`/`provider`) is never referenced in harness_body.",
             )
         )
+
+    # 11. C deep hardening
+    if not is_cpp:
+        if _C_ALLOC_RE.search(emitted_code) and not _C_FREE_RE.search(emitted_code):
+            issues.append(
+                ValidationIssue(
+                    code="c_alloc_without_free",
+                    message="Memory allocated with malloc/calloc/strdup without a matching free.",
+                    severity="warning",
+                )
+            )
+        if _C_UNBOUNDED_MALLOC_RE.search(emitted_code) and not re.search(
+            r"\bsize\s*[<>]", spec.harness_body
+        ):
+            issues.append(
+                ValidationIssue(
+                    code="c_unbounded_malloc",
+                    message="malloc(size) without a size bound check in harness_body.",
+                    severity="warning",
+                )
+            )
+        if _C_FOPEN_RE.search(emitted_code) and not _C_FCLOSE_RE.search(emitted_code):
+            issues.append(
+                ValidationIssue(
+                    code="c_file_without_fclose",
+                    message="File opened with fopen() without a matching fclose().",
+                    severity="warning",
+                )
+            )
+        for m in _C_UNSAFE_STR_RE.finditer(emitted_code):
+            issues.append(
+                ValidationIssue(
+                    code="c_unsafe_str_api",
+                    message=f"Unsafe string function {m.group(0).strip()!r} (use bounded variant).",
+                    severity="warning",
+                )
+            )
+
+    # 12. C++ deep hardening
+    if is_cpp:
+        if _CXX_NEW_RE.search(emitted_code) and not (
+            _CXX_DELETE_RE.search(emitted_code)
+            or _CXX_UNIQUE_PTR_RE.search(emitted_code)
+        ):
+            issues.append(
+                ValidationIssue(
+                    code="cpp_raw_new_without_delete",
+                    message="Raw `new` allocation without `delete` or smart-pointer RAII.",
+                    severity="warning",
+                )
+            )
+        for m in _CXX_EMPTY_CATCH_RE.finditer(emitted_code):
+            issues.append(
+                ValidationIssue(
+                    code="cpp_empty_std_exception_catch",
+                    message="Empty `catch (std::exception)` swallows an exception.",
+                    severity="error",
+                )
+            )
+        if _CXX_REINTERPRET_CAST_RE.search(emitted_code):
+            issues.append(
+                ValidationIssue(
+                    code="cpp_reinterpret_cast",
+                    message="`reinterpret_cast` is unsafe; prefer a safer cast.",
+                    severity="warning",
+                )
+            )
+        for m in _C_INVALID_RANGE_RE.finditer(emitted_code):
+            g1, g2 = int(m.group(1)), int(m.group(2))
+            if g1 > g2:
+                issues.append(
+                    ValidationIssue(
+                        code="cpp_fdp_inverted_range",
+                        message=f"ConsumeIntegralInRange<{m.group(0)}> has inverted range [{g1}, {g2}].",
+                        severity="error",
+                    )
+                )
 
     steps = [
         StaticCheckStep(

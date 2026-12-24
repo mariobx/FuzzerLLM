@@ -99,7 +99,8 @@ def _walk_common_rules(
                     )
                 )
             else:
-                for name in _exception_names(node.type):
+                names = _exception_names(node.type)
+                for name in names:
                     if name in FORBIDDEN_EXCEPTIONS:
                         issues.append(
                             ValidationIssue(
@@ -108,6 +109,15 @@ def _walk_common_rules(
                                 line=getattr(node, "lineno", 0),
                             )
                         )
+                if not any(n in FORBIDDEN_EXCEPTIONS for n in names) and len(node.body) == 1 and isinstance(node.body[0], ast.Pass):
+                    issues.append(
+                        ValidationIssue(
+                            code="silent_narrow_except_pass",
+                            message="Narrow except handler silently passes.",
+                            severity="warning",
+                            line=getattr(node, "lineno", 0),
+                        )
+                    )
 
         if isinstance(node, ast.Call):
             fn = node.func
@@ -152,6 +162,14 @@ def _walk_common_rules(
                                         line=getattr(node, "lineno", 0),
                                     )
                                 )
+                        if attr in ("ConsumeInt", "ConsumeUInt") and node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, int) and not isinstance(node.args[0].value, bool) and (node.args[0].value <= 0 or node.args[0].value > 64):
+                            issues.append(
+                                ValidationIssue(
+                                    code="fdp_invalid_width",
+                                    message="ConsumeInt/ConsumeUInt width must be 1..64.",
+                                    line=getattr(node, "lineno", 0),
+                                )
+                            )
                 if attr == "patch" and isinstance(fn.value, ast.Name) and fn.value.id in ("mock", "unittest"):
                     for arg in node.args:
                         if isinstance(arg, ast.Constant) and isinstance(arg.value, str) and target_bare in arg.value:
@@ -264,6 +282,23 @@ def validate_python_spec(spec: HarnessSpec) -> StaticAuditReport:
             ValidationIssue(
                 code="target_not_called",
                 message=f"Target callable {spec.target_callable!r} is never invoked.",
+            )
+        )
+
+    if spec.strategy == "async_coroutine" and "asyncio.run(" in spec.harness_body:
+        issues.append(
+            ValidationIssue(
+                code="async_run_in_harness",
+                message="Use a persistent event loop instead of asyncio.run() per input.",
+            )
+        )
+
+    if spec.strategy == "file_io_sandbox" and "open(" in spec.harness_body and not any(k in spec.harness_body for k in ("TemporaryDirectory", "NamedTemporaryFile", "mkdtemp")):
+        issues.append(
+            ValidationIssue(
+                code="file_io_unsandboxed",
+                message="Use tempfile sandbox inside file_io_sandbox strategy.",
+                severity="warning",
             )
         )
 

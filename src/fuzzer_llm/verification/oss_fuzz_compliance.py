@@ -208,6 +208,13 @@ def validate_oss_fuzz_bundle(
                 "sanitizers via $CFLAGS/$CXXFLAGS.",
             )
 
+        if language != "go" and "$OUT" not in build_text:
+            add_error(
+                "oss_fuzz/build.sh",
+                "MISSING_OUT",
+                "build.sh must reference $OUT.",
+            )
+
         if language == "go":
             if "compile_native_go_fuzzer" not in build_text:
                 add_error(
@@ -230,12 +237,6 @@ def validate_oss_fuzz_bundle(
                     "build.sh must reference swift build.",
                 )
         else:
-            if "$OUT" not in build_text:
-                add_error(
-                    "oss_fuzz/build.sh",
-                    "MISSING_OUT",
-                    "build.sh must reference $OUT.",
-                )
             if language in ("c", "cpp") and "$LIB_FUZZING_ENGINE" not in build_text:
                 add_error(
                     "oss_fuzz/build.sh",

@@ -14,7 +14,7 @@ def test_build_ckg_extracts_all_seven_languages() -> None:
     files = discover_source_files(FIXTURES)
     ckg = build_ckg(FIXTURES, files)
     langs = {s.language for s in ckg.symbols.values()}
-    assert langs == {"python", "c", "cpp", "rust", "go", "js", "ts"}
+    assert langs == {"python", "c", "cpp", "rust", "go", "js", "ts", "kotlin", "swift"}
     names = {s.name for s in ckg.symbols.values()}
     assert {"parse_packet", "decode_frame", "parse_header", "decode_tlv", "DecodeToken", "parseQuery", "decodeHeader"} <= names
 

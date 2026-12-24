@@ -165,6 +165,78 @@ def validate_js_ts_code(spec: HarnessSpec, emitted_code: str) -> StaticAuditRepo
             )
         )
 
+    # M80 (JS) & M81 (TS) deep hardening
+    if "__proto__" in emitted_code or "constructor.prototype" in emitted_code:
+        issues.append(
+            ValidationIssue(
+                code="js_prototype_pollution_risk",
+                message="Code may write to `__proto__`/`constructor.prototype`, risking prototype pollution.",
+                severity="warning",
+            )
+        )
+    if "Buffer.allocUnsafe(" in emitted_code:
+        issues.append(
+            ValidationIssue(
+                code="js_buffer_alloc_unsafe",
+                message="`Buffer.allocUnsafe()` allocates uninitialized memory; use `Buffer.alloc()`.",
+                severity="warning",
+            )
+        )
+    if re.search(r"\bfs\.writeFile(?:Sync)?\s*\(", emitted_code) and not any(
+        k in emitted_code for k in ("mkdtemp", "tmpdir")
+    ):
+        issues.append(
+            ValidationIssue(
+                code="js_unsandboxed_write",
+                message="Unsandboxed `fs.writeFile`/`fs.writeFileSync` to arbitrary path; prefer a temp dir (`mkdtemp`/`tmpdir`).",
+                severity="warning",
+            )
+        )
+    if (
+        ("data.toString(" in spec.harness_body or "consumeRemainingAsString(" in spec.harness_body)
+        and "data.length" not in spec.harness_body
+    ):
+        issues.append(
+            ValidationIssue(
+                code="js_unbounded_length_guard",
+                message="Unbounded decode of `data` without checking length; guard against unbounded allocations.",
+                severity="warning",
+            )
+        )
+    if is_ts:
+        if "@ts-ignore" in emitted_code or "@ts-nocheck" in emitted_code:
+            issues.append(
+                ValidationIssue(
+                    code="ts_ignore_directive",
+                    message="Type suppression directive (`@ts-ignore`/`@ts-nocheck`) disables type checking.",
+                    severity="warning",
+                )
+            )
+        if re.search(r"\bas\s+unknown\s+as\b", emitted_code):
+            issues.append(
+                ValidationIssue(
+                    code="ts_double_cast_unknown",
+                    message="Double cast through `unknown` can hide type errors; narrow explicitly instead.",
+                    severity="warning",
+                )
+            )
+        if re.search(r"""from\s+['"]\.[^'"]*\.ts['"]""", emitted_code):
+            issues.append(
+                ValidationIssue(
+                    code="ts_explicit_extension_import",
+                    message="Import with explicit `.ts` extension may break bundlers/TS config; omit the extension.",
+                    severity="warning",
+                )
+            )
+        if len(re.findall(r":\s*any\b", emitted_code)) >= 3:
+            issues.append(
+                ValidationIssue(
+                    code="ts_excessive_any",
+                    message="Excessive `any` usage (>=3); prefer concrete types to preserve type safety.",
+                    severity="warning",
+                )
+            )
+
     steps = [
         StaticCheckStep(
             name="tree_sitter_parse",

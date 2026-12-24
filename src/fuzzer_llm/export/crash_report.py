@@ -38,12 +38,12 @@ def render_crash_markdown(buckets: list[CrashBucket]) -> str:
             "| "
             + " | ".join(
                 [
-                    _escape(str(bucket.bucket)),
+                    _escape(str(bucket.bucket_id)),
                     _escape(str(bucket.sanitizer)),
                     _escape(str(bucket.error_type)),
                     str(bucket.count),
                     _escape(frames),
-                    _escape(str(bucket.summary)),
+                    _escape(str(bucket.representative_summary)),
                 ]
             )
             + " |",

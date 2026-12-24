@@ -14,12 +14,12 @@ def format_clusterfuzz_issue(
     crash_files = bucket.crash_files or []
     sample = crash_files[0] if crash_files else "N/A"
 
-    title = f"#[{project}] {bucket.error_type} in {top_frame}"
+    title = f"# [{project}] {bucket.error_type} in {top_frame}"
 
     metadata_lines = [
         f"- Sanitizer: {bucket.sanitizer}",
         f"- Bucket ID: {bucket.bucket_id}",
-        f"- Crash Count: {bucket.crash_count}",
+        f"- Crash Count: {bucket.count}",
         f"- Target: {project}",
         f"- Sample Artifact: {sample}",
     ]
@@ -33,13 +33,11 @@ def format_clusterfuzz_issue(
 
     summary = bucket.representative_summary or "No summary available."
 
-    severity = "High"
+    severity = "Medium"
     if bucket.sanitizer in ("asan", "msan"):
         error_lower = bucket.error_type.lower()
         if any(kw in error_lower for kw in ("overflow", "use-after-free", "double-free")):
             severity = "High"
-    else:
-        severity = "Medium"
 
     repro_block = f"```bash\n./{target_name} {sample}\n```"
 
