@@ -147,6 +147,20 @@ def _strip_code(code: str) -> tuple[str, list[ValidationIssue]]:
     return stripped, issues
 
 
+def _check_stub_body(stripped: str) -> list[ValidationIssue]:
+    """Detect placeholder stub bodies in Swift code."""
+    issues: list[ValidationIssue] = []
+    if re.search(r'\bfatalError\s*\(\s*["\'](?:TODO|not implemented)["\']\s*\)', stripped):
+        issues.append(
+            ValidationIssue(
+                message='Placeholder stub body detected: fatalError("TODO")',
+                code="stub_harness_body",
+                severity="error",
+            )
+        )
+    return issues
+
+
 def _build_report(
     spec: HarnessSpec,
     step_name: str,
@@ -201,7 +215,10 @@ def validate_swift_code(spec: HarnessSpec, emitted_code: str) -> StaticAuditRepo
     stripped, syntax_issues = _strip_code(emitted_code)
     issues.extend(syntax_issues)
 
-    # 2. Forbidden regexes (severity error) on stripped code
+    # 2. Stub body check
+    issues.extend(_check_stub_body(stripped))
+
+    # 3. Forbidden regexes (severity error) on stripped code
     for pattern in FORBIDDEN_REGEXES:
         if re.search(pattern, stripped):
             issues.append(
@@ -212,7 +229,7 @@ def validate_swift_code(spec: HarnessSpec, emitted_code: str) -> StaticAuditRepo
                 )
             )
 
-    # 3. Force unwrap warning (on stripped code so '// awesome!' isn't flagged)
+    # 4. Force unwrap warning (on stripped code so '// awesome!' isn't flagged)
     if re.search(r"[A-Za-z0-9_\)\]]!(?!=)", stripped):
         issues.append(
             ValidationIssue(
@@ -222,7 +239,7 @@ def validate_swift_code(spec: HarnessSpec, emitted_code: str) -> StaticAuditRepo
             )
         )
 
-    # 4. UnsafeBufferPointer size guard warning
+    # 5. UnsafeBufferPointer size guard warning
     if (
         re.search(r"UnsafeBufferPointer\(start:\s*[^,]+,\s*count:\s*[^)]+\)", stripped)
         and not re.search(r"size\s*>\s*0|guard\s+size", stripped)
@@ -235,7 +252,7 @@ def validate_swift_code(spec: HarnessSpec, emitted_code: str) -> StaticAuditRepo
             )
         )
 
-    # 8. Raw C-string literal warning
+    # 6. Raw C-string literal warning
     if "String(cString:" in stripped:
         issues.append(
             ValidationIssue(
@@ -245,7 +262,7 @@ def validate_swift_code(spec: HarnessSpec, emitted_code: str) -> StaticAuditRepo
             )
         )
 
-    # 9. Manual memory allocation without deallocation warning
+    # 7. Manual memory allocation without deallocation warning
     if ".allocate(" in stripped and ".deallocate(" not in stripped:
         issues.append(
             ValidationIssue(
@@ -255,7 +272,7 @@ def validate_swift_code(spec: HarnessSpec, emitted_code: str) -> StaticAuditRepo
             )
         )
 
-    # 10. Leaked async task warning
+    # 8. Leaked async task warning
     if (
         "DispatchQueue.global" in stripped
         or re.search(r"\bTask\s*\{", stripped)
@@ -268,7 +285,7 @@ def validate_swift_code(spec: HarnessSpec, emitted_code: str) -> StaticAuditRepo
             )
         )
 
-    # 11. Silent optional try warning
+    # 9. Silent optional try warning
     if "try? " in stripped:
         issues.append(
             ValidationIssue(
@@ -278,7 +295,7 @@ def validate_swift_code(spec: HarnessSpec, emitted_code: str) -> StaticAuditRepo
             )
         )
 
-    # 5. Required boilerplate
+    # 10. Required boilerplate
     if '@_cdecl("LLVMFuzzerTestOneInput")' not in emitted_code:
         issues.append(
             ValidationIssue(
@@ -304,7 +321,7 @@ def validate_swift_code(spec: HarnessSpec, emitted_code: str) -> StaticAuditRepo
             )
         )
 
-    # 6. calls_target check
+    # 11. calls_target check
     target_name = spec.target_callable.split(".")[-1]
     calls_target = bool(re.search(rf"\b{re.escape(target_name)}\s*\(", stripped))
     if not calls_target:
@@ -316,7 +333,7 @@ def validate_swift_code(spec: HarnessSpec, emitted_code: str) -> StaticAuditRepo
             )
         )
 
-    # 7. Input ignored check
+    # 12. Input ignored check
     body_stripped, _ = _strip_code(spec.harness_body)
     if not re.search(r"\b(?:data|size)\b(?!\s*:)", body_stripped):
         issues.append(
@@ -327,7 +344,7 @@ def validate_swift_code(spec: HarnessSpec, emitted_code: str) -> StaticAuditRepo
             )
         )
 
-    # 8. Populate api_calls and has_assertions consistently with other backends
+    # 13. Populate api_calls and has_assertions consistently with other backends
     api_calls = sorted(
         {m for m in SWIFT_ALLOWED_API_METHODS if re.search(rf"\b{re.escape(m)}\b", stripped)}
     )

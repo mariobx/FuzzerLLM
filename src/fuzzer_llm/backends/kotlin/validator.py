@@ -46,30 +46,30 @@ def _strip_comments_and_strings(code: str) -> str:
     return code
 
 def _check_syntax(code: str) -> list[ValidationIssue]:
-    issues = []
-    
+    issues: list[ValidationIssue] = []
+
     # Balanced delimiters
-    stack = []
+    stack: list[tuple[str, int]] = []
     pairs = {')': '(', '}': '{', ']': '['}
     stripped = _strip_comments_and_strings(code)
-    
+
     for i, char in enumerate(stripped):
         if char in '({[':
             stack.append((char, i))
         elif char in ')}]':
             if not stack or stack[-1][0] != pairs[char]:
                 issues.append(ValidationIssue(
-                    code="kotlin_syntax_error",
+                    code="unbalanced_delimiters",
                     severity="error",
                     message=f"Unbalanced delimiter '{char}'",
-                    line=0 # Simplified
+                    line=0  # Simplified
                 ))
                 break
             stack.pop()
-    
-    if stack:
+
+    if stack and not any(i.code == "unbalanced_delimiters" for i in issues):
         issues.append(ValidationIssue(
-            code="kotlin_syntax_error",
+            code="unbalanced_delimiters",
             severity="error",
             message="Unbalanced delimiters remaining",
             line=0
@@ -83,7 +83,7 @@ def _check_syntax(code: str) -> list[ValidationIssue]:
             message="Missing @JvmStatic annotation",
             line=0
         ))
-    
+
     if "fun fuzzerTestOneInput" not in code:
         issues.append(ValidationIssue(
             code="kotlin_missing_test_fun",
@@ -91,22 +91,45 @@ def _check_syntax(code: str) -> list[ValidationIssue]:
             message="Missing 'fun fuzzerTestOneInput'",
             line=0
         ))
-        
+
+    return issues
+
+def _check_stub_harness(stripped_code: str) -> list[ValidationIssue]:
+    issues: list[ValidationIssue] = []
+    # Flag TODO( or NotImplementedError
+    if re.search(r"\bTODO\s*\(", stripped_code) or "NotImplementedError" in stripped_code:
+        issues.append(ValidationIssue(
+            code="stub_harness_body",
+            severity="error",
+            message="Stub harness body detected (TODO or NotImplementedError)",
+            line=0
+        ))
+    # Flag empty fuzz body (very basic check: if the function body is just {})
+    # This is hard to do perfectly without a parser, but we check for common patterns
+    # like a function that contains nothing but whitespace/comments.
+    # For this milestone, we focus on the explicit TODO/NotImplemented requirement.
     return issues
 
 def validate_kotlin_code(spec: HarnessSpec, emitted_code: str) -> StaticAuditReport:
     steps: list[StaticCheckStep] = []
     stripped = _strip_comments_and_strings(emitted_code)
-    
-    # 1. Syntax
+
+    # 1. Syntax (includes balanced delimiters)
     syntax_issues = _check_syntax(emitted_code)
     if syntax_issues:
         steps.append(StaticCheckStep(name="syntax", status="failed", issues=syntax_issues))
     else:
         steps.append(StaticCheckStep(name="syntax", status="passed"))
 
-    # 2. Forbidden Regexes (on stripped code to avoid comment/string false positives)
-    regex_issues = []
+    # 2. Stub Harness Check
+    stub_issues = _check_stub_harness(stripped)
+    if stub_issues:
+        steps.append(StaticCheckStep(name="stub_check", status="failed", issues=stub_issues))
+    else:
+        steps.append(StaticCheckStep(name="stub_check", status="passed"))
+
+    # 3. Forbidden Regexes
+    regex_issues: list[ValidationIssue] = []
     for pattern in FORBIDDEN_REGEXES:
         for _ in re.finditer(pattern, stripped):
             regex_issues.append(ValidationIssue(
@@ -120,8 +143,8 @@ def validate_kotlin_code(spec: HarnessSpec, emitted_code: str) -> StaticAuditRep
     else:
         steps.append(StaticCheckStep(name="forbidden_calls", status="passed"))
 
-    # 3. FDP Method Validation (flag non-consume* invalid calls too, e.g. data.nextInt())
-    fdp_issues = []
+    # 4. FDP Method Validation
+    fdp_issues: list[ValidationIssue] = []
     fdp_pattern = r"\b(?:data|fdp|provider)\.([A-Za-z_][A-Za-z0-9_]*)\s*\("
     for match in re.finditer(fdp_pattern, stripped):
         method_name = match.group(1)
@@ -139,9 +162,9 @@ def validate_kotlin_code(spec: HarnessSpec, emitted_code: str) -> StaticAuditRep
         status="failed" if fdp_issues else "passed",
         issues=fdp_issues,
     ))
-    
-    # 4. Unbounded Allocation
-    alloc_issues = []
+
+    # 5. Unbounded Allocation
+    alloc_issues: list[ValidationIssue] = []
     alloc_pattern = r"(?:ByteArray|Array)\s*\(\s*(?:data|fdp|provider)\.consumeInt\(\s*\)\s*\)"
     for _ in re.finditer(alloc_pattern, stripped):
         alloc_issues.append(ValidationIssue(
@@ -155,9 +178,9 @@ def validate_kotlin_code(spec: HarnessSpec, emitted_code: str) -> StaticAuditRep
         status="failed" if alloc_issues else "passed",
         issues=alloc_issues,
     ))
-    
-    # 5. Force Unwrap
-    unwrap_issues = []
+
+    # 6. Force Unwrap
+    unwrap_issues: list[ValidationIssue] = []
     if "!!" in stripped:
         unwrap_issues.append(ValidationIssue(
             code="kotlin_force_unwrap",
@@ -171,8 +194,8 @@ def validate_kotlin_code(spec: HarnessSpec, emitted_code: str) -> StaticAuditRep
         issues=unwrap_issues,
     ))
 
-    # 6. Deep Hardening Warnings
-    warning_issues = []
+    # 7. Deep Hardening Warnings
+    warning_issues: list[ValidationIssue] = []
     if re.search(r"\bGlobalScope\.(?:launch|async)\b", stripped):
         warning_issues.append(ValidationIssue(
             code="kotlin_global_scope",
@@ -202,7 +225,7 @@ def validate_kotlin_code(spec: HarnessSpec, emitted_code: str) -> StaticAuditRep
     else:
         steps.append(StaticCheckStep(name="deep_hardening", status="passed"))
 
-    # 7. Calls Target check
+    # 8. Calls Target check
     target_name = spec.target_callable.split(".")[-1]
     target_found = bool(re.search(rf"\b{re.escape(target_name)}\s*\(", stripped))
     target_issues: list[ValidationIssue] = []
@@ -220,17 +243,20 @@ def validate_kotlin_code(spec: HarnessSpec, emitted_code: str) -> StaticAuditRep
     ))
 
     # Aggregating issues
-    all_issues = syntax_issues + regex_issues + fdp_issues + alloc_issues + unwrap_issues + warning_issues + target_issues
-    
+    all_issues = (
+        syntax_issues + stub_issues + regex_issues + fdp_issues +
+        alloc_issues + unwrap_issues + warning_issues + target_issues
+    )
+
     # API Calls check (FDP calls)
     api_calls = re.findall(r"\b(?:data|fdp|provider)\.\w+\s*\(", stripped)
-    
+
     # Assertions check
     has_assertions = any(x in stripped for x in ["require(", "check(", "assert("])
 
     err_cnt = len([i for i in all_issues if i.severity == "error"])
     warn_cnt = len([i for i in all_issues if i.severity == "warning"])
-    
+
     status = "CLEAN"
     if err_cnt > 0:
         status = "HARNESS_DEFECT"
@@ -250,8 +276,7 @@ def validate_kotlin_code(spec: HarnessSpec, emitted_code: str) -> StaticAuditRep
     )
 
 def validate_kotlin_spec(spec: HarnessSpec) -> StaticAuditReport:
-    # Check expected_errors in spec
-    spec_issues = []
+    spec_issues: list[ValidationIssue] = []
     for err in spec.expected_errors:
         if err in FORBIDDEN_ERRORS:
             spec_issues.append(ValidationIssue(
@@ -260,19 +285,14 @@ def validate_kotlin_spec(spec: HarnessSpec) -> StaticAuditReport:
                 message=f"Spec expects forbidden error: {err}",
                 line=0
             ))
-    
-    # We need code to run the full validator logic as defined by the user requirement
-    # The requirement implies validate_kotlin_spec uses render_kotlin_source
+
     emitted_code = render_kotlin_source(spec)
-    
-    # For the sake of returning a full report as requested:
     report = validate_kotlin_code(spec, emitted_code)
-    
-    # If there were spec-specific issues, merge them into the report
+
     if spec_issues:
         spec_err_cnt = len([i for i in spec_issues if i.severity == "error"])
         spec_warn_cnt = len([i for i in spec_issues if i.severity == "warning"])
-        
+
         report = StaticAuditReport(
             language=spec.language,
             engine=spec.engine,
@@ -295,5 +315,5 @@ def validate_kotlin_spec(spec: HarnessSpec) -> StaticAuditReport:
             error_count=report.error_count + spec_err_cnt,
             warning_count=report.warning_count + spec_warn_cnt,
         )
-    
+
     return report
