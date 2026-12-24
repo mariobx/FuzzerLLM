@@ -19,7 +19,7 @@ from fuzzer_llm.verification.oss_fuzz_compliance import validate_oss_fuzz_bundle
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "multilang"
 
 
-def test_kotlin_scanner_and_ckg() -> None:
+def test_kotlin_scanner_and_ckg(tmp_path: Path) -> None:
     files = discover_source_files(FIXTURES, languages=["kotlin"])
     ckg = build_ckg(FIXTURES, files)
 
@@ -32,7 +32,34 @@ def test_kotlin_scanner_and_ckg() -> None:
     parse_key_values = [
         s for s in ckg.symbols.values() if s.file_path == "kotlin/UrlParser.kt" and s.name == "parseKeyValues" and s.language == "kotlin"
     ]
-    assert parse_key_values, "parseKeyValues symbol should be extracted for kotlin"
+    assert len(parse_key_values) == 1
+    sym = parse_key_values[0]
+    assert sym.qualname == "UrlParser.parseKeyValues"
+    assert sym.parameters[0].type_annotation == "String"
+    assert sym.is_exported is True
+    assert sym.is_async is False
+    assert "split" in sym.callee_names
+
+    # Verify private + suspend + call edges on synthetic Kotlin source
+    (tmp_path / "Mod.kt").write_text(
+        "class Svc {\n"
+        "    private fun helper(x: Int): Int = x + 1\n"
+        "    suspend fun fetch(x: Int): Int {\n"
+        "        return helper(x)\n"
+        "    }\n"
+        "}\n"
+    )
+    k_files = discover_source_files(tmp_path, languages=["kotlin"])
+    k_ckg = build_ckg(tmp_path, k_files)
+    by_name = {s.name: s for s in k_ckg.symbols.values()}
+    assert by_name["helper"].is_exported is False
+    assert by_name["fetch"].is_async is True
+    assert by_name["fetch"].qualname == "Svc.fetch"
+    assert "helper" in by_name["fetch"].callee_names
+    assert any(
+        caller.endswith("fetch") and callee.endswith("helper")
+        for caller, callee in k_ckg.call_edges
+    )
 
 
 def test_kotlin_backend_and_kb() -> None:

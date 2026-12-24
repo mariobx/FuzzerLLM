@@ -60,18 +60,20 @@ class SwiftFuzzBackend:
         if swiftc_bin is not None and swift_file is not None:
             proc = subprocess.run(
                 [swiftc_bin, "-frontend", "-parse", str(bundle_dir / swift_file.rel_path)],
+                stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.PIPE,
                 text=True,
                 timeout=10,
                 check=False,
             )
-            failed = proc.returncode != 0 or bool(proc.stderr.strip())
+            failed = proc.returncode != 0
             steps.append(
                 StaticCheckStep(
                     name="swiftc_syntax_only",
                     status="failed" if failed else "passed",
                     tool_used="swiftc",
+                    note=proc.stderr.strip()[:400] if (not failed and proc.stderr.strip()) else "",
                     issues=(
                         [ValidationIssue(code="swiftc_error", message=proc.stderr.strip()[:400])]
                         if failed

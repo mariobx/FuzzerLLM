@@ -14,10 +14,20 @@ class BuildShIssue(BaseModel):
     message: str
 
 
+def _active_lines(script: str) -> str:
+    """Return script content with full-line shell comments stripped."""
+    return "\n".join(
+        line
+        for line in script.splitlines()
+        if not line.lstrip().startswith("#")
+    )
+
+
 def lint_build_sh(script: str, *, language: str = "c") -> list[BuildShIssue]:
     issues: list[BuildShIssue] = []
 
     lines = script.splitlines()
+    active = _active_lines(script)
 
     shebang_ok = False
     if lines and (
@@ -37,7 +47,7 @@ def lint_build_sh(script: str, *, language: str = "c") -> list[BuildShIssue]:
             )
         )
 
-    if re.search(r"\-fsanitize\s*=", script):
+    if re.search(r"\-fsanitize\s*=", active):
         issues.append(
             BuildShIssue(
                 code="HARDCODED_SANITIZER",
@@ -46,7 +56,7 @@ def lint_build_sh(script: str, *, language: str = "c") -> list[BuildShIssue]:
             )
         )
 
-    if re.search(r"(?m)^\s*sudo\s+", script) or re.search(r"(?<!\S)sudo\s+", script):
+    if re.search(r"(?m)^\s*sudo\s+", active) or re.search(r"(?<!\S)sudo\s+", active):
         issues.append(
             BuildShIssue(
                 code="USES_SUDO",
@@ -55,7 +65,7 @@ def lint_build_sh(script: str, *, language: str = "c") -> list[BuildShIssue]:
             )
         )
 
-    if re.search(r"(?mi)^\s*(curl|wget)\b[^\n]*\|\s*(sh|bash)\b", script):
+    if re.search(r"(?mi)^\s*(curl|wget)\b[^\n]*\|\s*(sh|bash)\b", active):
         issues.append(
             BuildShIssue(
                 code="PIPE_TO_SHELL",
@@ -64,7 +74,7 @@ def lint_build_sh(script: str, *, language: str = "c") -> list[BuildShIssue]:
             )
         )
 
-    if re.search(r"(?m)^\s*git\s+clone\b", script):
+    if re.search(r"(?m)^\s*git\s+clone\b", active):
         issues.append(
             BuildShIssue(
                 code="CLONE_IN_BUILD_SH",
@@ -73,7 +83,7 @@ def lint_build_sh(script: str, *, language: str = "c") -> list[BuildShIssue]:
             )
         )
 
-    uses_out = "$OUT" in script
+    uses_out = "$OUT" in active or "${OUT}" in active
 
     if language != "go" and not uses_out:
         issues.append(
@@ -84,7 +94,7 @@ def lint_build_sh(script: str, *, language: str = "c") -> list[BuildShIssue]:
             )
         )
 
-    if language in ("c", "cpp") and "$LIB_FUZZING_ENGINE" not in script:
+    if language in ("c", "cpp") and "$LIB_FUZZING_ENGINE" not in active and "${LIB_FUZZING_ENGINE}" not in active:
         issues.append(
             BuildShIssue(
                 code="MISSING_FUZZING_ENGINE",
@@ -93,7 +103,7 @@ def lint_build_sh(script: str, *, language: str = "c") -> list[BuildShIssue]:
             )
         )
 
-    if language == "go" and "compile_native_go_fuzzer" not in script:
+    if language == "go" and "compile_native_go_fuzzer" not in active:
         issues.append(
             BuildShIssue(
                 code="MISSING_GO_ENTRY",
@@ -102,7 +112,7 @@ def lint_build_sh(script: str, *, language: str = "c") -> list[BuildShIssue]:
             )
         )
 
-    if language == "kotlin" and "jazzer_driver" not in script:
+    if language == "kotlin" and "jazzer_driver" not in active:
         issues.append(
             BuildShIssue(
                 code="MISSING_JAZZER_DRIVER",
@@ -111,7 +121,7 @@ def lint_build_sh(script: str, *, language: str = "c") -> list[BuildShIssue]:
             )
         )
 
-    if language == "swift" and not re.search(r"(?m)^\s*swift\s+build\b", script):
+    if language == "swift" and not re.search(r"(?m)^\s*swift\s+build\b", active):
         issues.append(
             BuildShIssue(
                 code="MISSING_SWIFT_BUILD",
@@ -120,7 +130,11 @@ def lint_build_sh(script: str, *, language: str = "c") -> list[BuildShIssue]:
             )
         )
 
-    if uses_out and not re.search(r"(?m)^\s*(cp|zip)\b", script):
+    has_corpus_or_dict = bool(
+        re.search(r"(?m)^\s*(?:cp|zip)\b", active)
+        or re.search(r"(?m)(?:&&|\|\|)\s*(?:cp|zip)\b", active)
+    )
+    if uses_out and not has_corpus_or_dict:
         issues.append(
             BuildShIssue(
                 code="NO_CORPUS_OR_DICT",

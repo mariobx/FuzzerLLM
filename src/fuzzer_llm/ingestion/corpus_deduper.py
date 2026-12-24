@@ -14,9 +14,12 @@ def _raw_bytes(entry: dict[str, Any]) -> bytes:
     """Return the raw bytes backing a seed entry."""
     content_hex = entry.get("content_hex")
     if content_hex:
-        return bytes.fromhex(content_hex)
+        try:
+            return bytes.fromhex(str(content_hex).strip())
+        except (TypeError, ValueError):
+            return b""
     content_utf8 = entry.get("content_utf8") or ""
-    return content_utf8.encode("utf-8")
+    return str(content_utf8).encode("utf-8")
 
 
 def _shingles(data: bytes) -> set[bytes]:
@@ -50,51 +53,35 @@ def dedupe_and_minimize_seeds(
     shingle Jaccard similarity, and returns a compact, diverse set bounded by
     ``max_bytes`` cumulative size and ``max_seeds`` count.
     """
-    kept: list[dict[str, Any]] = []
-    kept_shingles: list[set[bytes]] = []
-    kept_bytes: list[bytes] = []
+    records: list[tuple[dict[str, Any], str, set[bytes], int]] = []
+    seen_digests: set[str] = set()
     used_bytes = 0
 
     for entry in seeds:
         raw = _raw_bytes(entry)
         digest = hashlib.sha256(raw).hexdigest()
-
-        if any(existing["sha256"] == digest for existing in kept):
-            existing = next(
-                e for e in kept if e["sha256"] == digest
-            )
-            if len(raw) < len(_raw_bytes(existing)):
-                kept.remove(existing)
-                kept_shingles.remove(existing["shingles"])
-                kept_bytes.remove(existing["raw"])
-                used_bytes -= len(existing["raw"])
-            else:
-                continue
+        if digest in seen_digests:
+            continue
 
         shingles = _shingles(raw)
         if any(
             _jaccard(shingles, existing_shingles) >= similarity_threshold
-            for existing_shingles in kept_shingles
+            for _, _, existing_shingles, _ in records
         ):
             continue
 
-        if len(kept) >= max_seeds or used_bytes + len(raw) > max_bytes:
+        if len(records) >= max_seeds or used_bytes + len(raw) > max_bytes:
             continue
 
-        kept.append(
-            {
-                **entry,
-                "sha256": digest,
-                "shingles": shingles,
-                "raw": raw,
-            }
-        )
-        kept_shingles.append(shingles)
-        kept_bytes.append(raw)
+        clean_entry = {
+            k: v for k, v in entry.items() if k not in ("sha256", "shingles", "raw")
+        }
+        seen_digests.add(digest)
+        records.append((clean_entry, digest, shingles, len(raw)))
         used_bytes += len(raw)
 
-    kept.sort(key=lambda e: (len(_raw_bytes(e)), e.get("name", "")))
-    return kept
+    records.sort(key=lambda rec: (rec[3], str(rec[0].get("name", ""))))
+    return [rec[0] for rec in records]
 
 
 def corpus_stats(seeds: list[dict[str, Any]]) -> dict[str, int]:

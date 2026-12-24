@@ -7,6 +7,16 @@
   var PAGE_SIZE = 100;
   var FILTER_DEBOUNCE_MS = 300;
 
+  var SSE_REFRESH_DEBOUNCE_MS = 250;
+  var REFRESH_EVENTS = {
+    stage_done: true,
+    target_started: true,
+    target_done: true,
+    target_completed: true,
+    run_done: true,
+    batch_done: true,
+  };
+
   var state = {
     tabs: [],
     ranking: [],
@@ -17,6 +27,9 @@
     repairAttempt: 0,
     sortKey: "priority_score",
     sortAsc: false,
+    sseRefreshTimer: null,
+    sseReloadActiveTab: false,
+    sseHandle: null,
     filtered: {
       open: false,
       page: 1,
@@ -34,11 +47,16 @@
   }
 
   function getAttempts() {
+    if (!state.tabData) return [];
+    if (Array.isArray(state.tabData.repair_history) && state.tabData.repair_history.length) {
+      return state.tabData.repair_history;
+    }
+    var rr = state.tabData.repair_result;
+    if (rr && Array.isArray(rr.attempts) && rr.attempts.length) {
+      return rr.attempts;
+    }
     var tr =
-      (state.tabData &&
-        state.tabData.trajectory &&
-        state.tabData.trajectory.repair_result) ||
-      {};
+      (state.tabData.trajectory && state.tabData.trajectory.repair_result) || {};
     return Array.isArray(tr.attempts) ? tr.attempts : [];
   }
 
@@ -102,8 +120,7 @@
       .then(renderTab)
       .catch(function (err) {
         console.error("Failed to load tab", idx, err);
-        var node = ui.$("run-summary");
-        if (node) node.textContent = "Failed to load tab " + idx;
+        setSseStatus("Tab load failed", false);
       });
   }
 
@@ -120,6 +137,8 @@
 
   function setFilteredOpen(open) {
     state.filtered.open = !!open;
+    var toggle = ui.$("btn-toggle-filtered");
+    if (toggle) toggle.setAttribute("aria-expanded", state.filtered.open ? "true" : "false");
     var drawer = ui.$("filtered-drawer");
     if (!drawer) return;
     drawer.hidden = !state.filtered.open;
@@ -129,15 +148,52 @@
     }
   }
 
+  function scheduleSseRefresh(reloadActiveTab) {
+    if (reloadActiveTab) state.sseReloadActiveTab = true;
+    if (state.sseRefreshTimer) return;
+    state.sseRefreshTimer = setTimeout(function () {
+      var shouldReloadTab = state.sseReloadActiveTab;
+      state.sseRefreshTimer = null;
+      state.sseReloadActiveTab = false;
+      refreshAll();
+      if (window.FuzzerInsights && typeof window.FuzzerInsights.initInsights === "function") {
+        window.FuzzerInsights.initInsights();
+      }
+      if (shouldReloadTab && state.activeTab) {
+        selectTab(state.activeTab);
+      }
+    }, SSE_REFRESH_DEBOUNCE_MS);
+  }
+
+  function handleSseEvent(payload) {
+    if (!payload || typeof payload !== "object") return;
+    var eventType = String(payload.event_type || payload.type || "").toLowerCase();
+    var summary = payload.summary || payload.run_summary;
+    if (summary && typeof summary === "string" && !window.FuzzerInsights) {
+      var summaryNode = ui.$("run-summary");
+      if (summaryNode) summaryNode.textContent = summary;
+    }
+    var shouldReload =
+      Boolean(payload.tab_changed || payload.tabs_dirty) ||
+      Boolean(REFRESH_EVENTS[eventType]);
+    if (shouldReload) {
+      scheduleSseRefresh(true);
+    }
+  }
+
   function refreshAll() {
     api
       .fetchTabs()
       .then(function (data) {
         state.tabs = Array.isArray(data) ? data : (data && data.tabs) || [];
-        rerenderTabs();
-        if (state.tabs.length && !state.activeTab) {
+        var hasActive = state.tabs.some(function (t, i) {
+          return ui.safeNum(t.index !== undefined ? t.index : i + 1, i + 1) === state.activeTab;
+        });
+        if (state.tabs.length && !hasActive) {
           selectTab(ui.safeNum(state.tabs[0].index, 1));
+          return;
         }
+        rerenderTabs();
       })
       .catch(function (err) {
         console.error("Failed to load tabs", err);
@@ -192,19 +248,14 @@
     });
 
     refreshAll();
-    api.connectEventStream({
+    state.sseHandle = api.connectEventStream({
       onStatus: setSseStatus,
-      onMessage: function (payload) {
-        var summaryNode = ui.$("run-summary");
-        var summary = payload && (payload.summary || payload.run_summary);
-        if (summaryNode && summary) {
-          summaryNode.textContent = typeof summary === "string" ? summary : JSON.stringify(summary);
-        }
-        refreshAll();
-        if (payload && (payload.tab_changed || payload.tabs_dirty) && state.activeTab) {
-          selectTab(state.activeTab);
-        }
-      },
+      onMessage: handleSseEvent,
+    });
+    window.addEventListener("beforeunload", function () {
+      if (state.sseHandle && typeof state.sseHandle.close === "function") {
+        state.sseHandle.close();
+      }
     });
   }
 

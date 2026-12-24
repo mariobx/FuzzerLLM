@@ -34,7 +34,7 @@ def verify_spec_statically(
     staging_parent: Path | None = None,
 ) -> tuple[list[EmittedFile], StaticAuditReport]:
     """Validate and statically check a spec, returning emitted files and the report."""
-    backend.validate_spec(spec)
+    spec_report = backend.validate_spec(spec)
     emitted = backend.emit_files(spec, symbol, usage_snippets)
 
     with tempfile.TemporaryDirectory(dir=staging_parent) as tmp_name:
@@ -42,6 +42,43 @@ def verify_spec_statically(
         for ef in emitted:
             _write_emitted_file(staging_path, ef)
         report = backend.run_static_checks(spec, emitted, staging_path, src_dir)
+
+        merged_steps = list(report.steps)
+        existing_issue_keys = {
+            (i.code, i.message)
+            for s in merged_steps
+            for i in s.issues
+        }
+        existing_step_keys = {
+            (s.name, tuple((i.code, i.message) for i in s.issues))
+            for s in merged_steps
+        }
+        for s in spec_report.steps:
+            if s.status not in ("failed", "warning"):
+                continue
+            step_key = (s.name, tuple((i.code, i.message) for i in s.issues))
+            if step_key in existing_step_keys:
+                continue
+            if not s.issues:
+                merged_steps.append(s)
+                existing_step_keys.add(step_key)
+                continue
+            novel_issues = [
+                i for i in s.issues if (i.code, i.message) not in existing_issue_keys
+            ]
+            if novel_issues:
+                has_err = any(i.severity == "error" for i in novel_issues)
+                merged_steps.append(
+                    s.model_copy(
+                        update={
+                            "issues": novel_issues,
+                            "status": "failed" if has_err else "warning",
+                        }
+                    )
+                )
+                existing_issue_keys.update((i.code, i.message) for i in novel_issues)
+                existing_step_keys.add(step_key)
+        report.steps = merged_steps
 
         error_count = sum(1 for s in report.steps if s.status == "failed")
         warning_count = sum(1 for s in report.steps if s.status == "warning")

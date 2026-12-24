@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from fuzzer_llm.backends.base import EmittedFile
@@ -55,22 +56,35 @@ _STD_HEADERS = frozenset(
 )
 
 
+def _strip_include_quotes(raw: str) -> str:
+    cleaned = raw.strip()
+    if (cleaned.startswith("<") and cleaned.endswith(">")) or (
+        cleaned.startswith('"') and cleaned.endswith('"')
+    ):
+        cleaned = cleaned[1:-1].strip()
+    return cleaned
+
+
 def _normalize_include(raw: str) -> str | None:
     s = raw.strip()
     if not s:
         return None
     if s.startswith("#include"):
         return s
-    cleaned = s
-    if (
-        not cleaned.startswith("/")
-        and ".." not in cleaned.split("/")
-        and ((cleaned.startswith("<") and cleaned.endswith(">")) or (cleaned.startswith('"') and cleaned.endswith('"')))
-    ):
-        cleaned = cleaned[1:-1].strip()
+    cleaned = _strip_include_quotes(s)
     if cleaned in _STD_HEADERS:
         return f"#include <{cleaned}>"
     return f'#include "{cleaned}"'
+
+
+def _ends_with_return(body_lines: list[str]) -> bool:
+    for line in reversed(body_lines):
+        stripped = re.sub(r"//.*", "", line).strip()
+        stripped = re.sub(r"/\*.*?\*/", "", stripped).strip()
+        if not stripped:
+            continue
+        return bool(re.match(r"^return\b.*;$", stripped))
+    return False
 
 
 def render_c_cpp_source(spec: HarnessSpec) -> str:
@@ -82,7 +96,8 @@ def render_c_cpp_source(spec: HarnessSpec) -> str:
     ]
     if is_cpp:
         lines.append("#include <fuzzer/FuzzedDataProvider.h>")
-    lines.append(f'#include "{spec.target_import_or_header}"')
+    target_hdr = _strip_include_quotes(spec.target_import_or_header)
+    lines.append(f'#include "{target_hdr}"')
     seen = set(lines)
     for inc in spec.extra_imports:
         norm = _normalize_include(inc)
@@ -102,7 +117,7 @@ def render_c_cpp_source(spec: HarnessSpec) -> str:
     body_lines = spec.harness_body.rstrip().splitlines() or ["(void)data;", "(void)size;"]
     for bl in body_lines:
         lines.append(f"    {bl}" if bl.strip() else "")
-    if not any("return 0;" in bl for bl in body_lines):
+    if not _ends_with_return(body_lines):
         lines.append("    return 0;")
     lines.append("}")
     lines.append("")

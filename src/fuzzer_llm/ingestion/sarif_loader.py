@@ -43,38 +43,43 @@ def _as_int(value: Any) -> int:
         return 0
 
 
-def _finding_from_result(result: dict[str, Any], default_uri: str = "") -> SarifFinding | None:
+def _finding_from_result(
+    result: dict[str, Any],
+    driver_rules: list[Any],
+) -> SarifFinding | None:
     """Build a SarifFinding from a single SARIF result mapping."""
     rule_id = ""
     rule_ref = result.get("ruleId")
-    if isinstance(rule_ref, str):
+    if isinstance(rule_ref, str) and rule_ref:
         rule_id = rule_ref
     else:
-        rule_map = result.get("ruleIndex")
-        if isinstance(rule_map, int):
-            rules = (result.get("rules") or [])
-            if 0 <= rule_map < len(rules):
-                rule_id = rules[rule_map].get("id", "") or ""
+        rule_idx = result.get("ruleIndex")
+        if isinstance(rule_idx, int) and 0 <= rule_idx < len(driver_rules):
+            rule_entry = driver_rules[rule_idx]
+            if isinstance(rule_entry, dict):
+                rule_id = str(rule_entry.get("id") or "")
 
     level = str(result.get("level") or "warning").lower()
     message = ""
     msg = result.get("message")
     if isinstance(msg, dict):
-        message = msg.get("text", "") or ""
+        message = str(msg.get("text") or "")
     elif isinstance(msg, str):
         message = msg
 
-    uri = default_uri
+    uri = ""
     start_line = 0
-    locations = result.get("locations") or []
-    if locations:
-        first = locations[0] or {}
-        resource = first.get("logicalLocation") or first.get("physicalLocation") or {}
-        artifact = resource.get("artifactLocation") or {}
-        if isinstance(artifact, dict):
-            uri = _normalize_uri(str(artifact.get("uri", "")))
-        region = resource.get("region") or {}
-        start_line = _as_int(region.get("startLine"))
+    locations = result.get("locations")
+    if isinstance(locations, list) and locations:
+        first = locations[0] if isinstance(locations[0], dict) else {}
+        resource = first.get("physicalLocation") or first.get("logicalLocation") or {}
+        if isinstance(resource, dict):
+            artifact = resource.get("artifactLocation")
+            if isinstance(artifact, dict):
+                uri = _normalize_uri(str(artifact.get("uri") or ""))
+            region = resource.get("region")
+            if isinstance(region, dict):
+                start_line = _as_int(region.get("startLine"))
 
     if not rule_id:
         return None
@@ -112,14 +117,17 @@ def load_sarif_findings(sarif_path: Path) -> list[SarifFinding]:
     for run in runs:
         if not isinstance(run, dict):
             continue
-        default_uri = _normalize_uri(str(run.get("tool", {}).get("driver", {}).get("informationUri", "")))
+        tool = run.get("tool")
+        driver = tool.get("driver") if isinstance(tool, dict) else None
+        raw_rules = driver.get("rules") if isinstance(driver, dict) else None
+        driver_rules = raw_rules if isinstance(raw_rules, list) else []
         results = run.get("results")
         if not isinstance(results, list):
             continue
         for result in results:
             if not isinstance(result, dict):
                 continue
-            finding = _finding_from_result(result, default_uri)
+            finding = _finding_from_result(result, driver_rules)
             if finding is not None:
                 findings.append(finding)
 

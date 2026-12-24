@@ -21,18 +21,9 @@ def render_kotlin_source(spec: HarnessSpec) -> str:
 
     lines.append("import com.code_intelligence.jazzer.api.FuzzedDataProvider")
 
-    target_import = getattr(spec, "target_import_or_header", None) or ""
-    if target_import.strip():
-        target_import = target_import.strip()
-        if ".." not in target_import and "/" not in target_import:
-            if not (
-                target_import.endswith(".*")
-                or target_import[-1].isupper()
-            ):
-                # Not a wildcard or a class name: emit verbatim with prefix.
-                lines.append(f"import {target_import}")
-            else:
-                lines.append(f"import {target_import}")
+    target_import = _clean_import(getattr(spec, "target_import_or_header", None) or "")
+    if target_import and ".." not in target_import and "/" not in target_import:
+        lines.append(f"import {target_import}")
 
     for imp in getattr(spec, "extra_imports", []) or []:
         if ".." in imp or "/" in imp:
@@ -95,6 +86,7 @@ def emit_kotlin_files(
 
     run_sh = textwrap.dedent(
         """\
+        #!/usr/bin/env bash
         # Run the compiled fuzz target against the seeds corpus directory.
         jazzer_driver --cp=FuzzTarget.jar --target_class=FuzzTarget seeds/
         """

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 from typing import Any
@@ -18,7 +19,15 @@ def _slug(target_id: str) -> str:
 
 def _pascal(target_id: str) -> str:
     parts = [p for p in _NON_ALNUM.split(target_id) if p]
-    return "".join(p[:1].upper() + p[1:] for p in parts) or "Target"
+    name = "".join(p[:1].upper() + p[1:] for p in parts) or "Target"
+    if not name[0].isalpha() or not name[0].isupper():
+        name = "Target" + name
+    return name
+
+
+def _go_escape_str(value: str) -> str:
+    """Escape a Python string for use inside a Go double-quoted literal."""
+    return json.dumps(value, ensure_ascii=False)[1:-1]
 
 
 def _normalize_go_import(raw: str) -> str | None:
@@ -88,7 +97,7 @@ def render_go_source(spec: HarnessSpec, symbol: Any = None) -> str:
     lines.append(f"func Fuzz{pascal}(f *testing.F) {{")
     for seed in spec.seed_inputs:
         if seed.content_utf8 is not None:
-            escaped = seed.content_utf8.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+            escaped = _go_escape_str(seed.content_utf8)
             lines.append(f'\tf.Add([]byte("{escaped}"))')
         elif seed.content_hex is not None:
             raw = bytes.fromhex(seed.content_hex.strip())
@@ -106,7 +115,7 @@ def emit_go_files(
     symbol: Any = None,
     usage_snippets: list[Any] | None = None,
 ) -> list[EmittedFile]:
-    _ = symbol, usage_snippets
+    _ = usage_snippets
     slug = _slug(spec.target_id)
     pascal = _pascal(spec.target_callable)
     fname = f"{slug}_fuzz_test.go"
@@ -136,7 +145,12 @@ def emit_go_files(
     ]
     for idx, seed in enumerate(spec.seed_inputs):
         if seed.content_utf8 is not None:
-            escaped = seed.content_utf8.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+            escaped = _go_escape_str(seed.content_utf8)
             corpus = f'go test fuzz v1\n[]byte("{escaped}")\n'
+            files.append(EmittedFile(rel_path=f"testdata/fuzz/Fuzz{pascal}/seed_{idx:03d}", content=corpus))
+        elif seed.content_hex is not None:
+            raw = bytes.fromhex(seed.content_hex.strip())
+            hex_escaped = "".join(f"\\x{b:02x}" for b in raw)
+            corpus = f'go test fuzz v1\n[]byte("{hex_escaped}")\n'
             files.append(EmittedFile(rel_path=f"testdata/fuzz/Fuzz{pascal}/seed_{idx:03d}", content=corpus))
     return files

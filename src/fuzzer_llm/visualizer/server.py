@@ -40,16 +40,18 @@ def _safe_resolve_inside(run_root_dir: Path, requested_path: str) -> Path | None
     done with Path.resolve() and containment is checked with
     resolved.is_relative_to(root_resolved).
     """
-    if requested_path is None:
+    if requested_path is None or "\x00" in requested_path:
         return None
     root_resolved = Path(run_root_dir).resolve()
     decoded = urllib.parse.unquote(requested_path)
-    candidate = Path(decoded)
-    if not candidate.is_absolute():
-        candidate = root_resolved / candidate
+    if "\x00" in decoded:
+        return None
     try:
+        candidate = Path(decoded)
+        if not candidate.is_absolute():
+            candidate = root_resolved / candidate
         resolved = candidate.resolve()
-    except OSError:
+    except (OSError, ValueError):
         return None
     if not resolved.is_relative_to(root_resolved):
         return None
@@ -138,6 +140,8 @@ async def _sse_events(request: web.Request) -> web.StreamResponse:
 
     queue: asyncio.Queue[Any] = asyncio.Queue(maxsize=256)
     GLOBAL_EVENT_BUS.subscribe_queue(queue, loop=asyncio.get_running_loop())
+    loop = asyncio.get_running_loop()
+    last_sent = loop.time()
     try:
         while True:
             try:
@@ -148,9 +152,12 @@ async def _sse_events(request: web.Request) -> web.StreamResponse:
                     f"data: {event.model_dump_json() if hasattr(event, 'model_dump_json') else json.dumps(event)}\n\n"
                 )
             except TimeoutError:
+                if loop.time() - last_sent < SSE_KEEPALIVE_SECONDS:
+                    continue
                 payload = ": keepalive\n\n"
             try:
                 await resp.write(payload.encode("utf-8"))
+                last_sent = loop.time()
             except ConnectionResetError:
                 break
     except asyncio.CancelledError:
@@ -288,16 +295,19 @@ async def _api_tab(request: web.Request) -> web.Response:
         f"{slug}/fuzz_target.cc",
         f"{slug}/fuzz_target.cpp",
         f"{slug}/fuzz_target.rs",
+        f"{slug}/fuzz/src/main.rs",
+        f"{slug}/FuzzTarget.kt",
+        f"{slug}/FuzzTarget.swift",
         f"{slug}/harness/atheris_harness.py",
         f"{slug}/harness/fuzz_target.py",
         f"{slug}/harness/fuzz_target.c",
         f"{slug}/harness/fuzz_target.cc",
+        f"{slug}/harness/fuzz_target.cpp",
         f"{slug}/harness/fuzz_target.rs",
+        f"{slug}/harness/fuzz/src/main.rs",
         f"{slug}/harness/fuzz_target_test.go",
         f"{slug}/harness/fuzz_target.js",
         f"{slug}/harness/fuzz_target.ts",
-        f"{slug}/FuzzTarget.kt",
-        f"{slug}/FuzzTarget.swift",
         f"{slug}/harness/FuzzTarget.kt",
         f"{slug}/harness/FuzzTarget.swift",
         "harness/atheris_harness.py",
@@ -305,7 +315,17 @@ async def _api_tab(request: web.Request) -> web.Response:
     if harness_path is None:
         slug_dir = _safe_resolve_inside(run_root_resolved, slug)
         if slug_dir is not None and slug_dir.is_dir():
-            for pat in ("*_fuzz_test.go", "fuzz_*.js", "fuzz_*.ts", "fuzz/fuzz_targets/*.rs", "fuzz_targets/*.rs"):
+            for pat in (
+                "*_fuzz_test.go",
+                "harness/*_fuzz_test.go",
+                "fuzz_*.js",
+                "harness/fuzz_*.js",
+                "fuzz_*.ts",
+                "harness/fuzz_*.ts",
+                "fuzz/fuzz_targets/*.rs",
+                "harness/fuzz/fuzz_targets/*.rs",
+                "fuzz_targets/*.rs",
+            ):
                 matches = sorted(p for p in slug_dir.glob(pat) if p.is_file())
                 if matches:
                     harness_path = matches[0]
@@ -318,6 +338,18 @@ async def _api_tab(request: web.Request) -> web.Response:
         f"{slug}/static_checks.json",
     )
     quality_score_path = _resolve_first(f"{slug}/reports/quality_score.json")
+    cost_summary_path = _resolve_first(
+        f"{slug}/reports/cost_summary.json",
+        f"{slug}/cost_summary.json",
+    )
+    repair_history_path = _resolve_first(
+        f"{slug}/reports/repair_history.json",
+        f"{slug}/repair_history.json",
+    )
+    usage_snippets_path = _resolve_first(
+        f"{slug}/context/usage_snippets.json",
+        f"{slug}/usage_snippets.json",
+    )
     summary_card_path = _resolve_first(f"{slug}/reports/summary_card.md")
     dict_path = _resolve_first(f"{slug}/fuzz.dict")
     oss_yaml_path = _resolve_first(f"{slug}/oss_fuzz/project.yaml")
@@ -333,6 +365,9 @@ async def _api_tab(request: web.Request) -> web.Response:
     run_sh = await _read_text_bounded(run_sh_path) if run_sh_path else None
     static_checks = _read_json_file(static_checks_path) if static_checks_path else None
     quality_score = _read_json_file(quality_score_path) if quality_score_path else None
+    raw_cost = _read_json_file(cost_summary_path) if cost_summary_path else None
+    raw_repair_history = _read_json_file(repair_history_path) if repair_history_path else None
+    raw_usage_snippets = _read_json_file(usage_snippets_path) if usage_snippets_path else None
     summary_card = await _read_text_bounded(summary_card_path) if summary_card_path else None
     dict_text = await _read_text_bounded(dict_path) if dict_path else None
     oss_fuzz_yaml = await _read_text_bounded(oss_yaml_path) if oss_yaml_path else None
@@ -341,13 +376,58 @@ async def _api_tab(request: web.Request) -> web.Response:
     )
     triage_report = _read_json_file(triage_path) if triage_path else None
     events = _read_jsonl_lenient(events_path) if events_path else []
+    traj_dict = trajectory if isinstance(trajectory, dict) else {}
+
     usage_snippets = (
-        trajectory.get("usage_snippets", []) if isinstance(trajectory, dict) else []
+        traj_dict.get("usage_snippets")
+        if isinstance(traj_dict.get("usage_snippets"), list) and traj_dict.get("usage_snippets")
+        else (raw_usage_snippets if isinstance(raw_usage_snippets, list) else [])
     )
-    oracle_mode = (
-        run.get("oracle_mode")
-        or (trajectory.get("oracle_mode") if isinstance(trajectory, dict) else None)
+    cost_summary = (
+        traj_dict.get("cost_summary")
+        if isinstance(traj_dict.get("cost_summary"), dict)
+        else (raw_cost if isinstance(raw_cost, dict) else None)
     )
+    tier_reasons_raw = run.get("tier_reasons") or traj_dict.get("tier_reasons")
+    tier_reasons = (
+        tier_reasons_raw
+        if isinstance(tier_reasons_raw, list)
+        else ([tier_reasons_raw] if tier_reasons_raw else [])
+    )
+    repair_history = raw_repair_history if isinstance(raw_repair_history, list) else []
+    traj_repair = traj_dict.get("repair_result")
+    if isinstance(traj_repair, dict):
+        repair_result: dict[str, Any] | None = traj_repair
+    elif repair_history:
+        repair_result = {"attempts": repair_history}
+    else:
+        repair_result = None
+    oracle_mode = run.get("oracle_mode") or traj_dict.get("oracle_mode")
+
+    raw_stages = traj_dict.get("stages")
+    if isinstance(raw_stages, dict) and raw_stages:
+        stages = raw_stages
+    else:
+        stages = _synthesize_stages(
+            run=run,
+            trajectory=traj_dict,
+            harness_source=harness_source,
+            static_checks=static_checks if isinstance(static_checks, dict) else None,
+            repair_history=repair_history,
+            repair_result=repair_result,
+            has_export=any(
+                x is not None
+                for x in (
+                    build_sh,
+                    run_sh,
+                    oss_fuzz_yaml,
+                    oss_fuzz_dockerfile,
+                    summary_card,
+                    quality_score,
+                    dict_text,
+                )
+            ),
+        )
 
     return web.json_response(
         {
@@ -360,6 +440,11 @@ async def _api_tab(request: web.Request) -> web.Response:
             "run_sh": run_sh,
             "static_checks": static_checks,
             "quality_score": quality_score,
+            "cost_summary": cost_summary,
+            "tier_reasons": tier_reasons,
+            "repair_history": repair_history,
+            "repair_result": repair_result,
+            "stages": stages,
             "oracle_mode": oracle_mode,
             "summary_card": summary_card,
             "dict_text": dict_text,
@@ -422,6 +507,8 @@ async def _api_artifact(request: web.Request) -> web.Response:
 
 async def _api_compliance(request: web.Request) -> web.Response:
     run_root_dir: Path = request.app[RUN_ROOT_KEY]
+    if not run_root_dir.is_dir():
+        return web.json_response({"projects": {}, "compliant_count": 0, "total": 0})
     results = {}
     for subdir in sorted(p for p in run_root_dir.iterdir() if p.is_dir()):
         data = None
@@ -440,10 +527,125 @@ async def _api_compliance(request: web.Request) -> web.Response:
     })
 
 
+def _synthesize_stages(
+    *,
+    run: dict[str, Any],
+    trajectory: dict[str, Any],
+    harness_source: str | None,
+    static_checks: dict[str, Any] | None,
+    repair_history: list[dict[str, Any]],
+    repair_result: dict[str, Any] | None,
+    has_export: bool,
+) -> dict[str, dict[str, str]]:
+    """Derive 1a..5 stage strip statuses from persisted run artifacts."""
+    static_status = str(
+        (static_checks.get("overall_status") if static_checks else None)
+        or run.get("static_status")
+        or trajectory.get("overall_status")
+        or ""
+    ).upper()
+    is_static_error = static_status in ("HARNESS_DEFECT", "FAILED", "ERROR")
+    has_static = bool(static_checks) or bool(static_status)
+
+    attempts: list[Any] = repair_history or (
+        repair_result.get("attempts", [])
+        if isinstance(repair_result, dict) and isinstance(repair_result.get("attempts"), list)
+        else []
+    )
+    if attempts:
+        stage4_status = "error" if is_static_error else "done"
+        stage4_detail = f"{len(attempts)} attempt(s)"
+    elif has_static and not is_static_error:
+        stage4_status = "done"
+        stage4_detail = "0 attempts (clean)"
+    elif is_static_error:
+        stage4_status = "pending"
+        stage4_detail = "no repair attempts"
+    else:
+        stage4_status = "pending"
+        stage4_detail = ""
+
+    return {
+        "1a": {
+            "status": "done" if (run.get("target_id") or run.get("slug")) else "pending",
+            "detail": str(run.get("target_id") or ""),
+        },
+        "1b": {
+            "status": "done"
+            if (run.get("priority_score") is not None or run.get("strategy"))
+            else "pending",
+            "detail": (
+                f"priority={run.get('priority_score')} strategy={run.get('strategy')}"
+                if (run.get("priority_score") is not None or run.get("strategy"))
+                else ""
+            ),
+        },
+        "2": {
+            "status": "done" if (harness_source is not None or bool(trajectory)) else "pending",
+            "detail": "harness emitted" if harness_source is not None else "",
+        },
+        "3": {
+            "status": "error" if is_static_error else ("done" if has_static else "pending"),
+            "detail": static_status,
+        },
+        "4": {
+            "status": stage4_status,
+            "detail": stage4_detail,
+        },
+        "5": {
+            "status": "done" if has_export else "pending",
+            "detail": "bundle exported" if has_export else "",
+        },
+    }
+
+
+def _derive_summary_from_metadata(run_root_dir: Path) -> dict[str, Any]:
+    """Build fallback run summary counts from metadata_index.json runs[]."""
+    meta = _load_metadata_index(run_root_dir)
+    runs = meta.get("runs")
+    if not isinstance(runs, list) or not runs:
+        return {}
+    valid_runs = [r for r in runs if isinstance(r, dict)]
+    if not valid_runs:
+        return {}
+    tiers: dict[str, int] = {"GOLD": 0, "SILVER": 0, "BRONZE": 0, "REJECTED": 0}
+    languages: set[str] = set()
+    quality_scores: list[float] = []
+    oracle_mode: str | None = None
+    for r in valid_runs:
+        tier = str(r.get("quality_tier") or "").upper()
+        if tier:
+            tiers[tier] = tiers.get(tier, 0) + 1
+        lang = str(r.get("language") or "python").lower()
+        if lang:
+            languages.add(lang)
+        q = r.get("quality_score")
+        if isinstance(q, (int, float)):
+            quality_scores.append(float(q))
+        if oracle_mode is None and r.get("oracle_mode"):
+            oracle_mode = str(r["oracle_mode"])
+    derived: dict[str, Any] = {
+        "total_targets": len(valid_runs),
+        "tiers": tiers,
+        "languages": sorted(languages),
+        "avg_quality_score": (
+            round(sum(quality_scores) / len(quality_scores), 1)
+            if quality_scores
+            else 0.0
+        ),
+    }
+    if oracle_mode:
+        derived["oracle_mode"] = oracle_mode
+    return derived
+
+
 async def _api_summary(request: web.Request) -> web.Response:
     run_root_dir: Path = request.app[RUN_ROOT_KEY]
-    data = _read_json_file(run_root_dir / "run_summary.json")
-    return web.json_response(data if isinstance(data, dict) else {})
+    summary_path = run_root_dir / "run_summary.json"
+    data = _read_json_file(summary_path) if summary_path.is_file() else None
+    if isinstance(data, dict):
+        return web.json_response(data)
+    return web.json_response(_derive_summary_from_metadata(run_root_dir))
 
 
 def create_app(run_root_dir: Path) -> web.Application:
@@ -536,4 +738,8 @@ def run_visualizer_in_background(
     thread = threading.Thread(target=_serve, name="visualizer-server", daemon=True)
     thread.start()
     ready.wait(timeout=30.0)
+    if "startup_error" in holder:
+        exc = holder["startup_error"]
+        logger.error("visualizer server failed to start on %s:%s: %s", host, port, exc)
+        raise exc
     return thread, _ServerHandle(thread, holder)

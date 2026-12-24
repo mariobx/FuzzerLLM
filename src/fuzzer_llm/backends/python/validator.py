@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import ast
 import re
-from typing import Any
 
 from fuzzer_llm.ir.harness_spec import HarnessSpec
 from fuzzer_llm.ir.static_checks import StaticAuditReport, StaticCheckStep, ValidationIssue
@@ -76,14 +75,47 @@ def _exception_names(exc_type: ast.expr | None) -> list[str]:
     return []
 
 
+def _extract_bare_patch_names(trees: list[ast.AST]) -> set[str]:
+    names: set[str] = set()
+    for tree in trees:
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.module in ("unittest.mock", "mock"):
+                for alias in node.names:
+                    if alias.name == "patch":
+                        names.add(alias.asname or alias.name)
+    return names
+
+
+def _is_patch_call(fn: ast.expr, bare_patch_names: set[str]) -> bool:
+    if isinstance(fn, ast.Name):
+        return fn.id in bare_patch_names
+    if isinstance(fn, ast.Attribute):
+        if fn.attr == "patch":
+            if isinstance(fn.value, ast.Name) and fn.value.id in ("mock", "unittest"):
+                return True
+            if (
+                isinstance(fn.value, ast.Attribute)
+                and fn.value.attr == "mock"
+                and isinstance(fn.value.value, ast.Name)
+                and fn.value.value.id == "unittest"
+            ):
+                return True
+        if fn.attr == "object" and isinstance(fn.value, ast.Attribute):
+            return _is_patch_call(fn.value, bare_patch_names)
+    return False
+
+
 def _walk_common_rules(
     tree: ast.AST,
     target_bare: str,
     issues: list[ValidationIssue],
+    *,
+    bare_patch_names: set[str] | None = None,
 ) -> tuple[list[str], bool, bool]:
     api_calls: list[str] = []
     calls_target = False
     has_assertions = False
+    patch_names = bare_patch_names or set()
 
     for node in ast.walk(tree):
         if isinstance(node, ast.Assert):
@@ -132,6 +164,16 @@ def _walk_common_rules(
                     )
                 if target_bare and fn.id == target_bare:
                     calls_target = True
+                if _is_patch_call(fn, patch_names):
+                    for arg in node.args:
+                        if isinstance(arg, ast.Constant) and isinstance(arg.value, str) and target_bare in arg.value:
+                            issues.append(
+                                ValidationIssue(
+                                    code="patched_target",
+                                    message=f"Mock-patching target {target_bare!r} is forbidden.",
+                                    line=getattr(node, "lineno", 0),
+                                )
+                            )
             elif isinstance(fn, ast.Attribute):
                 attr = fn.attr
                 if target_bare and attr == target_bare:
@@ -170,7 +212,7 @@ def _walk_common_rules(
                             line=getattr(node, "lineno", 0),
                         )
                     )
-                if attr == "patch" and isinstance(fn.value, ast.Name) and fn.value.id in ("mock", "unittest"):
+                if _is_patch_call(fn, patch_names):
                     for arg in node.args:
                         if isinstance(arg, ast.Constant) and isinstance(arg.value, str) and target_bare in arg.value:
                             issues.append(
@@ -199,11 +241,12 @@ def validate_python_spec(spec: HarnessSpec) -> StaticAuditReport:
             )
 
     # Rule 9: valid extra imports
+    extra_import_trees: list[ast.AST] = []
     for imp in spec.extra_imports:
         stripped = imp.strip()
         if (
             not stripped.startswith(("import ", "from "))
-            and re.fullmatch(r"^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z_]*)*$", stripped)
+            and re.fullmatch(r"^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$", stripped)
         ):
             # A bare dotted module identifier is treated as `import <module>`.
             continue
@@ -224,6 +267,8 @@ def validate_python_spec(spec: HarnessSpec) -> StaticAuditReport:
                     message=f"Extra import must be a single import statement: {imp!r}",
                 )
             )
+        else:
+            extra_import_trees.append(imp_tree)
 
     # Rule 2: forbidden substrings
     combined_raw = f"{spec.helper_code}\n{spec.harness_body}"
@@ -270,11 +315,22 @@ def validate_python_spec(spec: HarnessSpec) -> StaticAuditReport:
     calls_target = False
     has_assertions = False
 
-    for tree in (t for t in (helper_tree, body_tree) if t is not None):
-        found_api, called, asserted = _walk_common_rules(tree, target_bare, issues)
-        api_calls.extend(found_api)
-        calls_target = calls_target or called
-        has_assertions = has_assertions or asserted
+    bare_patch_names = _extract_bare_patch_names(
+        [*extra_import_trees, *(t for t in (helper_tree, body_tree) if t is not None)]
+    )
+    if helper_tree is not None:
+        h_api, _, h_asserted = _walk_common_rules(
+            helper_tree, target_bare, issues, bare_patch_names=bare_patch_names
+        )
+        api_calls.extend(h_api)
+        has_assertions = has_assertions or h_asserted
+    if body_tree is not None:
+        b_api, b_called, b_asserted = _walk_common_rules(
+            body_tree, target_bare, issues, bare_patch_names=bare_patch_names
+        )
+        api_calls.extend(b_api)
+        calls_target = b_called
+        has_assertions = has_assertions or b_asserted
 
     # Rule 7: target must be called
     if body_tree is not None and not calls_target:
@@ -342,7 +398,3 @@ def validate_python_spec(spec: HarnessSpec) -> StaticAuditReport:
         error_count=error_count,
         warning_count=warning_count,
     )
-
-
-def _unused_helper_sentinel(_: Any = None) -> None:
-    return None

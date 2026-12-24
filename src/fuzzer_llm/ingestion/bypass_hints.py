@@ -7,7 +7,6 @@ from pydantic import BaseModel
 __all__ = ["BypassHint", "analyze_bypass_hints", "format_bypass_hints"]
 
 _MAGIC_BYTES_RE = re.compile(r'memcmp\s*\([^,]+,\s*"([^"]+)"')
-_HEX_EQ_RE = re.compile(r'0x[0-9a-fA-F]{4,8}')
 _CHECKSUM_RE = re.compile(r'\b(?:crc32|checksum|adler32|sha256|md5|fnv)\b', re.IGNORECASE)
 _LENGTH_GATE_RE = re.compile(r'\b(?:len|size|length)\b\s*(?:<|<=|>|>=|==|!=)\s*(\d+)')
 

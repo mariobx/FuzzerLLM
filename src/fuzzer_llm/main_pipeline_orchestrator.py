@@ -74,13 +74,13 @@ def _load_triage_checkpoint(path: Path) -> TargetTriageDecision | None:
     try:
         with open(path, encoding="utf-8") as fh:
             payload = json.load(fh)
+        if not isinstance(payload, dict):
+            logger.debug("Triage checkpoint %s has unexpected shape; re-triaging", path)
+            return None
+        return TargetTriageDecision.model_validate(payload)
     except (OSError, ValueError) as exc:
         logger.debug("Triage checkpoint %s unreadable (%s); re-triaging", path, exc)
         return None
-    if not isinstance(payload, dict):
-        logger.debug("Triage checkpoint %s has unexpected shape; re-triaging", path)
-        return None
-    return TargetTriageDecision.model_validate(payload)
 
 
 def _load_spec_checkpoint(path: Path) -> AtherisHarnessSpec | None:
@@ -88,13 +88,13 @@ def _load_spec_checkpoint(path: Path) -> AtherisHarnessSpec | None:
     try:
         with open(path, encoding="utf-8") as fh:
             payload = json.load(fh)
+        if not isinstance(payload, dict):
+            logger.debug("Spec checkpoint %s has unexpected shape; re-synthesizing", path)
+            return None
+        return AtherisHarnessSpec.model_validate(payload)
     except (OSError, ValueError) as exc:
         logger.debug("Spec checkpoint %s unreadable (%s); re-synthesizing", path, exc)
         return None
-    if not isinstance(payload, dict):
-        logger.debug("Spec checkpoint %s has unexpected shape; re-synthesizing", path)
-        return None
-    return AtherisHarnessSpec.model_validate(payload)
 
 
 def _write_json(path: Path, payload: Any) -> None:

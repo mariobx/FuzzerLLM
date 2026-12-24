@@ -66,6 +66,7 @@ class GoFuzzBackend:
             t0 = time.monotonic()
             proc = subprocess.run(
                 [gofmt_bin, "-e", str(bundle_dir / go_file.rel_path)],
+                stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.PIPE,
                 text=True,

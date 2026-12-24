@@ -22,7 +22,7 @@ class ParsedCrash(BaseModel):
 
 _FRAME_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (
-        re.compile(r"#\d+\s+0x[0-9a-fA-F]+\s+in\s+([^\s]+)\s+([^:\s]+):(\d+)"),
+        re.compile(r"#\d+\s+0x[0-9a-fA-F]+\s+in\s+([^\n]+?)\s+([^:\s]+):(\d+)"),
         "clike",
     ),
     (re.compile(r'File "([^"]+)", line (\d+), in ([^\s]+)'), "python"),
@@ -39,11 +39,21 @@ _FRAME_PATTERNS: list[tuple[re.Pattern[str], str]] = [
 _ERROR_LABELS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"heap-buffer-overflow"), "heap-buffer-overflow"),
     (re.compile(r"use-after-free"), "use-after-free"),
+    (re.compile(r"double-free"), "double-free"),
     (re.compile(r"stack-buffer-overflow"), "stack-buffer-overflow"),
     (re.compile(r"global-buffer-overflow"), "global-buffer-overflow"),
     (re.compile(r"null-deref|null pointer deref|attempt to use null"), "null-deref"),
     (re.compile(r"SEGV|SIGSEGV|segmentation fault"), "segfault"),
+    (
+        re.compile(
+            r"SUMMARY:\s*(?:AddressSanitizer|UndefinedBehaviorSanitizer|MemorySanitizer):\s*([^\s]+)"
+        ),
+        r"1",
+    ),
     (re.compile(r"SUMMARY:\s*([^\s]+)"), r"1"),
+]
+
+_FALLBACK_ERROR_LABELS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"runtime error:"), "runtime-error"),
     (re.compile(r"AddressSanitizer"), "asan"),
     (re.compile(r"UndefinedBehaviorSanitizer"), "ubsan"),
@@ -57,7 +67,7 @@ _SUMMARY_CANDIDATES: list[re.Pattern[str]] = [
     re.compile(r"UndefinedBehaviorSanitizer:\s*(.*)"),
     re.compile(r"MemorySanitizer:\s*(.*)"),
     re.compile(r"panic:\s*(.*)"),
-    re.compile(r"panicked at:\s*(.*)"),
+    re.compile(r"panicked at:?\s*(.*)"),
     re.compile(r"Traceback \(most recent call last\):"),
     re.compile(r"Exception in thread (.*)"),
     re.compile(r"Fatal error:\s*(.*)"),
@@ -68,7 +78,7 @@ _SUMMARY_CANDIDATES: list[re.Pattern[str]] = [
 def _detect_sanitizer(text: str) -> str:
     if "AddressSanitizer" in text:
         return "asan"
-    if "UndefinedBehaviorSanitizer" in text:
+    if "UndefinedBehaviorSanitizer" in text or "runtime error:" in text and "panic:" not in text:
         return "ubsan"
     if "MemorySanitizer" in text:
         return "msan"
@@ -93,43 +103,36 @@ def _detect_sanitizer(text: str) -> str:
 
 def _extract_frames(text: str) -> list[StackFrame]:
     frames: list[StackFrame] = []
+    seen_file_line: set[tuple[str, int]] = set()
     for pattern, kind in _FRAME_PATTERNS:
         for match in pattern.finditer(text):
             groups = match.groups()
             if kind == "python":
-                file, line, function = groups
-                frames.append(
-                    StackFrame(
-                        function=function,
-                        file=file,
-                        line=int(line),
-                        raw=match.group(0),
-                    )
-                )
-            elif kind == "js" or kind == "jvm":
-                function, file, line = groups
-                frames.append(
-                    StackFrame(
-                        function=function,
-                        file=file,
-                        line=int(line),
-                        raw=match.group(0),
-                    )
-                )
+                file, line_str, function = groups
+            elif kind in ("js", "jvm"):
+                function, file, line_str = groups
+            elif len(groups) == 3:
+                function, file, line_str = groups
+                function = function.strip()
             else:
-                if len(groups) == 3:
-                    function, file, line = groups
-                else:
-                    file, line = groups
-                    function = ""
-                frames.append(
-                    StackFrame(
-                        function=function,
-                        file=file,
-                        line=int(line),
-                        raw=match.group(0),
-                    )
+                file, line_str = groups
+                function = ""
+
+            line_no = int(line_str)
+            key = (file, line_no)
+            if kind == "generic" and key in seen_file_line:
+                continue
+            if kind != "generic":
+                seen_file_line.add(key)
+
+            frames.append(
+                StackFrame(
+                    function=function,
+                    file=file,
+                    line=line_no,
+                    raw=match.group(0),
                 )
+            )
     return frames
 
 
@@ -144,6 +147,28 @@ def _normalize_error_type(text: str, sanitizer: str) -> str:
         m = re.search(r"\n(\w+Error):", text) or re.search(r"\n(\w+Exception):", text)
         if m:
             return m.group(1)
+    if sanitizer == "rust":
+        if "index out of bounds" in text:
+            return "index-out-of-bounds"
+        if "overflow" in text.lower():
+            return "integer-overflow"
+        m = re.search(r"panicked at:?\s*['\"]?([^'\"\n:]+)", text)
+        if m:
+            return m.group(1).strip()[:80]
+    if sanitizer == "go":
+        if "index out of range" in text:
+            return "index-out-of-range"
+        if "nil pointer dereference" in text:
+            return "nil-pointer-dereference"
+        if "slice bounds out of range" in text:
+            return "slice-bounds-out-of-range"
+        m = re.search(r"panic:\s*(?:runtime error:\s*)?([^\n]+)", text)
+        if m:
+            return m.group(1).strip()[:80]
+    if sanitizer == "swift":
+        m = re.search(r"Fatal error:\s*([^\n:]+)", text)
+        if m:
+            return m.group(1).strip()[:80]
     if sanitizer == "jvm":
         m = re.search(r"(\w+(?:Exception|Error)):?", text)
         if m:
@@ -152,6 +177,9 @@ def _normalize_error_type(text: str, sanitizer: str) -> str:
         m = re.search(r"(\w+Error):\s", text)
         if m:
             return m.group(1)
+    for pattern, label in _FALLBACK_ERROR_LABELS:
+        if pattern.search(text):
+            return label
     return "unknown"
 
 

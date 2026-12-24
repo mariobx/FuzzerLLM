@@ -18,16 +18,16 @@ class SinkHit(BaseModel):
 
 _PATTERNS: dict[str, list[tuple[str, str, str]]] = {
     "c": [
-        ("memory_copy", r"memcpy|memmove|strcpy|strcat|sprintf|gets", "high"),
-        ("alloc", r"malloc|calloc|realloc|alloca", "medium"),
-        ("exec", r"system|popen|execv|execl", "high"),
-        ("format_str", r"printf\s*\(", "low"),
+        ("memory_copy", r"\b(?:memcpy|memmove|strcpy|strcat|sprintf|gets)\b", "high"),
+        ("alloc", r"\b(?:malloc|calloc|realloc|alloca)\b", "medium"),
+        ("exec", r"\b(?:system|popen|execv|execl)\b", "high"),
+        ("format_str", r"\bprintf\s*\(", "low"),
     ],
     "cpp": [
-        ("memory_copy", r"memcpy|memmove|strcpy|strcat|sprintf|gets", "high"),
-        ("alloc", r"malloc|calloc|realloc|alloca", "medium"),
-        ("exec", r"system|popen|execv|execl", "high"),
-        ("format_str", r"printf\s*\(", "low"),
+        ("memory_copy", r"\b(?:memcpy|memmove|strcpy|strcat|sprintf|gets)\b", "high"),
+        ("alloc", r"\b(?:malloc|calloc|realloc|alloca)\b", "medium"),
+        ("exec", r"\b(?:system|popen|execv|execl)\b", "high"),
+        ("format_str", r"\bprintf\s*\(", "low"),
     ],
     "rust": [
         ("unsafe_block", r"\bunsafe\b", "high"),
@@ -57,6 +57,18 @@ _PATTERNS: dict[str, list[tuple[str, str, str]]] = {
         ("child_process", r"child_process", "high"),
         ("prototype", r"__proto__|constructor\.prototype", "high"),
         ("regex", r"new RegExp\(", "medium"),
+    ],
+    "kotlin": [
+        ("exec", r"Runtime\.getRuntime\(\)\.exec|ProcessBuilder", "high"),
+        ("deserialization", r"ObjectInputStream|readObject\(", "high"),
+        ("force_unwrap", r"!!", "medium"),
+        ("regex", r"\bRegex\(", "low"),
+    ],
+    "swift": [
+        ("unsafe_ptr", r"\bUnsafe\w*Pointer\b|\bwithUnsafe\w*", "high"),
+        ("exec", r"\bProcess\s*\(", "high"),
+        ("force_try", r"\btry!|\bfatalError\(", "medium"),
+        ("regex", r"\bNSRegularExpression\b", "low"),
     ],
 }
 

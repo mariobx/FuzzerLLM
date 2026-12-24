@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import tempfile
 import time
 from pathlib import Path
 from typing import Any
@@ -70,22 +71,25 @@ class KotlinFuzzBackend:
             )
         else:
             t0 = time.monotonic()
-            proc = subprocess.run(
-                [kotlinc_bin, "-Xno-stdlib", str(bundle_dir / kt_file.rel_path)],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.PIPE,
-                text=True,
-                timeout=10,
-                check=False,
-            )
+            with tempfile.TemporaryDirectory() as out_dir:
+                proc = subprocess.run(
+                    [kotlinc_bin, "-Xno-stdlib", "-d", out_dir, str(bundle_dir / kt_file.rel_path)],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    timeout=10,
+                    check=False,
+                )
             dur = int((time.monotonic() - t0) * 1000)
-            failed = proc.returncode != 0 or bool(proc.stderr.strip())
+            failed = proc.returncode != 0
             steps.append(
                 StaticCheckStep(
                     name="kotlinc_syntax_only",
                     status="failed" if failed else "passed",
                     tool_used="kotlinc",
                     duration_ms=dur,
+                    note=proc.stderr.strip()[:400] if (not failed and proc.stderr.strip()) else "",
                     issues=(
                         [ValidationIssue(code="kotlinc_error", message=proc.stderr.strip()[:400])]
                         if failed

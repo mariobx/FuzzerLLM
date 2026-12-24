@@ -45,6 +45,40 @@ def _dedupe_extra_imports(spec: HarnessSpec) -> list[str]:
     return out
 
 
+def _body_uses_and_defines_fdp(dedented_body: str) -> tuple[bool, bool]:
+    """Check whether harness_body references `fdp.*` and whether it assigns `fdp`."""
+    try:
+        tree = ast.parse(dedented_body)
+    except SyntaxError:
+        uses = bool(re.search(r"\bfdp\s*\.", dedented_body))
+        defines = bool(re.search(r"(?m)^\s*fdp\s*(?::[^=]+)?=", dedented_body))
+        return uses, defines
+    uses = False
+    defines = False
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == "fdp":
+            uses = True
+        elif (
+            (
+                isinstance(node, ast.Assign)
+                and any(isinstance(t, ast.Name) and t.id == "fdp" for t in node.targets)
+            )
+            or (
+                isinstance(node, ast.AnnAssign)
+                and isinstance(node.target, ast.Name)
+                and node.target.id == "fdp"
+                and node.value is not None
+            )
+            or (
+                isinstance(node, ast.NamedExpr)
+                and isinstance(node.target, ast.Name)
+                and node.target.id == "fdp"
+            )
+        ):
+            defines = True
+    return uses, defines
+
+
 def emit_python_files(
     spec: HarnessSpec,
     symbol: Any = None,
@@ -100,7 +134,8 @@ def emit_python_files(
     dedented_body = textwrap.dedent(spec.harness_body).strip("\n")
     body_lines = dedented_body.rstrip().splitlines() or ["pass"]
     lines.append("def TestOneInput(data: bytes) -> None:")
-    if re.search(r"\bfdp\s*\.", dedented_body) and not re.search(r"\bfdp\s*=", dedented_body):
+    uses_fdp, defines_fdp = _body_uses_and_defines_fdp(dedented_body)
+    if uses_fdp and not defines_fdp:
         lines.append("    fdp = atheris.FuzzedDataProvider(data)")
     for bl in body_lines:
         lines.append(f"    {bl}" if bl.strip() else "")

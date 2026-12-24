@@ -17,11 +17,8 @@ def compute_callgraph_distances(
     needed to reach some target in ``target_ids``.
     """
     reverse_adj: dict[str, list[str]] = {}
-    all_nodes: set[str] = set()
 
     for caller, callee in call_edges:
-        all_nodes.add(caller)
-        all_nodes.add(callee)
         reverse_adj.setdefault(callee, []).append(caller)
 
     distances: dict[str, int] = {}

@@ -20,7 +20,7 @@ _TAUTOLOGY_PATTERNS = [
     r"assert\s*\(?\s*True\b",
     r"assert!\s*\(\s*true\b",
     r"if\s*\(\s*true\b",
-    r"\b(\w+)\s*==\s*\1\b",
+    r"(?<!\.)\b(\w+)\s*==\s*\1\b",
     r"catch\s*(?:\([^)]*\))?\s*\{\s*\}",
 ]
 
@@ -92,7 +92,7 @@ def audit_harness_oracles(
     elif signals == 1:
         strength = "weak"
     elif signals == 2:
-        strength = "moderate"
+        strength = "moderate" if not tautology_hits else "weak"
     else:
         strength = "strong" if not tautology_hits else "moderate"
 

@@ -2,6 +2,12 @@
 
 from __future__ import annotations
 
+import json
+import re
+
+_SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+_NON_ALNUM_RE = re.compile(r"[^A-Za-z0-9]+")
+
 _LANG_MAP: dict[str, str] = {
     "c": "c++",
     "cpp": "c++",
@@ -29,6 +35,20 @@ def _resolve_lang(language: str) -> str:
     return _LANG_MAP.get(language.lower(), language.lower())
 
 
+def _validate_safe_name(name: str, label: str) -> str:
+    if not name or not _SAFE_NAME_RE.fullmatch(name) or ".." in name:
+        raise ValueError(f"Invalid {label}: {name!r}")
+    return name
+
+
+def _go_fuzz_func_name(target_name: str) -> str:
+    parts = [p for p in _NON_ALNUM_RE.split(target_name) if p]
+    camel = "".join(p[:1].upper() + p[1:] for p in parts) or "Target"
+    if not camel[0].isalpha() or not camel[0].isupper():
+        camel = "Target" + camel
+    return f"Fuzz{camel}"
+
+
 def render_project_yaml(
     language: str,
     *,
@@ -41,9 +61,9 @@ def render_project_yaml(
     sanitizers_yaml = "\n".join(f"  - {s}" for s in sanitizers)
     lines: list[str] = [
         "# Auto-generated OSS-Fuzz project.yaml scaffold (static-only, no execution)",
-        f"homepage: \"{homepage}\"",
-        f"main_repo: \"{main_repo}\"",
-        "primary_contact: \"security@example.com\"",
+        f"homepage: {json.dumps(homepage)}",
+        f"main_repo: {json.dumps(main_repo)}",
+        'primary_contact: "security@example.com"',
         "auto_ccs: []",
         "language: " + lang,
         "sanitizers:",
@@ -60,6 +80,7 @@ def render_project_yaml(
 
 def render_dockerfile(language: str, project_name: str = "target") -> str:
     """Render a non-executing OSS-Fuzz Dockerfile scaffold."""
+    project_name = _validate_safe_name(project_name, "project_name")
     lang = _resolve_lang(language)
     suffix = _DOCKER_SUFFIX.get(lang, "")
     base_image = f"gcr.io/oss-fuzz-base/base-builder{suffix}"
@@ -80,9 +101,15 @@ def render_dockerfile(language: str, project_name: str = "target") -> str:
 
 
 def render_oss_fuzz_build_sh(
-    language: str, target_rel_path: str, target_name: str
+    language: str,
+    target_rel_path: str,
+    target_name: str,
+    *,
+    project_name: str | None = None,
 ) -> str:
     """Render a non-executing build.sh scaffold for the given language."""
+    target_name = _validate_safe_name(target_name, "target_name")
+    proj = _validate_safe_name(target_name if project_name is None else project_name, "project_name")
     lang = _resolve_lang(language)
     header = "#!/bin/bash -eu"
     lines: list[str] = [header, ""]
@@ -93,7 +120,7 @@ def render_oss_fuzz_build_sh(
         lines += [
             f"# Compile C/C++ fuzz target: {target_name}",
             compiler_line,
-            "    -I$SRC/target/include \\",
+            f"    -I$SRC/{proj}/include \\",
             f"    {target_rel_path} \\",
             "    $LIB_FUZZING_ENGINE \\",
             f"    -o $OUT/{target_name}",
@@ -108,25 +135,36 @@ def render_oss_fuzz_build_sh(
     elif lang == "rust":
         lines += [
             f"# Build Rust fuzz target via cargo-fuzz: {target_name}",
-            "cd $SRC/target/fuzz",
+            f"cd $SRC/{proj}/fuzz",
             "cargo fuzz build --release",
-            f"cp fuzz/target/x86_64-unknown-linux-gnu/release/{target_name} $OUT/",
+            f"cp target/x86_64-unknown-linux-gnu/release/{target_name} $OUT/",
         ]
     elif lang == "go":
+        go_fn = _go_fuzz_func_name(target_name)
         lines += [
             f"# Compile Go fuzz target: {target_name}",
             "compile_native_go_fuzzer \\",
             "    example.com/fuzz \\",
-            f"    Fuzz{target_name} \\",
+            f"    {go_fn} \\",
             f"    {target_name}",
         ]
     elif lang == "javascript":
-        lines += [
-            f"# Compile JavaScript fuzz target: {target_name}",
-            "compile_javascript_fuzzer \\",
-            f"    {target_rel_path} \\",
-            f"    $OUT/{target_name}",
-        ]
+        is_ts = language.lower() == "ts" or target_rel_path.endswith(".ts")
+        if is_ts:
+            lines += [
+                f"# Compile TypeScript fuzz target: {target_name}",
+                f"npx tsc --strict --skipLibCheck --target ES2022 --module CommonJS --outDir .fuzz_out {target_rel_path}",
+                "compile_javascript_fuzzer \\",
+                f'    ".fuzz_out/$(basename {target_rel_path} .ts).js" \\',
+                f"    $OUT/{target_name}",
+            ]
+        else:
+            lines += [
+                f"# Compile JavaScript fuzz target: {target_name}",
+                "compile_javascript_fuzzer \\",
+                f"    {target_rel_path} \\",
+                f"    $OUT/{target_name}",
+            ]
     elif lang == "jvm":
         lines += [
             f"# Compile Kotlin/JVM fuzz target: {target_name}",
@@ -135,7 +173,7 @@ def render_oss_fuzz_build_sh(
             "#!/bin/bash",
             "this_dir=$(dirname \"$0\")",
             "LD_LIBRARY_PATH=\"$JVM_LD_LIBRARY_PATH\":$this_dir \\",
-            f"$this_dir/jazzer_driver --agent_path=$this_dir/jazzer_agent_deploy.jar --cp=$this_dir/{target_name}.jar --target_class={target_name} \"$@\"",
+            f"$this_dir/jazzer_driver --agent_path=$this_dir/jazzer_agent_deploy.jar --cp=$this_dir/{target_name}.jar --target_class=FuzzTarget \"$@\"",
             "WRAP",
             f"chmod +x $OUT/{target_name}",
         ]
@@ -144,7 +182,7 @@ def render_oss_fuzz_build_sh(
             f"# Build Swift fuzz target: {target_name}",
             "precompile_swift",
             "swift build -c release $SWIFTFLAGS",
-            f"cp .build/release/{target_name} $OUT/{target_name}",
+            f"cp .build/release/FuzzTarget $OUT/{target_name}",
         ]
     else:
         lines.append(f"# Unknown language '{lang}' — add custom build steps here.")

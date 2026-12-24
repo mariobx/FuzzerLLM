@@ -41,6 +41,15 @@ def _score_of(entry: dict[str, Any]) -> float:
     return 0.0
 
 
+_TIER_RANK: dict[str, int] = {
+    "FAILED": -1,
+    "REJECTED": 0,
+    "BRONZE": 1,
+    "SILVER": 2,
+    "GOLD": 3,
+}
+
+
 def diff_runs(run_a: Path, run_b: Path) -> dict[str, Any]:
     """Compare two fuzzing runs and produce a structured diff summary."""
     index_a = _load_index(run_a)
@@ -58,33 +67,36 @@ def diff_runs(run_a: Path, run_b: Path) -> dict[str, Any]:
     runs_a = {r["target_id"]: r for r in raw_runs_a if isinstance(r, dict) and "target_id" in r} if isinstance(raw_runs_a, list) else (raw_runs_a if isinstance(raw_runs_a, dict) else {})
     runs_b = {r["target_id"]: r for r in raw_runs_b if isinstance(r, dict) and "target_id" in r} if isinstance(raw_runs_b, list) else (raw_runs_b if isinstance(raw_runs_b, dict) else {})
 
-    summary = {"improved": 0, "regressed": 0, "unchanged": 0, "added": 0, "removed": 0}
+    summary = {"improved": 0, "regressed": 0, "changed": 0, "unchanged": 0, "added": 0, "removed": 0}
     targets: list[dict[str, Any]] = []
 
     all_ids = sorted(set(targets_a) | set(targets_b) | set(runs_a) | set(runs_b))
     for target_id in all_ids:
-        entry_a = targets_a.get(target_id) or runs_a.get(target_id)
-        entry_b = targets_b.get(target_id) or runs_b.get(target_id)
+        entry_a = targets_a.get(target_id)
+        if entry_a is None:
+            entry_a = runs_a.get(target_id)
+        entry_b = targets_b.get(target_id)
+        if entry_b is None:
+            entry_b = runs_b.get(target_id)
 
         if entry_a is None or entry_b is None:
-            if entry_a is None:
-                status = "added"
-            else:
-                status = "removed"
+            status = "added" if entry_a is None else "removed"
             summary[status] += 1
             targets.append(
                 {
                     "target_id": target_id,
-                    "tier_a": _tier_of(entry_a) if entry_a else None,
-                    "tier_b": _tier_of(entry_b) if entry_b else None,
-                    "score_a": _score_of(entry_a) if entry_a else None,
-                    "score_b": _score_of(entry_b) if entry_b else None,
+                    "tier_a": _tier_of(entry_a) if entry_a is not None else None,
+                    "tier_b": _tier_of(entry_b) if entry_b is not None else None,
+                    "score_a": _score_of(entry_a) if entry_a is not None else None,
+                    "score_b": _score_of(entry_b) if entry_b is not None else None,
                     "score_delta": None,
                     "status": status,
                 }
             )
             continue
 
+        tier_a = _tier_of(entry_a)
+        tier_b = _tier_of(entry_b)
         score_a = _score_of(entry_a)
         score_b = _score_of(entry_b)
         delta = round(score_b - score_a, 1)
@@ -93,6 +105,13 @@ def diff_runs(run_a: Path, run_b: Path) -> dict[str, Any]:
             status = "improved"
         elif delta < 0:
             status = "regressed"
+        elif tier_a != tier_b:
+            rank_a = _TIER_RANK.get(tier_a.upper())
+            rank_b = _TIER_RANK.get(tier_b.upper())
+            if rank_a is not None and rank_b is not None and rank_a != rank_b:
+                status = "improved" if rank_b > rank_a else "regressed"
+            else:
+                status = "changed"
         else:
             status = "unchanged"
         summary[status] += 1
@@ -100,8 +119,8 @@ def diff_runs(run_a: Path, run_b: Path) -> dict[str, Any]:
         targets.append(
             {
                 "target_id": target_id,
-                "tier_a": _tier_of(entry_a),
-                "tier_b": _tier_of(entry_b),
+                "tier_a": tier_a,
+                "tier_b": tier_b,
                 "score_a": score_a,
                 "score_b": score_b,
                 "score_delta": delta,
@@ -120,6 +139,7 @@ def format_diff_markdown(diff_data: dict[str, Any]) -> str:
         "",
         f"- Improved: {summary.get('improved', 0)}",
         f"- Regressed: {summary.get('regressed', 0)}",
+        f"- Changed: {summary.get('changed', 0)}",
         f"- Unchanged: {summary.get('unchanged', 0)}",
         f"- Added: {summary.get('added', 0)}",
         f"- Removed: {summary.get('removed', 0)}",
@@ -134,7 +154,7 @@ def format_diff_markdown(diff_data: dict[str, Any]) -> str:
                 return "-"
             if isinstance(value, float):
                 return f"{value:.1f}"
-            return str(value)
+            return str(value).replace("|", "\\|")
 
         lines.append(
             "| "

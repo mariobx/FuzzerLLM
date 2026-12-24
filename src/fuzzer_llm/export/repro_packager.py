@@ -41,8 +41,8 @@ def write_bundle_checksums(bundle_dir: Path) -> Path:
 
 def verify_bundle_checksums(bundle_dir: Path) -> tuple[bool, list[str]]:
     """Verify stored checksums, returning ``(ok, errors)``."""
-    bundle_dir = Path(bundle_dir)
-    manifest_path = bundle_dir / CHECKSUMS_FILENAME
+    bundle_root = Path(bundle_dir).resolve()
+    manifest_path = bundle_root / CHECKSUMS_FILENAME
     if not manifest_path.is_file():
         return False, [f"missing manifest: {manifest_path}"]
 
@@ -57,7 +57,14 @@ def verify_bundle_checksums(bundle_dir: Path) -> tuple[bool, list[str]]:
 
     errors: list[str] = []
     for relative, expected_digest in expected.items():
-        target = bundle_dir / relative
+        rel_path = Path(str(relative))
+        if rel_path.is_absolute():
+            errors.append(f"invalid path outside bundle: {relative}")
+            continue
+        target = (bundle_root / rel_path).resolve()
+        if not target.is_relative_to(bundle_root) or target == bundle_root:
+            errors.append(f"path traversal blocked: {relative}")
+            continue
         if not target.is_file():
             errors.append(f"missing file: {relative}")
             continue
@@ -92,7 +99,7 @@ def write_reproduce_guide(bundle_dir: Path, target_id: str, language: str, engin
         "Confirm the bundle integrity before use:",
         "",
         "```sh",
-        "sha256sum -c checksums.json  # see checksums.json for per-file digests",
+        "python3 -c 'from pathlib import Path; from fuzzer_llm.export.repro_packager import verify_bundle_checksums; ok, errs = verify_bundle_checksums(Path(\".\")); print(\"OK\" if ok else \"\\n\".join(errs)); raise SystemExit(0 if ok else 1)'",
         "```",
         "",
         "Each entry in `checksums.json` maps a relative path to its SHA-256 digest.",

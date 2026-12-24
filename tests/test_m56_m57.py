@@ -40,6 +40,88 @@ def test_html_report_escapes_xss_and_has_no_cdn(tmp_path: Path) -> None:
     assert "&lt;script&gt;" in out_file.read_text()
 
 
+def test_html_report_real_metadata_schema_and_traversal_guard(tmp_path: Path) -> None:
+    slug = "cpp_parser"
+    target_dir = tmp_path / slug / "reports"
+    target_dir.mkdir(parents=True)
+    (target_dir / "quality_score.json").write_text(
+        json.dumps({"tier": "GOLD", "total": 95.0})
+    )
+    (target_dir / "static_checks.json").write_text(
+        json.dumps({"language": "cpp", "overall_status": "CLEAN", "oracle_mode": "invariant"})
+    )
+
+    outside_dir = tmp_path.parent / "secret_target" / "reports"
+    outside_dir.mkdir(parents=True, exist_ok=True)
+    (outside_dir / "quality_score.json").write_text(json.dumps({"tier": "SILVER", "total": 1.0}))
+    (outside_dir / "static_checks.json").write_text(json.dumps({"language": "rust"}))
+
+    (tmp_path / "metadata_index.json").write_text(
+        json.dumps(
+            {
+                "runs": [
+                    {"target_id": "cpp:parser", "slug": slug, "language": "cpp"},
+                    {"target_id": "evil:escape", "slug": "../secret_target", "language": "rust"},
+                ]
+            }
+        )
+    )
+
+    html_content = render_html_report(tmp_path)
+    assert "cpp:parser" in html_content
+    assert "GOLD" in html_content
+    assert "95.00" in html_content
+    assert "cpp" in html_content
+    assert "CLEAN" in html_content
+    assert "evil:escape" not in html_content
+    assert "secret_target" not in html_content
+
+
+def test_sarif_exporter_reads_steps_and_string_findings(tmp_path: Path) -> None:
+    from fuzzer_llm.export.sarif_exporter import build_sarif_document, collect_audit_sarif_items
+
+    tdir = tmp_path / "t1" / "reports"
+    tdir.mkdir(parents=True)
+    (tdir / "static_checks.json").write_text(
+        json.dumps(
+            {
+                "overall_status": "HARNESS_DEFECT",
+                "steps": [
+                    {
+                        "name": "static",
+                        "issues": [
+                            {
+                                "code": "FORBIDDEN_CALL",
+                                "severity": "error",
+                                "message": "system() banned",
+                                "file_path": "harness.c",
+                                "line": 7,
+                            },
+                            {"code": "INFO_NOTE", "severity": "info", "message": "skip me"},
+                        ],
+                    }
+                ],
+            }
+        )
+    )
+    (tdir / "quality_score.json").write_text(
+        json.dumps({"findings": ["missing_oracle_assert", "weak_seed_diversity"]})
+    )
+
+    items = collect_audit_sarif_items(tmp_path)
+    assert len(items) == 3
+    codes = {i["rule_id"] for i in items}
+    assert codes == {"FORBIDDEN_CALL", "missing_oracle_assert", "weak_seed_diversity"}
+    static_item = next(i for i in items if i["rule_id"] == "FORBIDDEN_CALL")
+    assert static_item["level"] == "error"
+    assert static_item["file_path"] == "harness.c"
+    assert static_item["line"] == 7
+
+    sarif = build_sarif_document("FuzzerLLM", "0.4.0", items)
+    assert sarif["version"] == "2.1.0"
+    assert len(sarif["runs"][0]["results"]) == 3
+
+
 @pytest.mark.parametrize("lang, harness_content, build_content", [
     ("c", "LLVMFuzzerTestOneInput", "$CC $CFLAGS harness.c $LIB_FUZZING_ENGINE -o $OUT/fuzz"),
     ("cpp", 'extern "C" { LLVMFuzzerTestOneInput }', "$CXX $CXXFLAGS harness.cpp $LIB_FUZZING_ENGINE -o $OUT/fuzz"),

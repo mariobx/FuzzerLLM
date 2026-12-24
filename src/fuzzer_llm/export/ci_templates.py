@@ -5,7 +5,11 @@ execution, no network access, and is machine-agnostic.
 """
 from __future__ import annotations
 
+import json
+import re
 from pathlib import Path
+
+_SAFE_VALUE_RE = re.compile(r"^[A-Za-z0-9._/+:-]+$")
 
 _GITHUB_WORKFLOW = """\
 name: ClusterFuzzLite
@@ -25,29 +29,30 @@ jobs:
       fail-fast: false
       matrix:
         sanitizer:
-          {sanitizers}
+{sanitizers}
     steps:
       - name: Build Fuzzers
         id: build
         uses: google/clusterfuzzlite/actions/build_fuzzers@v1
         with:
           language: {language}
-          sanitizer: {sanitizer}
-          fuzz_seconds: {fuzz_seconds}
+          sanitizer: ${{{{ matrix.sanitizer }}}}
+          fuzz-seconds: {fuzz_seconds}
       - name: Run Fuzzers
         uses: google/clusterfuzzlite/actions/run_fuzzers@v1
         with:
           language: {language}
-          sanitizer: {sanitizer}
-          fuzz_seconds: {fuzz_seconds}
+          sanitizer: ${{{{ matrix.sanitizer }}}}
+          fuzz-seconds: {fuzz_seconds}
 """
 
 _GITLAB_CI = """\
 fuzz:
   stage: fuzz
+  # Replace with a pinned image digest in production CI.
   image: {image}
   script:
-    - echo "Running fuzzer against {target_rel_path}"
+    - echo {echo_msg}
   artifacts:
     when: always
     paths:
@@ -55,11 +60,24 @@ fuzz:
       - reports/
 """
 
-_GITLAB_IMAGE = "gcr.io/clusterfuzzlite/build-fuzzers@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+_GITLAB_IMAGE = "registry.gitlab.com/gitlab-org/security-products/analyzers/clusterfuzzlite:latest"
+
+
+def _validate_single_line(value: str, label: str) -> str:
+    cleaned = value.strip()
+    if not cleaned or "\n" in cleaned or "\r" in cleaned:
+        raise ValueError(f"Invalid {label}: must be a non-empty single-line string")
+    return cleaned
+
+
+def _yaml_quote(value: str) -> str:
+    if _SAFE_VALUE_RE.match(value):
+        return value
+    return json.dumps(value)
 
 
 def _map_language(language: str) -> str:
-    normalized = language.strip().lower()
+    normalized = _validate_single_line(language, "language").lower()
     if normalized in ("c", "cpp"):
         return "c++"
     if normalized in ("js", "ts"):
@@ -81,23 +99,28 @@ def _sanitizers(language: str) -> list[str]:
 
 
 def render_github_clusterfuzzlite_yml(language: str, *, fuzz_seconds: int = 300) -> str:
-    sanitizers = "          - " + "\n          - ".join(_sanitizers(language))
+    mapped_lang = _yaml_quote(_map_language(language))
+    sanitizers = "\n".join(f"          - {s}" for s in _sanitizers(language))
     return _GITHUB_WORKFLOW.format(
-        language=_map_language(language),
-        sanitizer=",".join(_sanitizers(language)),
-        fuzz_seconds=fuzz_seconds,
+        language=mapped_lang,
+        fuzz_seconds=int(fuzz_seconds),
         sanitizers=sanitizers,
     )
 
 
 def render_gitlab_ci_fuzz_yml(language: str, target_rel_path: str) -> str:
+    _ = _map_language(language)
+    safe_target = _validate_single_line(target_rel_path, "target_rel_path")
+    echo_msg = json.dumps(f"Running fuzzer against {safe_target}")
     return _GITLAB_CI.format(
         image=_GITLAB_IMAGE,
-        target_rel_path=target_rel_path,
+        echo_msg=echo_msg,
     )
 
 
 def render_cflite_pr_yml(language: str, *, fuzz_seconds: int = 300) -> str:
+    lang = _yaml_quote(_map_language(language))
+    secs = int(fuzz_seconds)
     return f"""name: ClusterFuzzLite PR
 on:
   pull_request:
@@ -108,19 +131,21 @@ jobs:
       - name: Build Fuzzers
         uses: google/clusterfuzzlite/actions/build_fuzzers@v1
         with:
-          language: {_map_language(language)}
+          language: {lang}
           mode: code-change
-          fuzz_seconds: {fuzz_seconds}
+          fuzz-seconds: {secs}
       - name: Run Fuzzers
         uses: google/clusterfuzzlite/actions/run_fuzzers@v1
         with:
-          language: {_map_language(language)}
+          language: {lang}
           mode: code-change
-          fuzz_seconds: {fuzz_seconds}
+          fuzz-seconds: {secs}
 """
 
 
 def render_cflite_batch_yml(language: str, *, fuzz_seconds: int = 1800) -> str:
+    lang = _yaml_quote(_map_language(language))
+    secs = int(fuzz_seconds)
     return f"""name: ClusterFuzzLite Batch
 on:
   schedule:
@@ -132,19 +157,20 @@ jobs:
       - name: Build Fuzzers
         uses: google/clusterfuzzlite/actions/build_fuzzers@v1
         with:
-          language: {_map_language(language)}
+          language: {lang}
           mode: batch
-          fuzz_seconds: {fuzz_seconds}
+          fuzz-seconds: {secs}
       - name: Run Fuzzers
         uses: google/clusterfuzzlite/actions/run_fuzzers@v1
         with:
-          language: {_map_language(language)}
+          language: {lang}
           mode: batch
-          fuzz_seconds: {fuzz_seconds}
+          fuzz-seconds: {secs}
 """
 
 
 def render_cflite_coverage_yml(language: str) -> str:
+    lang = _yaml_quote(_map_language(language))
     return f"""name: ClusterFuzzLite Coverage
 on:
   schedule:
@@ -156,12 +182,12 @@ jobs:
       - name: Build Fuzzers
         uses: google/clusterfuzzlite/actions/build_fuzzers@v1
         with:
-          language: {_map_language(language)}
+          language: {lang}
           mode: coverage
       - name: Run Fuzzers
         uses: google/clusterfuzzlite/actions/run_fuzzers@v1
         with:
-          language: {_map_language(language)}
+          language: {lang}
           mode: coverage
 """
 

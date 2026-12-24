@@ -58,7 +58,7 @@ fuzzerllm doctor
 ```bash
 fuzzerllm rank --src-dir ./my-repo --output-dir ./rank-out --all-targets
 ```
-Writes `target_ranking.json` and `target_report.md` ranked by `priority_score`.
+Supports all 9 languages (`python,c,cpp,rust,go,js,ts,kotlin,swift`) via `--lang` and writes `target_ranking.json` and `target_report.md` ranked by `priority_score`.
 
 ### 3. Generate Static-Verified Harness Bundles
 ```bash
@@ -79,14 +79,14 @@ Key flags:
 - `--min-score FLOAT` (`0.0..100.0`)
 - `--ranking-weights PATH` (YAML/JSON override)
 - `--heuristic-triage` / `--max-repairs INT` / `--max-tokens INT`
-- `-r, --resume` (`last`, `N`, or run directory)
+- `--resume` / `-r` (`last`, `N`, or run directory); `--api-key` values are automatically redacted from `output/.last_run`
 - `--visualize / --no-visualize`
 
 ### 4. Inspect Runs in the Web Visualizer
 ```bash
 fuzzerllm view --run-dir ./output/run_YYYY-MM-DD_HH-MM-SS
 ```
-Provides language filter pills, target ranking table (sortable by `priority_score`, language, complexity), static check step matrix, CKG caller/test `UsageSnippet` previews, and tabbed `harness` / `build.sh` / `run.sh` inspection with copy buttons.
+Covers all 9 languages with language filter pills, `run_summary` banner chips, an OSS-Fuzz compliance badge, stage strip, repair stepper, bounded SSE reconnection, target ranking table (sortable by `priority_score`, language, complexity), static check step matrix, CKG caller/test `UsageSnippet` previews, and tabbed `harness` / `build.sh` / `run.sh` inspection with copy buttons — rendered with strict zero-`innerHTML` DOM construction.
 
 ### 5. Run Generated Harnesses Externally
 Each target bundle emits standalone `build.sh` and `run.sh` scripts for you to review and run inside your own containerized or sandboxed fuzzing environment.
@@ -97,9 +97,9 @@ Each target bundle emits standalone `build.sh` and `run.sh` scripts for you to r
 
 Beyond `fuzz`, `fuzzerllm` exposes focused subcommands:
 
-- `fuzzerllm triage` — parse, deduplicate, and report crash stack traces (JSON + Markdown).
-- `fuzzerllm oss-fuzz-export` — export runs in the OSS-Fuzz bundle format.
-- `fuzzerllm audit` — audit a prior run's harnesses and static-check results.
+- `fuzzerllm triage` — parse, deduplicate, and report crash stack traces (`crash_buckets.json`, `crash_report.md`, and `clusterfuzz_issues.md`).
+- `fuzzerllm oss-fuzz-export` — export runs in the OSS-Fuzz bundle format (validates `project_name`, copies harnesses/dicts/seeds recursively, and lints `build.sh`).
+- `fuzzerllm audit` — audit a prior run's harnesses and static-check results across all 9 languages using `run_dir/metadata_index.json`.
 - `fuzzerllm diff` — diff two run directories to compare harness output.
 
 The canonical package map (module → responsibility, `py.typed` PEP 561) lives in [`src/fuzzer_llm/ARCHITECTURE.md`](src/fuzzer_llm/ARCHITECTURE.md).

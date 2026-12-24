@@ -7,6 +7,7 @@ import shutil
 import sys
 import urllib.request
 from typing import Any
+from urllib.parse import urlparse
 
 import typer
 
@@ -36,7 +37,7 @@ def _check_atheris() -> dict[str, Any]:
     try:
         import atheris
 
-        from fuzzer_llm.intermediate_representation.harness_ast_validator import VALID_FDP_METHODS
+        from fuzzer_llm.backends.python.validator import PYTHON_VALID_FDP_METHODS
     except ImportError as exc:
         return {
             "name": "atheris",
@@ -46,10 +47,10 @@ def _check_atheris() -> dict[str, Any]:
         }
 
     live = {name for name in dir(atheris.FuzzedDataProvider) if not name.startswith("_")}
-    expected = set(VALID_FDP_METHODS)
+    expected = set(PYTHON_VALID_FDP_METHODS)
     matched = live & expected
     ok = matched == expected and len(expected) == 21
-    detail = f"FuzzedDataProvider methods: {len(matched)}/{len(expected)} match VALID_FDP_METHODS"
+    detail = f"FuzzedDataProvider methods: {len(matched)}/{len(expected)} match PYTHON_VALID_FDP_METHODS"
     if not ok:
         missing = sorted(expected - live)
         extra = sorted(live - expected)
@@ -128,7 +129,8 @@ def _check_prompt_files() -> dict[str, Any]:
 
 def _resolve_api_base_root(api_base: str | None) -> str:
     if api_base:
-        return api_base.rstrip("/")
+        base = api_base.rstrip("/").removesuffix("/v1")
+        return base.rstrip("/")
     from fuzzer_llm.system_config import SYSTEM_CONFIG
 
     base = str(SYSTEM_CONFIG.fuzzer_llm_api_base).rstrip("/").removesuffix("/v1")
@@ -139,6 +141,13 @@ def _check_endpoint(ping_endpoint: bool, api_base: str | None) -> dict[str, Any]
     if not ping_endpoint:
         return {"name": "endpoint_ping", "ok": True, "detail": "skipped (use --ping-endpoint)"}
     root = _resolve_api_base_root(api_base)
+    parsed = urlparse(root)
+    if parsed.scheme not in ("http", "https"):
+        return {
+            "name": "endpoint_ping",
+            "ok": False,
+            "detail": f"invalid --api-base scheme {parsed.scheme!r}; only http and https are allowed",
+        }
     url = f"{root}/health"
     try:
         with urllib.request.urlopen(url, timeout=5) as response:

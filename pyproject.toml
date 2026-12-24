@@ -54,6 +54,7 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/fuzzer_llm"]
+exclude = ["**/__pycache__/**", "**/*.pyc"]
 
 [tool.hatch.build.targets.wheel.force-include]
 "prompts" = "fuzzer_llm/_bundled_data/prompts"

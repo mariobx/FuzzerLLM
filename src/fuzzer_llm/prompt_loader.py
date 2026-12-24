@@ -28,8 +28,10 @@ def resolve_prompts_dir(prompts_dir: Path | None = None) -> Path:
 
 def load_prompt(filename: str, prompts_dir: Path | None = None) -> str:
     """Load a prompt file from disk (no caching), falling back to built-in prompts."""
-    resolved_dir = resolve_prompts_dir(prompts_dir)
-    prompt_path = resolved_dir / filename
+    resolved_dir = resolve_prompts_dir(prompts_dir).resolve()
+    prompt_path = (resolved_dir / filename).resolve()
+    if not prompt_path.is_relative_to(resolved_dir):
+        raise ValueError(f"Prompt path escapes prompts directory: {filename!r}")
     if prompt_path.exists():
         return prompt_path.read_text(encoding="utf-8")
     if filename in _FALLBACK_PROMPTS:
@@ -43,13 +45,12 @@ def render_prompt(
     *,
     prompts_dir: Path | None = None,
 ) -> str:
-    """Load a prompt template and substitute {key} placeholders safely using str.replace."""
+    """Load a prompt template and substitute {key} placeholders in a single pass."""
     text = load_prompt(filename, prompts_dir)
     if not variables:
         return text
-    for key, value in variables.items():
-        text = text.replace(f"{{{key}}}", str(value))
-    return text
+    pattern = re.compile("|".join(re.escape(f"{{{key}}}") for key in variables))
+    return pattern.sub(lambda match: str(variables[match.group(0)[1:-1]]), text)
 
 
 def build_schema_system_prompt(filename: str, model_cls: type[BaseModel], prompts_dir: Path | None = None) -> str:
@@ -81,7 +82,7 @@ def parse_llm_json(raw_text: str) -> Any:
         if "{" in prefix or "[" in prefix:
             cleaned = prefix
         else:
-            raise ValueError("Unclosed < think> block without JSON")
+            raise ValueError("Unclosed <think> block without JSON")
 
     # Strip markdown code fences
     cleaned = re.sub(r"```(?:json)?\s*(.*?)\s*```", r"\1", cleaned, flags=re.DOTALL)

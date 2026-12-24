@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 
 import pytest
+import yaml
 
 from fuzzer_llm.export.ci_templates import (
     render_github_clusterfuzzlite_yml,
@@ -35,7 +36,21 @@ def test_dedupe_exact_sha256():
     seeds = [_seed("a", "hello"), _seed("b", "hello")]
     result = dedupe_and_minimize_seeds(seeds)
     assert len(result) == 1
-    assert result[0]["sha256"] == _sha256("hello")
+    assert result[0] == {"name": "a", "content_utf8": "hello"}
+    assert "sha256" not in result[0]
+    assert "shingles" not in result[0]
+    assert "raw" not in result[0]
+
+    # Pre-existing internal keys on input must also be stripped
+    dirty = [
+        {"name": "d1", "content_utf8": "world", "sha256": _sha256("world"), "shingles": {b"wor"}, "raw": b"world"},
+        {"name": "d2", "content_utf8": "world"},
+    ]
+    cleaned = dedupe_and_minimize_seeds(dirty)
+    assert len(cleaned) == 1
+    assert "sha256" not in cleaned[0]
+    assert "shingles" not in cleaned[0]
+    assert "raw" not in cleaned[0]
 
 
 def test_dedupe_near_duplicate_shingle_filter():
@@ -81,20 +96,35 @@ def test_corpus_stats_empty():
 
 def test_render_github_clusterfuzzlite_cpp():
     out = render_github_clusterfuzzlite_yml("cpp")
-    assert "language: c++" in out
-    assert "sanitizer: address,undefined" in out
+    data = yaml.safe_load(out)
+    assert isinstance(data, dict)
+    job = data["jobs"]["clusterfuzzlite"]
+    assert job["strategy"]["matrix"]["sanitizer"] == ["address", "undefined"]
+    for step in job["steps"]:
+        assert step["with"]["language"] == "c++"
+        assert step["with"]["sanitizer"] == "${{ matrix.sanitizer }}"
+        assert step["with"]["fuzz-seconds"] == 300
 
 
 def test_render_github_clusterfuzzlite_go_address_only():
     out = render_github_clusterfuzzlite_yml("go")
-    assert "language: go" in out
-    assert "sanitizer: address" in out
+    data = yaml.safe_load(out)
+    assert isinstance(data, dict)
+    job = data["jobs"]["clusterfuzzlite"]
+    assert job["strategy"]["matrix"]["sanitizer"] == ["address"]
     assert "undefined" not in out
+    for step in job["steps"]:
+        assert step["with"]["language"] == "go"
+        assert step["with"]["sanitizer"] == "${{ matrix.sanitizer }}"
 
 
 def test_render_gitlab_ci_fuzz_yml():
     out = render_gitlab_ci_fuzz_yml("c", "src/target.c")
-    assert "image: gcr.io/clusterfuzzlite/build-fuzzers" in out
+    data = yaml.safe_load(out)
+    assert isinstance(data, dict)
+    image = data["fuzz"]["image"]
+    assert "clusterfuzzlite" in image
+    assert "@sha256:0000" not in image
     assert "src/target.c" in out
 
 

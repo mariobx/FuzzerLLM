@@ -23,7 +23,8 @@ def view_command(
     from fuzzer_llm.visualizer.server import run_visualizer_server
 
     if not no_open:
-        url = f"http://{host}:{port}"
+        browser_host = "127.0.0.1" if host == "0.0.0.0" else host
+        url = f"http://{browser_host}:{port}"
         threading.Timer(1.0, lambda: webbrowser.open(url)).start()
         typer.echo(f"opening {url} in browser")
 

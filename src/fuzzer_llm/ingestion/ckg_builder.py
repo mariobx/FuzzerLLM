@@ -19,10 +19,17 @@ import tree_sitter_javascript
 import tree_sitter_python
 import tree_sitter_rust
 import tree_sitter_typescript
-from pydantic import BaseModel, Field
 from tree_sitter import Language, Node, Parser
 
+from fuzzer_llm.ingestion.ckg_models import (
+    CodeKnowledgeGraph,
+    ParameterInfo,
+    SymbolNode,
+    UsageSnippet,
+)
+from fuzzer_llm.ingestion.kotlin_ckg import extract_kotlin_symbols
 from fuzzer_llm.ingestion.scanner import LanguageId, SourceFile
+from fuzzer_llm.ingestion.swift_ckg import extract_swift_symbols
 
 __all__ = [
     "CodeKnowledgeGraph",
@@ -38,6 +45,10 @@ _UNTRUSTED_TYPE_RE = re.compile(
     re.IGNORECASE,
 )
 _UNSAFE_C_RE = re.compile(r"\b(?:memcpy|memmove|strcpy|strncpy|strcat|sprintf|gets|reinterpret_cast)\b")
+_RUST_UNSAFE_RE = re.compile(r"\bunsafe\s*(?:\{|fn\b|impl\b|trait\b|extern\b)")
+_COMMENT_OR_STR_RE = re.compile(
+    r"//[^\n]*|/\*[\s\S]*?\*/|\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'"
+)
 _IMPORT_NODE_TYPES = frozenset(
     {
         "import_statement",
@@ -76,50 +87,8 @@ _MAX_SNIPPET_LINES = 25
 _MAX_SNIPPETS_PER_SYMBOL = 5
 
 
-class ParameterInfo(BaseModel):
-    name: str
-    type_annotation: str = ""
-    has_untrusted_shape: bool = False
-
-
-class SymbolNode(BaseModel):
-    target_id: str
-    language: LanguageId
-    file_path: str
-    abs_path: str
-    name: str
-    qualname: str
-    kind: Literal["function", "method", "class_init"]
-    signature: str
-    parameters: list[ParameterInfo] = Field(default_factory=list)
-    return_type: str = ""
-    start_line: int
-    end_line: int
-    source_code: str
-    imports: list[str] = Field(default_factory=list)
-    callee_names: list[str] = Field(default_factory=list)
-    is_exported: bool = True
-    is_test_file: bool = False
-    is_async: bool = False
-    has_unsafe: bool = False
-    complexity_proxy: int = 1
-    loc: int = 1
-
-
-class UsageSnippet(BaseModel):
-    source_file: str
-    caller_name: str
-    line: int
-    is_from_test: bool
-    snippet: str
-
-
-class CodeKnowledgeGraph(BaseModel):
-    src_dir: str
-    symbols: dict[str, SymbolNode] = Field(default_factory=dict)
-    call_edges: list[tuple[str, str]] = Field(default_factory=list)
-    usage_snippets: dict[str, list[UsageSnippet]] = Field(default_factory=dict)
-    helper_context: dict[str, str] = Field(default_factory=dict)
+def _strip_comments_and_strings(text: str) -> str:
+    return _COMMENT_OR_STR_RE.sub(" ", text)
 
 
 def _get_parser(language: LanguageId, rel_path: str) -> Parser:
@@ -288,8 +257,6 @@ def _extract_symbols_from_file(
     root: Node,
 ) -> tuple[list[SymbolNode], list[tuple[str, str, int, bool]]]:
     """Return (symbols, raw_calls[(caller_tid, callee_name, line_1based, is_test)])."""
-    text = src_bytes.decode("utf-8", errors="replace")
-    lines = text.splitlines()
     imports = _extract_imports(root, src_bytes)
     symbols: list[SymbolNode] = []
     raw_calls: list[tuple[str, str, int, bool]] = []
@@ -315,10 +282,11 @@ def _extract_symbols_from_file(
         ret_type = _node_text(ret_node, src_bytes).strip().lstrip(":").strip()
         complexity, calls = _collect_complexity_and_calls(node, src_bytes)
         callee_names = sorted({c for c, _ in calls})
-        header = src_code.split("{", 1)[0].split("\n", 1)[0]
+        header = _strip_comments_and_strings(src_code.split("{", 1)[0].split("\n", 1)[0])
         is_async = bool(re.search(r"\basync\b", header))
-        has_unsafe = (sf.language == "rust" and "unsafe" in src_code) or (
-            sf.language in ("c", "cpp") and bool(_UNSAFE_C_RE.search(src_code))
+        stripped_src = _strip_comments_and_strings(src_code)
+        has_unsafe = (sf.language == "rust" and bool(_RUST_UNSAFE_RE.search(stripped_src))) or (
+            sf.language in ("c", "cpp") and bool(_UNSAFE_C_RE.search(stripped_src))
         )
         exported = (
             force_exported
@@ -442,8 +410,6 @@ def _extract_symbols_from_file(
             walk(ch, node, scope)
 
     walk(root, None, [])
-    # Attach trimmed source lines map only during snippet construction via caller
-    _ = lines
     return symbols, raw_calls
 
 
@@ -486,12 +452,8 @@ def build_ckg(src_dir: Path, files: list[SourceFile]) -> CodeKnowledgeGraph:
             continue
         file_lines_map[sf.rel_path] = src_bytes.decode("utf-8", errors="replace").splitlines()
         if sf.language == "kotlin":
-            from fuzzer_llm.ingestion.kotlin_ckg import extract_kotlin_symbols
-
             syms, calls = extract_kotlin_symbols(sf, src_bytes.decode("utf-8", errors="replace"))
         elif sf.language == "swift":
-            from fuzzer_llm.ingestion.swift_ckg import extract_swift_symbols
-
             syms, calls = extract_swift_symbols(sf, src_bytes.decode("utf-8", errors="replace"))
         else:
             parser = _get_parser(sf.language, sf.rel_path)

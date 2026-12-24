@@ -2,9 +2,6 @@
 
 from __future__ import annotations
 
-import json
-import os
-import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -14,9 +11,19 @@ from fuzzer_llm.intermediate_representation.harness_ast_validator import (
     ASTValidationResult,
 )
 from fuzzer_llm.intermediate_representation.harness_spec import AtherisHarnessSpec
+from fuzzer_llm.pipeline_reporting import (
+    _write_json_atomic,
+    update_run_metadata_index,
+)
 from fuzzer_llm.target_ingestion.dspy_target_router import TargetTriageDecision
 from fuzzer_llm.target_ingestion.target_discovery import TargetCandidate
 from fuzzer_llm.verification_engine.repair_loop import RepairLoopResult
+
+__all__ = [
+    "grade_quality_tier",
+    "update_run_metadata_index",
+    "write_trajectory_bundle",
+]
 
 
 def grade_quality_tier(
@@ -83,20 +90,6 @@ def _dump(value: BaseModel | None) -> dict[str, Any] | None:
     return value.model_dump(mode="json")
 
 
-def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
-    fd, tmp_name = tempfile.mkstemp(
-        dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp"
-    )
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(payload, fh, indent=2)
-        os.replace(tmp_name, path)
-    except BaseException:
-        if os.path.exists(tmp_name):
-            os.unlink(tmp_name)
-        raise
-
-
 def write_trajectory_bundle(
     target_dir: Path,
     candidate: TargetCandidate,
@@ -143,41 +136,3 @@ def write_trajectory_bundle(
     bundle_path = metadata_dir / f"{candidate.slug}_trajectory.json"
     _write_json_atomic(bundle_path, payload)
     return bundle_path
-
-
-def update_run_metadata_index(
-    run_root_dir: Path,
-    *,
-    accepted_entry: dict[str, Any] | None = None,
-    filtered_entry: dict[str, Any] | None = None,
-) -> Path:
-    """Upsert accepted/filtered target entries into the run-level metadata index."""
-    run_root_dir.mkdir(parents=True, exist_ok=True)
-    index_path = run_root_dir / "metadata_index.json"
-
-    index: dict[str, Any] = {"runs": [], "filtered_targets": []}
-    if index_path.exists():
-        with open(index_path, encoding="utf-8") as fh:
-            loaded = json.load(fh)
-        if isinstance(loaded, dict):
-            index = loaded
-    runs = index.setdefault("runs", [])
-    filtered = index.setdefault("filtered_targets", [])
-
-    if accepted_entry is not None:
-        _upsert_by_target_id(runs, accepted_entry)
-    if filtered_entry is not None:
-        _upsert_by_target_id(filtered, filtered_entry)
-
-    _write_json_atomic(index_path, index)
-    return index_path
-
-
-def _upsert_by_target_id(collection: list[Any], entry: dict[str, Any]) -> None:
-    """Replace an existing entry with the same ``target_id``, else append."""
-    target_id = entry.get("target_id")
-    for idx, existing in enumerate(collection):
-        if isinstance(existing, dict) and existing.get("target_id") == target_id:
-            collection[idx] = entry
-            return
-    collection.append(entry)

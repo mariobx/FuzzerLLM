@@ -76,6 +76,32 @@ _JSTS_PATTERNS: list[tuple[str, str, str]] = [
     ),
 ]
 
+_KOTLIN_PATTERNS: list[tuple[str, str, str]] = [
+    (
+        "force_unwrap",
+        r"!!",
+        "non-null assertion operator (!!) risks NullPointerException",
+    ),
+    (
+        "broad_catch",
+        r"catch\s*\(\s*\w+\s*:\s*(?:Throwable|Exception|RuntimeException)\s*\)",
+        "broad Kotlin catch block masks real failures",
+    ),
+]
+
+_SWIFT_PATTERNS: list[tuple[str, str, str]] = [
+    (
+        "force_try",
+        r"\btry!",
+        "force-try (try!) crashes on expected thrown errors",
+    ),
+    (
+        "fatal_error",
+        r"\bfatalError\s*\(",
+        "fatalError() unconditionally crashes harness",
+    ),
+]
+
 
 def check_false_crash_risks(language: str, code: str) -> list[FalseCrashRisk]:
     """Return false-crash risks detected in ``code`` for the given ``language``."""
@@ -90,6 +116,10 @@ def check_false_crash_risks(language: str, code: str) -> list[FalseCrashRisk]:
         patterns = _GO_PATTERNS
     elif language in ("js", "ts"):
         patterns = _JSTS_PATTERNS
+    elif language == "kotlin":
+        patterns = _KOTLIN_PATTERNS
+    elif language == "swift":
+        patterns = _SWIFT_PATTERNS
     else:
         return []
 
@@ -102,6 +132,8 @@ def check_false_crash_risks(language: str, code: str) -> list[FalseCrashRisk]:
                 "raw_const_char_cast",
                 "broad_except",
                 "empty_catch",
+                "force_try",
+                "fatal_error",
             } else "medium"
             risks.append(FalseCrashRisk(code=name, severity=severity, message=message))
     return risks

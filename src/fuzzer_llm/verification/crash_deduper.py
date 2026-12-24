@@ -1,12 +1,16 @@
 from __future__ import annotations
 
 import hashlib
+import re
 
 from pydantic import BaseModel, Field
 
 from fuzzer_llm.verification.stack_parser import ParsedCrash
 
 __all__ = ["CrashBucket", "dedupe_crashes"]
+
+_HEX_ADDR_RE = re.compile(r"0x[0-9a-fA-F]+")
+_INNER_TEMPLATE_RE = re.compile(r"<[^<>]*>")
 
 
 class CrashBucket(BaseModel):
@@ -19,17 +23,24 @@ class CrashBucket(BaseModel):
     count: int = 0
 
 
+def _strip_templates(name: str) -> str:
+    """Strip balanced (and nested) ``<...>`` template arguments."""
+    while True:
+        updated = _INNER_TEMPLATE_RE.sub("", name)
+        if updated == name:
+            break
+        name = updated
+    if "<" in name:
+        name = name[: name.find("<")]
+    return name
+
+
 def _normalize_frames(crash: ParsedCrash, max_frames: int = 5) -> list[str]:
     frames = crash.frames[:max_frames]
     normalized: list[str] = []
     for frame in frames:
-        name = frame.function
-        # Strip template noise like "foo<int>" or "foo<bar, baz>".
-        while "<" in name and name.rfind("<") > name.rfind(">"):
-            name = name[: name.rfind("<")]
-        # Strip hex noise like 0x1a2b3c.
-        name = name.replace("0x", "")
-        name = name.replace("x", "") if "x" not in name else name
+        name = _strip_templates(frame.function)
+        name = _HEX_ADDR_RE.sub("0xADDR", name)
         name = " ".join(name.split())
         if name and name not in normalized:
             normalized.append(name)
@@ -60,7 +71,6 @@ def dedupe_crashes(
     max_frames: int = 5,
 ) -> list[CrashBucket]:
     buckets: dict[str, CrashBucket] = {}
-    order: list[str] = []
 
     for filename, crash in crashes:
         sanitizer = crash.sanitizer
@@ -92,7 +102,6 @@ def dedupe_crashes(
                 count=1,
             )
             buckets[bucket_id] = bucket
-            order.append(bucket_id)
         else:
             if filename not in bucket.crash_files:
                 bucket.crash_files.append(filename)

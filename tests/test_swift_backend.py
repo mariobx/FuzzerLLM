@@ -31,7 +31,12 @@ def test_swift_scanner_and_ckg():
     symbols = {s.name: s for s in ckg.symbols.values()}
 
     assert "parseIni" in symbols
-    assert symbols["parseIni"].language == "swift"
+    parse_ini = symbols["parseIni"]
+    assert parse_ini.language == "swift"
+    assert parse_ini.qualname == "IniParser.parseIni"
+    assert parse_ini.parameters[0].type_annotation == "Data"
+    assert parse_ini.is_exported is True
+    assert parse_ini.is_async is False
 
     ini_test = next(f for f in files if f.rel_path == "swift/IniParserTests.swift")
     assert ini_test.is_test_file is True
@@ -84,7 +89,6 @@ def test_swift_validator_rules():
         'fatalError("x")',
         "exit(1)",
         "catch {}",
-        'expected_errors=["Error"]',
     ]
     for call in bad_calls:
         data = dict(base)
@@ -92,7 +96,15 @@ def test_swift_validator_rules():
         spec = HarnessSpec(**data)
         report = backend.validate_spec(spec)
         assert report.error_count >= 1, f"{call!r} should be rejected"
-        assert report.error_count >= 1
+
+    bad_err_spec = HarnessSpec(
+        **{
+            **base,
+            "harness_body": "_ = Foo().bar(data: buf)",
+            "expected_errors": ["Error"],
+        }
+    )
+    assert backend.validate_spec(bad_err_spec).error_count >= 1
 
     warnings = [
         "x!",

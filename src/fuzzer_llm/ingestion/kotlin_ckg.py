@@ -3,14 +3,20 @@ from __future__ import annotations
 
 import re
 
-from fuzzer_llm.ingestion.ckg_builder import ParameterInfo, SymbolNode
+from fuzzer_llm.ingestion.ckg_models import ParameterInfo, SymbolNode
 from fuzzer_llm.ingestion.scanner import SourceFile
 
 _FUN_RE = re.compile(
-    r"^\s*(?:(?:public|private|internal|protected|suspend|inline|override|open)\s+)*"
+    r"^\s*((?:(?:public|private|internal|protected|suspend|inline|override|open)\s+)*)"
     r"fun\s+(?:<[^>]+>\s*)?([A-Za-z_][A-Za-z0-9_]*)\s*\(([^)]*)\)"
     r"(?:\s*:\s*([^\s{=]+))?"
 )
+_ENCLOSING_RE = re.compile(
+    r"^\s*(?:(?:public|private|internal|protected|abstract|final|open|data|sealed)\s+)*"
+    r"(?:class|object|interface)\s+([A-Za-z_][A-Za-z0-9_]*)"
+)
+_CALL_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\(")
+_BRANCH_RE = re.compile(r"\b(?:if|for|while|when|catch)\b|&&|\|\||\?:")
 _UNTRUSTED_TYPE = re.compile(r"ByteArray|String|CharSequence|InputStream|ByteBuffer")
 _UNTRUSTED_NAME = re.compile(
     r"data|buf|payload|raw|input|text|src|blob|chunk", re.IGNORECASE
@@ -20,7 +26,7 @@ _KEYWORDS = {"if", "for", "while", "when", "catch", "return", "fun"}
 
 def _strip_line(line: str) -> str:
     """Remove string literals and trailing comments from a line."""
-    out = []
+    out: list[str] = []
     in_str = False
     str_char = ""
     i = 0
@@ -50,40 +56,40 @@ def extract_kotlin_symbols(
     symbols: list[SymbolNode] = []
     raw_calls: list[tuple[str, str, int, bool]] = []
     imports: list[str] = []
-    enclosing: list[str] = []
+    # Stack of (type_name, open_brace_depth) for active enclosing scopes.
+    enclosing: list[tuple[str, int]] = []
+    pending_enclosing: str | None = None
     depth = 0
-    entry_depth = 0
-    call_re = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\(")
-    _ENCLOSING_RE = re.compile(
-        r"^\s*(?:(?:public|private|internal|protected|abstract|final|open)\s+)*"
-        r"(?:class|object|interface)\s+([A-Za-z_][A-Za-z0-9_]*)"
-    )
+    lines = text.splitlines()
 
-    for i, raw in enumerate(text.splitlines()):
+    for i, raw in enumerate(lines):
         line = _strip_line(raw)
-        if "import " in line:
+        if line.lstrip().startswith("import "):
             imports.append(line.strip())
 
-        # Track enclosing class/object/interface declarations by brace depth.
-        if not _FUN_RE.match(line) and (
-            depth == entry_depth
-            and (em := _ENCLOSING_RE.match(line))
-            and "{" in line
-        ):
-                enclosing.append(em.group(1))
-                entry_depth = depth + 1
+        if pending_enclosing is not None and "{" in line:
+            enclosing.append((pending_enclosing, depth + 1))
+            pending_enclosing = None
 
         m = _FUN_RE.match(line)
         if not m:
+            em = _ENCLOSING_RE.match(line)
+            if em:
+                if "{" in line:
+                    enclosing.append((em.group(1), depth + 1))
+                    pending_enclosing = None
+                else:
+                    pending_enclosing = em.group(1)
             depth += line.count("{") - line.count("}")
-            while enclosing and entry_depth > 0 and depth < entry_depth:
+            depth = max(depth, 0)
+            while enclosing and depth < enclosing[-1][1]:
                 enclosing.pop()
-                entry_depth -= 1
             continue
 
-        name, params_str, ret = m.group(1), m.group(2), m.group(3) or ""
-        prefix = line[: m.start()].lower()
-        qualname = ".".join([*enclosing, name]) if enclosing else name
+        prefix, name, params_str, ret = m.group(1), m.group(2), m.group(3), m.group(4) or ""
+        modifiers = set(prefix.split())
+        scope_names = [entry[0] for entry in enclosing]
+        qualname = ".".join([*scope_names, name]) if scope_names else name
 
         params: list[ParameterInfo] = []
         for p in (x for x in params_str.split(",") if x.strip()):
@@ -96,23 +102,45 @@ def extract_kotlin_symbols(
             params.append(
                 ParameterInfo(
                     name=pname,
-                    type=ptype,
+                    type_annotation=ptype,
                     has_untrusted_shape=has_untrusted,
-                    is_optional=False,
                 )
             )
 
-        body_lines = [line]
+        body_lines = [raw]
+        clean_body_lines = [line]
         brace_depth = line.count("{") - line.count("}")
         end = i
-        while brace_depth > 0 and end + 1 < len(text.splitlines()):
+        if brace_depth == 0 and "{" not in line and "=" not in line and i + 1 < len(lines):
+            next_clean = _strip_line(lines[i + 1])
+            if next_clean.lstrip().startswith("{"):
+                end = i + 1
+                body_lines.append(lines[end])
+                clean_body_lines.append(next_clean)
+                brace_depth += next_clean.count("{") - next_clean.count("}")
+        while brace_depth > 0 and end + 1 < len(lines):
             end += 1
-            body_lines.append(text.splitlines()[end])
-            brace_depth += _strip_line(text.splitlines()[end]).count("{")
-            brace_depth -= _strip_line(text.splitlines()[end]).count("}")
+            body_lines.append(lines[end])
+            c = _strip_line(lines[end])
+            clean_body_lines.append(c)
+            brace_depth += c.count("{") - c.count("}")
 
-        comp = max(1, sum(1 for k in line if k in ("&", "|", "?", "!=")) + 1)
+        clean_body = "\n".join(clean_body_lines)
+        comp = 1 + len(_BRANCH_RE.findall(clean_body))
         target_id = f"{sf.rel_path}:{qualname}"
+
+        callees: list[str] = []
+        seen_callees: set[str] = set()
+        for offset, clean_ln in enumerate(clean_body_lines):
+            for cm in _CALL_RE.finditer(clean_ln):
+                callee = cm.group(1)
+                if callee in _KEYWORDS or (offset == 0 and callee == name):
+                    continue
+                if callee not in seen_callees:
+                    seen_callees.add(callee)
+                    callees.append(callee)
+                raw_calls.append((target_id, callee, i + offset + 1, sf.is_test_file))
+
         symbols.append(
             SymbolNode(
                 target_id=target_id,
@@ -121,29 +149,27 @@ def extract_kotlin_symbols(
                 abs_path=sf.abs_path,
                 name=name,
                 qualname=qualname,
-                kind="method" if enclosing else "function",
-                signature=line.strip(),
+                kind="method" if scope_names else "function",
+                signature=raw.strip(),
                 parameters=params,
                 return_type=ret,
                 start_line=i + 1,
                 end_line=end + 1,
                 source_code="\n".join(body_lines),
-                imports=imports,
-                callee_names=[],
-                is_exported="private" not in prefix,
+                imports=list(imports),
+                callee_names=callees,
+                is_exported="private" not in modifiers,
                 is_test_file=sf.is_test_file,
-                is_async="suspend" in prefix,
+                is_async="suspend" in modifiers,
                 has_unsafe=False,
                 complexity_proxy=comp,
                 loc=end - i + 1,
             )
         )
 
-        for cm in call_re.finditer(line):
-            callee = cm.group(1)
-            if callee not in _KEYWORDS:
-                raw_calls.append((target_id, callee, i + 1, sf.is_test_file))
-
         depth += line.count("{") - line.count("}")
+        depth = max(depth, 0)
+        while enclosing and depth < enclosing[-1][1]:
+            enclosing.pop()
 
     return symbols, raw_calls

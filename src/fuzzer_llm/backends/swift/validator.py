@@ -43,16 +43,82 @@ FORBIDDEN_REGEXES = [
 
 
 def _strip_code(code: str) -> tuple[str, list[ValidationIssue]]:
-    """Strips comments and strings, checking for syntax errors."""
+    """Strip Swift comments (including nested block comments) and string literals, checking balanced delimiters."""
     issues: list[ValidationIssue] = []
-    # Remove block comments /* ... */
-    stripped = re.sub(r"/\*.*?\*/", "", code, flags=re.DOTALL)
-    # Remove line comments // ...
-    stripped = re.sub(r"//.*", "", stripped)
-    # Remove double quoted strings "..."
-    stripped = re.sub(r'"[^"\\]*(?:\\.[^"\\]*)*"', "", stripped)
-    # Remove single quoted strings '...'
-    stripped = re.sub(r"'[^'\\]*(?:\\.[^'\\]*)*'", "", stripped)
+    out: list[str] = []
+    i = 0
+    n = len(code)
+    block_depth = 0
+
+    while i < n:
+        ch = code[i]
+        nxt = code[i + 1] if i + 1 < n else ""
+
+        if block_depth > 0:
+            if ch == "/" and nxt == "*":
+                block_depth += 1
+                i += 2
+            elif ch == "*" and nxt == "/":
+                block_depth -= 1
+                i += 2
+            else:
+                if ch == "\n":
+                    out.append("\n")
+                i += 1
+            continue
+
+        # Start of nested block comment
+        if ch == "/" and nxt == "*":
+            block_depth = 1
+            i += 2
+            continue
+
+        # Line comment // ...
+        if ch == "/" and nxt == "/":
+            i += 2
+            while i < n and code[i] != "\n":
+                i += 1
+            continue
+
+        # Multiline string literal """ ... """
+        if code[i : i + 3] == '"""':
+            i += 3
+            while i < n and code[i : i + 3] != '"""':
+                if code[i] == "\\" and i + 1 < n:
+                    i += 2
+                else:
+                    if code[i] == "\n":
+                        out.append("\n")
+                    i += 1
+            i += 3
+            continue
+
+        # Double-quoted string literal "..."
+        if ch == '"':
+            i += 1
+            while i < n and code[i] != '"':
+                if code[i] == "\\" and i + 1 < n:
+                    i += 2
+                else:
+                    i += 1
+            i += 1
+            continue
+
+        # Single-quoted literal '...'
+        if ch == "'":
+            i += 1
+            while i < n and code[i] != "'":
+                if code[i] == "\\" and i + 1 < n:
+                    i += 2
+                else:
+                    i += 1
+            i += 1
+            continue
+
+        out.append(ch)
+        i += 1
+
+    stripped = "".join(out)
 
     # Check balanced delimiters
     stack: list[str] = []
@@ -82,7 +148,13 @@ def _strip_code(code: str) -> tuple[str, list[ValidationIssue]]:
 
 
 def _build_report(
-    spec: HarnessSpec, step_name: str, issues: list[ValidationIssue]
+    spec: HarnessSpec,
+    step_name: str,
+    issues: list[ValidationIssue],
+    *,
+    api_calls: list[str] | None = None,
+    calls_target: bool = False,
+    has_assertions: bool = False,
 ) -> StaticAuditReport:
     """Build a StaticAuditReport from a flat issue list, deriving statuses."""
     error_count = sum(1 for i in issues if i.severity == "error")
@@ -114,6 +186,9 @@ def _build_report(
                 issues=issues,
             )
         ],
+        api_calls=api_calls or [],
+        calls_target=calls_target,
+        has_assertions=has_assertions,
         error_count=error_count,
         warning_count=warning_count,
     )
@@ -123,12 +198,12 @@ def validate_swift_code(spec: HarnessSpec, emitted_code: str) -> StaticAuditRepo
     issues: list[ValidationIssue] = []
 
     # 1. Strip and check syntax
-    _, syntax_issues = _strip_code(emitted_code)
+    stripped, syntax_issues = _strip_code(emitted_code)
     issues.extend(syntax_issues)
 
-    # 2. Forbidden regexes (severity error)
+    # 2. Forbidden regexes (severity error) on stripped code
     for pattern in FORBIDDEN_REGEXES:
-        if re.search(pattern, emitted_code):
+        if re.search(pattern, stripped):
             issues.append(
                 ValidationIssue(
                     message=f"Forbidden pattern matched: {pattern}",
@@ -137,8 +212,8 @@ def validate_swift_code(spec: HarnessSpec, emitted_code: str) -> StaticAuditRepo
                 )
             )
 
-    # 3. Force unwrap warning
-    if re.search(r"[A-Za-z0-9_\)\]]!(?!=)", emitted_code):
+    # 3. Force unwrap warning (on stripped code so '// awesome!' isn't flagged)
+    if re.search(r"[A-Za-z0-9_\)\]]!(?!=)", stripped):
         issues.append(
             ValidationIssue(
                 message="Detected force unwrap",
@@ -149,8 +224,8 @@ def validate_swift_code(spec: HarnessSpec, emitted_code: str) -> StaticAuditRepo
 
     # 4. UnsafeBufferPointer size guard warning
     if (
-        re.search(r"UnsafeBufferPointer\(start:\s*[^,]+,\s*count:\s*[^)]+\)", emitted_code)
-        and not re.search(r"size\s*>\s*0|guard\s+size", emitted_code)
+        re.search(r"UnsafeBufferPointer\(start:\s*[^,]+,\s*count:\s*[^)]+\)", stripped)
+        and not re.search(r"size\s*>\s*0|guard\s+size", stripped)
     ):
         issues.append(
             ValidationIssue(
@@ -161,7 +236,7 @@ def validate_swift_code(spec: HarnessSpec, emitted_code: str) -> StaticAuditRepo
         )
 
     # 8. Raw C-string literal warning
-    if "String(cString:" in emitted_code:
+    if "String(cString:" in stripped:
         issues.append(
             ValidationIssue(
                 message="Raw C-string literal may be unterminated",
@@ -171,7 +246,7 @@ def validate_swift_code(spec: HarnessSpec, emitted_code: str) -> StaticAuditRepo
         )
 
     # 9. Manual memory allocation without deallocation warning
-    if ".allocate(" in emitted_code and ".deallocate(" not in emitted_code:
+    if ".allocate(" in stripped and ".deallocate(" not in stripped:
         issues.append(
             ValidationIssue(
                 message="Manual allocation without matching deallocation",
@@ -182,8 +257,8 @@ def validate_swift_code(spec: HarnessSpec, emitted_code: str) -> StaticAuditRepo
 
     # 10. Leaked async task warning
     if (
-        "DispatchQueue.global" in emitted_code
-        or re.search(r"\bTask\s*\{", emitted_code)
+        "DispatchQueue.global" in stripped
+        or re.search(r"\bTask\s*\{", stripped)
     ):
         issues.append(
             ValidationIssue(
@@ -194,7 +269,7 @@ def validate_swift_code(spec: HarnessSpec, emitted_code: str) -> StaticAuditRepo
         )
 
     # 11. Silent optional try warning
-    if "try? " in emitted_code:
+    if "try? " in stripped:
         issues.append(
             ValidationIssue(
                 message="Silent optional try may hide an error",
@@ -204,15 +279,15 @@ def validate_swift_code(spec: HarnessSpec, emitted_code: str) -> StaticAuditRepo
         )
 
     # 5. Required boilerplate
-    if "@_cdecl(\"LLVMFuzzerTestOneInput\")" not in emitted_code:
+    if '@_cdecl("LLVMFuzzerTestOneInput")' not in emitted_code:
         issues.append(
             ValidationIssue(
-                message="Missing @_cdecl(\"LLVMFuzzerTestOneInput\")",
+                message='Missing @_cdecl("LLVMFuzzerTestOneInput")',
                 code="swift_missing_cdecl",
                 severity="error",
             )
         )
-    if "func LLVMFuzzerTestOneInput" not in emitted_code:
+    if "func LLVMFuzzerTestOneInput" not in stripped:
         issues.append(
             ValidationIssue(
                 message="Missing func LLVMFuzzerTestOneInput",
@@ -220,7 +295,7 @@ def validate_swift_code(spec: HarnessSpec, emitted_code: str) -> StaticAuditRepo
                 severity="error",
             )
         )
-    if "return 0" not in emitted_code:
+    if "return 0" not in stripped:
         issues.append(
             ValidationIssue(
                 message="Missing 'return 0' in LLVMFuzzerTestOneInput",
@@ -231,7 +306,8 @@ def validate_swift_code(spec: HarnessSpec, emitted_code: str) -> StaticAuditRepo
 
     # 6. calls_target check
     target_name = spec.target_callable.split(".")[-1]
-    if not re.search(rf"\b{re.escape(target_name)}\s*\(", emitted_code):
+    calls_target = bool(re.search(rf"\b{re.escape(target_name)}\s*\(", stripped))
+    if not calls_target:
         issues.append(
             ValidationIssue(
                 message=f"Target callable {target_name} not called",
@@ -240,17 +316,31 @@ def validate_swift_code(spec: HarnessSpec, emitted_code: str) -> StaticAuditRepo
             )
         )
 
-    # 7. Assertions check
-    if "assert(" not in emitted_code and "precondition(" not in emitted_code:
+    # 7. Input ignored check
+    body_stripped, _ = _strip_code(spec.harness_body)
+    if not re.search(r"\b(?:data|size)\b(?!\s*:)", body_stripped):
         issues.append(
             ValidationIssue(
-                message="No assertions or preconditions found",
-                code="swift_no_assertions",
-                severity="warning",
+                message="Fuzz input (`data`/`size`) is unused in harness_body.",
+                code="swift_input_ignored",
+                severity="error",
             )
         )
 
-    return _build_report(spec, "swift_code_validation", issues)
+    # 8. Populate api_calls and has_assertions consistently with other backends
+    api_calls = sorted(
+        {m for m in SWIFT_ALLOWED_API_METHODS if re.search(rf"\b{re.escape(m)}\b", stripped)}
+    )
+    has_assertions = "assert(" in stripped or "precondition(" in stripped
+
+    return _build_report(
+        spec,
+        "swift_code_validation",
+        issues,
+        api_calls=api_calls,
+        calls_target=calls_target,
+        has_assertions=has_assertions,
+    )
 
 
 def validate_swift_spec(spec: HarnessSpec) -> StaticAuditReport:
@@ -267,13 +357,35 @@ def validate_swift_spec(spec: HarnessSpec) -> StaticAuditReport:
                 )
             )
 
-    # Also validate the harness body itself so forbidden calls and
-    # warnings in the spec's harness_body are caught.
-    body_issues = validate_swift_code(spec, spec.harness_body).steps[0].issues
-    # emit_swift_files wraps spec.harness_body with the @_cdecl wrapper,
-    # so these full-file wrapper issues are already handled at emit time.
-    wrapper_codes = {"swift_missing_cdecl", "swift_missing_entry_point", "swift_missing_return"}
-    body_issues = [i for i in body_issues if i.code not in wrapper_codes]
-    issues.extend(body_issues)
+    # Validate helper_code for forbidden calls/syntax as well
+    if spec.helper_code.strip():
+        helper_report = validate_swift_code(spec, spec.helper_code)
+        helper_ignore = {
+            "swift_missing_cdecl",
+            "swift_missing_entry_point",
+            "swift_missing_return",
+            "swift_missing_size_guard",
+            "swift_target_not_called",
+            "swift_input_ignored",
+        }
+        issues.extend(i for i in helper_report.steps[0].issues if i.code not in helper_ignore)
 
-    return _build_report(spec, "swift_spec_validation", issues)
+    # Validate harness_body while ignoring wrapper boilerplate that emit_swift_files adds
+    # (including `guard size > 0 else { return 0 }`).
+    body_report = validate_swift_code(spec, spec.harness_body)
+    wrapper_codes = {
+        "swift_missing_cdecl",
+        "swift_missing_entry_point",
+        "swift_missing_return",
+        "swift_missing_size_guard",
+    }
+    issues.extend(i for i in body_report.steps[0].issues if i.code not in wrapper_codes)
+
+    return _build_report(
+        spec,
+        "swift_spec_validation",
+        issues,
+        api_calls=body_report.api_calls,
+        calls_target=body_report.calls_target,
+        has_assertions=body_report.has_assertions,
+    )

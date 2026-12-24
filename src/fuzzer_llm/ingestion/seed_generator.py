@@ -1,6 +1,7 @@
 """Seed generation for LLM fuzzing ingestion."""
 from __future__ import annotations
 
+import re
 from typing import Any
 
 _FORMAT_SEEDS: dict[str, list[tuple[str, str]]] = {
@@ -89,19 +90,23 @@ _FORMAT_SEEDS: dict[str, list[tuple[str, str]]] = {
 
 def _detect_format(symbol: Any) -> str:
     combined = f"{getattr(symbol, 'name', '')} {getattr(symbol, 'file_path', '')}".lower()
-    if "json" in combined or "jsmn" in combined:
+    # Split identifiers/paths on non-alphanumeric separators so e.g. init.c != ini,
+    # environment.py != env, security.py != uri.
+    tokens = re.split(r"[^a-z0-9]+", combined)
+    token_set = set(tokens)
+    if "json" in token_set or "jsmn" in token_set or "cjson" in token_set or any("json" in t for t in token_set):
         return "json"
-    if "ini" in combined:
+    if "ini" in token_set or "simpleini" in token_set or "inih" in token_set:
         return "ini"
-    if "toml" in combined:
+    if "toml" in token_set or "tomli" in token_set:
         return "toml"
-    if "semver" in combined:
+    if "semver" in token_set:
         return "semver"
-    if "http" in combined or "phr_" in combined:
+    if "http" in token_set or "httpparser" in token_set or any(t.startswith("phr") for t in token_set) or "picohttpparser" in token_set:
         return "http"
-    if "uri" in combined or "url" in combined:
+    if "uri" in token_set or "url" in token_set or "uriparser" in token_set:
         return "uri"
-    if "dotenv" in combined or "env" in combined:
+    if "dotenv" in token_set or "env" in token_set:
         return "env"
     return "generic"
 

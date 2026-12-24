@@ -122,6 +122,7 @@ class PythonAtherisBackend:
             t0 = time.monotonic()
             proc = subprocess.run(
                 [ruff_bin, "check", "--no-cache", "--select", "E,F,W", str(harness_path)],
+                stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
                 timeout=15,
@@ -150,6 +151,7 @@ class PythonAtherisBackend:
             t0 = time.monotonic()
             proc = subprocess.run(
                 [mypy_bin, "--ignore-missing-imports", "--follow-imports=skip", str(harness_path)],
+                stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
                 timeout=15,

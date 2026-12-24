@@ -76,18 +76,30 @@ class _BaseCCppBackend:
         else:
             std_flag = "-std=c++17" if self.language == "cpp" else "-std=c11"
             include_flags: list[str] = []
-            hdr_path = (src_dir / spec.target_import_or_header).resolve()
-            if not hdr_path.is_file() and spec.target_import_or_header:
-                matches = [
-                    m
-                    for m in src_dir.rglob(Path(spec.target_import_or_header).name)
-                    if ".git" not in m.parts
-                ]
-                if matches:
-                    hdr_path = matches[0].resolve()
-            if hdr_path.parent.is_dir() and hdr_path.parent != src_dir.resolve():
+            src_root = src_dir.resolve()
+            hdr_path: Path | None = None
+            if spec.target_import_or_header:
+                candidate = (src_root / spec.target_import_or_header).resolve()
+                if candidate.is_relative_to(src_root):
+                    hdr_path = candidate
+                if hdr_path is None or not hdr_path.is_file():
+                    hdr_name = Path(spec.target_import_or_header).name
+                    if hdr_name:
+                        matches = [
+                            m
+                            for m in src_dir.rglob(hdr_name)
+                            if ".git" not in m.parts and m.resolve().is_relative_to(src_root)
+                        ]
+                        if matches:
+                            hdr_path = matches[0].resolve()
+            if (
+                hdr_path is not None
+                and hdr_path.is_relative_to(src_root)
+                and hdr_path.parent.is_dir()
+                and hdr_path.parent != src_root
+            ):
                 include_flags.extend(["-I", str(hdr_path.parent)])
-            include_flags.extend(["-I", str(src_dir)])
+            include_flags.extend(["-I", str(src_root)])
             cmd = [
                 cc_bin,
                 "-fsyntax-only",

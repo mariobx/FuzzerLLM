@@ -67,14 +67,20 @@ def _sibling_qualnames(origin_symbol: Any, ckg: Any, visited: set[Any]) -> list[
     symbols = getattr(ckg, "symbols", None)
     if not isinstance(symbols, dict):
         return []
+    origin_tid = getattr(origin_symbol, "target_id", None)
+    origin_qual = getattr(origin_symbol, "qualname", None)
     siblings: list[str] = []
     for symbol in symbols.values():
         if getattr(symbol, "is_exported", False) is False:
             continue
+        if origin_symbol is symbol:
+            continue
+        if origin_tid is not None and getattr(symbol, "target_id", None) == origin_tid:
+            continue
         if getattr(origin_symbol, "file_path", None) and getattr(symbol, "file_path", None) != origin_symbol.file_path:
             continue
         qualname = getattr(symbol, "qualname", None)
-        if not qualname or qualname in visited:
+        if not qualname or qualname in visited or qualname == origin_qual:
             continue
         if getattr(symbol, "target_id", None) in visited:
             continue

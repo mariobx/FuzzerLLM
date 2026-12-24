@@ -33,7 +33,7 @@ CPP_VALID_FDP_METHODS: frozenset[str] = frozenset(
 )
 
 _FORBIDDEN_CALL_RE = re.compile(
-    r"\b(?:system|popen|execv|execve|execl|fork|dlopen|remove|unlink|mktemp)\s*\("
+    r"(?:\b(?:system|popen|execv|execve|execl|fork|dlopen|unlink|mktemp)\s*\(|(?<![:.>])\bremove\s*\()"
 )
 _INCLUDE_RE = re.compile(r'^\s*#\s*include\s*"([^"]+)"', re.MULTILINE)
 _FDP_CALL_RE = re.compile(r"\b(?:fdp|provider)\s*\.\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?:<[^>]*>\s*)?\(")
@@ -142,8 +142,18 @@ def validate_c_cpp_code(spec: HarnessSpec, emitted_code: str) -> StaticAuditRepo
                 api_calls.append(method)
 
     # 6. Target called
-    target_bare = spec.target_callable.split("::")[-1].split(".")[-1]
-    calls_target = bool(re.search(rf"\b{re.escape(target_bare)}\s*\(", emitted_code))
+    target_bare = spec.target_callable.split("::")[-1].split(".")[-1].strip()
+    if target_bare.startswith("~"):
+        calls_target = bool(re.search(rf"{re.escape(target_bare)}\s*\(", emitted_code))
+    elif target_bare.startswith("operator"):
+        op_sym = target_bare[len("operator"):].strip()
+        calls_target = bool(
+            re.search(rf"\boperator\s*{re.escape(op_sym)}\s*\(", emitted_code)
+            or (op_sym and not op_sym.isalpha() and op_sym in spec.harness_body)
+            or re.search(rf"\b{re.escape(target_bare)}\s*\(", emitted_code)
+        )
+    else:
+        calls_target = bool(re.search(rf"\b{re.escape(target_bare)}\s*\(", emitted_code))
     if not calls_target:
         issues.append(
             ValidationIssue(
@@ -262,7 +272,7 @@ def validate_c_cpp_code(spec: HarnessSpec, emitted_code: str) -> StaticAuditRepo
                 issues.append(
                     ValidationIssue(
                         code="cpp_fdp_inverted_range",
-                        message=f"ConsumeIntegralInRange<{m.group(0)}> has inverted range [{g1}, {g2}].",
+                        message=f"{m.group(0)} has inverted range [{g1}, {g2}].",
                         severity="error",
                     )
                 )

@@ -26,8 +26,11 @@ def score_harness_quality(spec: Any, code: str, report: Any, constraints: Any = 
     else:
         findings.append('target_not_called')
     
+    tautology_patterns = [r'assert\s*(?:\(\s*)?True\b', r'assert!\s*\(\s*true\s*\)', r'catch\s*\{\s*\}', r'catch\s*\(\.\.\.\)\s*\{\s*\}']
+    has_tautology = any(re.search(p, code) for p in tautology_patterns)
     oracle_patterns = [r'\bassert\b', r'assert_eq!', r't\.Fatal', r'throw\s+new\s+Error', r'abort\(', r'panic\!']
-    if any(re.search(p, code) for p in oracle_patterns):
+    code_no_tautology = re.sub(r'|'.join(tautology_patterns), '', code)
+    if any(re.search(p, code_no_tautology) for p in oracle_patterns):
         p1 += 10
     else:
         findings.append('no_explicit_oracle')
@@ -38,11 +41,10 @@ def score_harness_quality(spec: Any, code: str, report: Any, constraints: Any = 
         findings.append('no_invariants_declared')
 
     rt_pair = getattr(constraints, 'roundtrip_pair', None)
-    if rt_pair and rt_pair.split('.')[-1] in code:
+    if rt_pair and re.search(rf'\b{re.escape(rt_pair.split(".")[-1])}\b', code):
         p1 += 5
     
-    tautology_patterns = [r'assert\s*True', r'assert\!\(true\)', r'catch\s*\{\s*\}', r'catch\s*\(\.\.\.\)\s*\{\s*\}']
-    if any(re.search(p, code) for p in tautology_patterns):
+    if has_tautology:
         p1 -= 10
     
     p1 = max(0.0, min(25.0, p1))

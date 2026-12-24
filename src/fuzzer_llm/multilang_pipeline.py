@@ -22,7 +22,11 @@ from pydantic import BaseModel
 
 from fuzzer_llm.backends import get_backend, load_all_backends
 from fuzzer_llm.backends.base import EmittedFile, LanguageBackend
-from fuzzer_llm.cost_tracker import GLOBAL_COST_TRACKER, PipelineCostTracker
+from fuzzer_llm.cost_tracker import (
+    GLOBAL_COST_TRACKER,
+    CostBudgetExceededError,
+    PipelineCostTracker,
+)
 from fuzzer_llm.export.bundle_exporter import export_bundle
 from fuzzer_llm.export.repro_packager import write_bundle_checksums, write_reproduce_guide
 from fuzzer_llm.ingestion.blocker_analyzer import analyze_fuzz_blockers
@@ -54,8 +58,15 @@ from fuzzer_llm.pipeline_helpers import (
     _strip_outer_entrypoint,
     parse_languages,
 )
-from fuzzer_llm.pipeline_reporting import persist_run_records as _persist_run_records
-from fuzzer_llm.pipeline_reporting import write_run_summary as _write_run_summary
+from fuzzer_llm.pipeline_reporting import (
+    persist_run_records as _persist_run_records,
+)
+from fuzzer_llm.pipeline_reporting import (
+    update_run_metadata_index,
+)
+from fuzzer_llm.pipeline_reporting import (
+    write_run_summary as _write_run_summary,
+)
 from fuzzer_llm.prompt_loader import parse_llm_json, render_prompt
 from fuzzer_llm.system_config import SYSTEM_CONFIG, StageLLMConfig
 from fuzzer_llm.verification.false_crash_guard import check_false_crash_risks
@@ -64,7 +75,6 @@ from fuzzer_llm.verification.oss_fuzz_compliance import validate_oss_fuzz_bundle
 from fuzzer_llm.verification.quality_scorer import score_harness_quality
 from fuzzer_llm.verification.regression_guard import audit_spec_regression
 from fuzzer_llm.verification.static_engine import verify_spec_statically
-from fuzzer_llm.verification_engine.trajectory_exporter import update_run_metadata_index
 
 logger = logging.getLogger("fuzzer_llm.multilang_pipeline")
 
@@ -201,11 +211,19 @@ def _extract_usage(lm: Any) -> dict[str, Any]:
     return {}
 
 
-def _record_usage(cost_tracker: PipelineCostTracker | None, lm: Any, stage: str) -> None:
+def _record_usage(
+    cost_tracker: PipelineCostTracker | None,
+    lm: Any,
+    stage: str,
+    *,
+    history_len_before: int | None = None,
+) -> None:
     if cost_tracker is None:
         return
+    history = getattr(lm, "history", None) or []
+    if history_len_before is not None and len(history) <= history_len_before:
+        return
     usage = _extract_usage(lm)
-    history = getattr(lm, "history", None)
     last = history[-1] if history else {}
     pt = usage.get("prompt_tokens")
     ct = usage.get("completion_tokens")
@@ -348,6 +366,7 @@ def _synthesize_spec(
     lm = lm_override if lm_override is not None else SYSTEM_CONFIG.build_dspy_lm(llm_cfg)
     predictor = dspy.Predict(MultiLangSynthSig)
 
+    hist_before = len(getattr(lm, "history", None) or [])
     try:
         raw_out = _call_lm_raw(
             lm,
@@ -361,14 +380,15 @@ def _synthesize_spec(
         )
     except Exception as exc:  # noqa: BLE001
         return None, str(exc), f"LM call failed: {exc}"
-    finally:
-        _record_usage(cost_tracker, lm, "synthesize")
+    else:
+        _record_usage(cost_tracker, lm, "synthesize", history_len_before=hist_before)
 
     spec, err = _parse_and_validate_spec(raw_out, symbol, engine, default_header)
     if spec is not None:
         return spec, None, None
 
     fixer = dspy.Predict(SchemaFixSig)
+    hist_before = len(getattr(lm, "history", None) or [])
     try:
         fix_out = _call_lm_raw(
             lm,
@@ -379,8 +399,8 @@ def _synthesize_spec(
         )
     except Exception as exc:  # noqa: BLE001
         return None, err, f"Schema correction LM call failed: {exc}"
-    finally:
-        _record_usage(cost_tracker, lm, "synthesize")
+    else:
+        _record_usage(cost_tracker, lm, "synthesize", history_len_before=hist_before)
 
     fixed_spec, fix_err = _parse_and_validate_spec(fix_out, symbol, engine, default_header)
     if fixed_spec is not None:
@@ -435,6 +455,7 @@ def _repair_spec(
     )
     lm = lm_override if lm_override is not None else SYSTEM_CONFIG.build_dspy_lm(effective_cfg)
     predictor = dspy.Predict(MultiLangRepairSig)
+    hist_before = len(getattr(lm, "history", None) or [])
     try:
         raw_out = _call_lm_raw(
             lm,
@@ -448,8 +469,8 @@ def _repair_spec(
         )
     except Exception as exc:  # noqa: BLE001
         return None, f"Repair LM call failed: {exc}"
-    finally:
-        _record_usage(cost_tracker, lm, "repair")
+    else:
+        _record_usage(cost_tracker, lm, "repair", history_len_before=hist_before)
 
     repaired, err = _parse_and_validate_spec(raw_out, symbol, engine, default_header)
     return repaired, err
@@ -476,6 +497,14 @@ def run_multilang_target(
     """Run one discovered multi-language target end-to-end with zero execution."""
     load_all_backends()
     backend = get_backend(symbol.language)
+    if engine_override and engine_override not in backend.supported_engines:
+        logger.warning(
+            "Requested --engine %r is not supported by %s backend (supported: %s); falling back to %r.",
+            engine_override,
+            symbol.language,
+            ", ".join(backend.supported_engines),
+            backend.default_engine,
+        )
     engine = engine_override if (engine_override and engine_override in backend.supported_engines) else backend.default_engine
     slug = _slugify(symbol.target_id)
     bundle_dir = run_root_dir / slug
@@ -485,20 +514,59 @@ def run_multilang_target(
 
     if resume_checkpoints and (bundle_dir / "reports" / "static_checks.json").is_file():
         saved = json.loads((bundle_dir / "reports" / "static_checks.json").read_text(encoding="utf-8"))
+        q_path = bundle_dir / "reports" / "quality_score.json"
+        saved_q: dict[str, Any] = {}
+        if q_path.is_file():
+            try:
+                loaded_q = json.loads(q_path.read_text(encoding="utf-8"))
+                if isinstance(loaded_q, dict):
+                    saved_q = loaded_q
+            except (json.JSONDecodeError, OSError):
+                saved_q = {}
+        hist_path = bundle_dir / "reports" / "repair_history.json"
+        saved_repairs = 0
+        if hist_path.is_file():
+            try:
+                loaded_h = json.loads(hist_path.read_text(encoding="utf-8"))
+                if isinstance(loaded_h, list):
+                    saved_repairs = len([r for r in loaded_h if isinstance(r, dict) and r.get("attempt", 0) > 0])
+            except (json.JSONDecodeError, OSError):
+                saved_repairs = 0
+        error_count = int(saved.get("error_count", 0))
+        warning_count = int(saved.get("warning_count", 0))
+        calls_target = bool(saved.get("calls_target", False))
+        saved_tier = saved_q.get("tier")
+        if not isinstance(saved_tier, str) or not saved_tier:
+            if error_count > 0:
+                saved_tier = "REJECTED"
+            elif not calls_target:
+                saved_tier = "BRONZE"
+            elif warning_count == 0:
+                saved_tier = "GOLD"
+            else:
+                saved_tier = "SILVER"
+        oracle_audit = saved_q.get("oracle_audit") if isinstance(saved_q.get("oracle_audit"), dict) else {}
         return MultilangTargetSummary(
             target_id=symbol.target_id,
             slug=slug,
             language=symbol.language,
             engine=engine,
             status="completed",
-            quality_tier="SILVER" if saved.get("error_count", 1) == 0 else "REJECTED",
+            quality_tier=saved_tier,
             static_status=str(saved.get("overall_status", "HARNESS_DEFECT")),
-            error_count=int(saved.get("error_count", 0)),
-            warning_count=int(saved.get("warning_count", 0)),
+            error_count=error_count,
+            warning_count=warning_count,
             skipped_count=int(saved.get("skipped_count", 0)),
+            repair_attempts=saved_repairs,
+            calls_target=calls_target,
+            quality_score=float(saved_q.get("total", saved_q.get("score", 0.0)) or 0.0),
+            oracle_strength=str(oracle_audit.get("oracle_strength", "none")),
+            oracle_mode=oracle_mode,
             bundle_dir=str(bundle_dir),
             reason="resumed",
         )
+
+    tracker.reset_target(symbol.target_id)
 
     kb = load_language_kb(backend.kb_subdir)
     kb_hits = kb.search(f"{symbol.language} {engine} {symbol.name} {symbol.signature}", top_k=2)
@@ -522,18 +590,37 @@ def run_multilang_target(
         helper_ctx = f"{helper_ctx}\n\n{extra_block}".strip()
 
     GLOBAL_EVENT_BUS.emit("target_started", payload={"target_id": symbol.target_id, "language": symbol.language})
-    spec, schema_fix_err, synth_fatal = _synthesize_spec(
-        symbol,
-        helper_ctx,
-        usage_snippets,
-        backend,
-        engine,
-        default_header,
-        kb_context,
-        stage_configs["synthesize"],
-        cost_tracker=tracker,
-        lm_override=overrides.get("synthesize"),
-    )
+    try:
+        spec, schema_fix_err, synth_fatal = _synthesize_spec(
+            symbol,
+            helper_ctx,
+            usage_snippets,
+            backend,
+            engine,
+            default_header,
+            kb_context,
+            stage_configs["synthesize"],
+            cost_tracker=tracker,
+            lm_override=overrides.get("synthesize"),
+        )
+    except CostBudgetExceededError as exc:
+        elapsed = round(time.monotonic() - t0, 2)
+        cost_summary = tracker.get_target_summary() if hasattr(tracker, "get_target_summary") else {}
+        summary = MultilangTargetSummary(
+            target_id=symbol.target_id,
+            slug=slug,
+            language=symbol.language,
+            engine=engine,
+            status="failed",
+            quality_tier="REJECTED",
+            static_status="COST_BUDGET_EXCEEDED",
+            cost_usd=float(cost_summary.get("cost_usd", 0.0) or 0.0),
+            elapsed_seconds=elapsed,
+            reason=str(exc),
+        )
+        _persist_run_records(run_root_dir, csv_logger, ranked, summary, [str(exc)])
+        GLOBAL_EVENT_BUS.emit("target_completed", payload=summary.model_dump(mode="json"))
+        raise
 
     repair_history: list[dict[str, Any]] = []
     if schema_fix_err:
@@ -570,21 +657,46 @@ def run_multilang_target(
         if best_report.error_count == 0 and best_report.calls_target:
             break
         cycle_flag = False
-        repaired_spec, parse_err = _repair_spec(
-            best_spec,
-            best_report,
-            symbol,
-            usage_snippets,
-            backend,
-            engine,
-            default_header,
-            kb_context,
-            stage_configs["repair"],
-            cycle_detected=cycles_detected > 0,
-            extra_context=extra_block,
-            cost_tracker=tracker,
-            lm_override=overrides.get("repair"),
-        )
+        try:
+            repaired_spec, parse_err = _repair_spec(
+                best_spec,
+                best_report,
+                symbol,
+                usage_snippets,
+                backend,
+                engine,
+                default_header,
+                kb_context,
+                stage_configs["repair"],
+                cycle_detected=cycles_detected > 0,
+                extra_context=extra_block,
+                cost_tracker=tracker,
+                lm_override=overrides.get("repair"),
+            )
+        except CostBudgetExceededError as exc:
+            elapsed = round(time.monotonic() - t0, 2)
+            cost_summary = tracker.get_target_summary() if hasattr(tracker, "get_target_summary") else {}
+            summary = MultilangTargetSummary(
+                target_id=symbol.target_id,
+                slug=slug,
+                language=symbol.language,
+                engine=engine,
+                status="failed",
+                quality_tier="REJECTED",
+                static_status="COST_BUDGET_EXCEEDED",
+                error_count=best_report.error_count,
+                warning_count=best_report.warning_count,
+                skipped_count=best_report.skipped_count,
+                repair_attempts=len([r for r in repair_history if r.get("attempt", 0) > 0]),
+                cycles_detected=cycles_detected,
+                calls_target=best_report.calls_target,
+                cost_usd=float(cost_summary.get("cost_usd", 0.0) or 0.0),
+                elapsed_seconds=elapsed,
+                reason=str(exc),
+            )
+            _persist_run_records(run_root_dir, csv_logger, ranked, summary, [str(exc)])
+            GLOBAL_EVENT_BUS.emit("target_completed", payload=summary.model_dump(mode="json"))
+            raise
         if repaired_spec is None:
             repair_history.append({"attempt": attempt, "status": "parse_failed", "error": parse_err})
             continue
@@ -719,18 +831,24 @@ def run_multilang_batch(
         ranking_weights_path=ranking_weights_path,
     )
     weights = load_ranking_weights(ranking_weights_path)
-    write_ranking_outputs(run_root_dir, ranked, rejected, weights, str(src_dir))
     if sarif_path is not None:
         sarif_findings = load_sarif_findings(sarif_path)
-        ranked = sorted(
-            ranked,
-            key=lambda target: (
-                target.priority_score + compute_sarif_boost(ckg.symbols[target.target_id], sarif_findings)[0]
-                if target.target_id in ckg.symbols
-                else target.priority_score
-            ),
-            reverse=True,
-        )
+        boosted_ranked: list[RankedTarget] = []
+        for target in ranked:
+            if target.target_id in ckg.symbols:
+                boost, _matched = compute_sarif_boost(ckg.symbols[target.target_id], sarif_findings)
+                if boost > 0.0:
+                    breakdown = dict(target.score_breakdown)
+                    breakdown["sarif_boost"] = boost
+                    target = target.model_copy(
+                        update={
+                            "priority_score": round(target.priority_score + boost, 4),
+                            "score_breakdown": breakdown,
+                        }
+                    )
+            boosted_ranked.append(target)
+        ranked = sorted(boosted_ranked, key=lambda t: t.priority_score, reverse=True)
+    write_ranking_outputs(run_root_dir, ranked, rejected, weights, str(src_dir))
     for rej in rejected:
         update_run_metadata_index(run_root_dir, filtered_entry=rej)
 

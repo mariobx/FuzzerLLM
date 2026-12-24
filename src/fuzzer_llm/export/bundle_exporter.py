@@ -101,7 +101,10 @@ def export_bundle(
     seeds_manifest: list[dict[str, Any]] = []
     for idx, seed in enumerate(spec.seed_inputs):
         if seed.content_hex is not None:
-            raw = bytes.fromhex(seed.content_hex.strip())
+            try:
+                raw = bytes.fromhex(seed.content_hex.strip())
+            except ValueError:
+                continue
             rel = f"seeds/seed_{idx:03d}.bin"
             _write_bytes_atomic(_safe_rel(root, rel), raw)
             seeds_manifest.append(

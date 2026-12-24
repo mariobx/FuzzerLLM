@@ -16,7 +16,7 @@ from fuzzer_llm.ingestion.ranker import (
 )
 from fuzzer_llm.ingestion.scanner import LanguageId, discover_source_files
 
-_VALID_LANGS: frozenset[str] = frozenset({"python", "c", "cpp", "rust", "go", "js", "ts"})
+_VALID_LANGS: frozenset[str] = frozenset({"python", "c", "cpp", "rust", "go", "js", "ts", "kotlin", "swift"})
 
 
 def _parse_langs(raw_langs: list[str] | None) -> list[LanguageId] | None:
@@ -39,7 +39,7 @@ def rank_command(
     output_dir: Annotated[Path, typer.Option("--output-dir", "-o", help="Directory for ranking outputs.")],
     lang: Annotated[list[str] | None, typer.Option("--lang", help="Language filter (repeatable or comma-separated).")] = None,
     min_score: Annotated[float, typer.Option("--min-score", min=0.0, max=100.0, help="Minimum priority_score.")] = 0.0,
-    limit: Annotated[int | None, typer.Option("--limit", "-n", help="Cap returned targets.")] = None,
+    limit: Annotated[int | None, typer.Option("--limit", "-n", min=1, help="Cap returned targets.")] = None,
     all_targets: Annotated[bool, typer.Option("--all-targets", help="Include every surviving target.")] = False,
     ranking_weights: Annotated[
         Path | None, typer.Option("--ranking-weights", help="Optional YAML/JSON priority_score weights override.")

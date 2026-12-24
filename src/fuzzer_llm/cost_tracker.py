@@ -15,9 +15,22 @@ class CostBudgetExceededError(RuntimeError):
     """Raised when recorded spend strictly exceeds a configured cost limit."""
 
 
-def _is_local_model(model_name: str) -> bool:
-    """Local providers (local, openai-compat, Ollama) never incur billed cost."""
-    return model_name.startswith(LOCAL_MODEL_PREFIXES)
+def _is_local_model(
+    model_name: str,
+    *,
+    api_base: str | None = None,
+    is_local: bool | None = None,
+) -> bool:
+    """Local providers (local, openai-compat, Ollama, or local api_base) never incur billed cost."""
+    if is_local is not None:
+        return bool(is_local)
+    if model_name.startswith(LOCAL_MODEL_PREFIXES):
+        return True
+    if api_base:
+        from fuzzer_llm.system_config import _is_local_url
+
+        return _is_local_url(api_base)
+    return False
 
 
 def _usage_from_response(response: Any) -> tuple[int | None, int | None]:
@@ -139,6 +152,8 @@ class PipelineCostTracker:
         prompt_tokens: int | None = None,
         completion_tokens: int | None = None,
         cost_usd: float | None = None,
+        api_base: str | None = None,
+        is_local: bool | None = None,
     ) -> dict[str, Any]:
         """Record one LLM call against the active target and batch totals."""
         if prompt_tokens is None or completion_tokens is None:
@@ -148,7 +163,15 @@ class PipelineCostTracker:
             if completion_tokens is None:
                 completion_tokens = usage_completion or 0
 
-        if _is_local_model(model_name):
+        resolved_api_base = api_base
+        if resolved_api_base is None and isinstance(response, dict):
+            raw_base = response.get("api_base")
+            if not raw_base and isinstance(response.get("kwargs"), dict):
+                raw_base = response["kwargs"].get("api_base")
+            if isinstance(raw_base, str) and raw_base:
+                resolved_api_base = raw_base
+
+        if _is_local_model(model_name, api_base=resolved_api_base, is_local=is_local):
             computed_cost = 0.0
         elif cost_usd is not None:
             computed_cost = float(cost_usd)

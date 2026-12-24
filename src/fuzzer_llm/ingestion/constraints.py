@@ -87,7 +87,11 @@ def _detect_cleanup_pairs(symbol: Any, symbols: dict[str, Any]) -> list[str]:
     if lang in ("c", "cpp"):
         if "cJSON_Parse" in name + source and any("cJSON_Delete" in s.name for s in symbols.values()):
             pairs.append("cJSON_Parse* -> free result with cJSON_Delete(ptr)")
-        if any(t in source for t in ("malloc(", "calloc(", "strdup(")) or "*" in sig.split("(")[0]:
+        ret_sig = sig.split("(", 1)[0]
+        returns_non_const_ptr = "*" in ret_sig and "const" not in ret_sig.split("*")[0]
+        allocates_heap = any(t in source for t in ("malloc(", "calloc(", "strdup("))
+        returns_static = bool(re.search(r"\bstatic\b", ret_sig))
+        if allocates_heap or (returns_non_const_ptr and not returns_static):
             pairs.append("malloc/calloc -> free(ptr) before return 0")
         if "fopen(" in source:
             pairs.append("fopen -> fclose(fp)")
@@ -187,7 +191,10 @@ def _extract_constructor_hints(symbol: Any, src_dir: Path) -> list[str]:
 def _extract_error_types(symbol: Any) -> list[str]:
     source = symbol.source_code or ""
     found: list[str] = []
-    for pattern in (r"raise\s+(\w*Error)", r"throw\s+new\s+(\w*Error)"):
+    for pattern in (
+        r"raise\s+(\w*(?:Error|Exception))",
+        r"throw\s+new\s+(\w*(?:Error|Exception))",
+    ):
         found.extend(re.findall(pattern, source))
     deduped = list(dict.fromkeys(e for e in found if e not in ("Exception", "BaseException", "Error")))
     return deduped[:6]

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import re
 from typing import Any
 
@@ -12,10 +13,18 @@ _MAX_TERMINALS = 32
 
 def _sanitize_terminal(name: str) -> str:
     """Return an upper-case enum-safe identifier for a grammar terminal."""
-    cleaned = re.sub(r"[^0-9A-Za-z_]", "_", str(name)).strip("_")
-    if not cleaned or not cleaned[0].isalpha() and cleaned[0] != "_":
+    raw = str(name)
+    cleaned = re.sub(r"[^0-9A-Za-z_]", "_", raw).strip("_")
+    if not cleaned:
+        digest = hashlib.sha256(raw.encode("utf-8", errors="replace")).hexdigest()[:6].upper()
+        return f"TOKEN_SYM_{digest}"
+    if not cleaned[0].isalpha() and cleaned[0] != "_":
         cleaned = "T_" + cleaned
-    return cleaned.upper() or "UNKNOWN"
+    upper = cleaned.upper()
+    if upper == "TOKEN_UNKNOWN":
+        digest = hashlib.sha256(raw.encode("utf-8", errors="replace")).hexdigest()[:6].upper()
+        return f"TOKEN_LIT_{digest}"
+    return upper
 
 
 def render_proto_schema(spec: HarnessSpec, grammar: Any = None) -> str:
@@ -41,7 +50,7 @@ def render_proto_schema(spec: HarnessSpec, grammar: Any = None) -> str:
     ]
 
     if grammar is not None and getattr(grammar, "terminals", None):
-        seen: dict[str, None] = {}
+        seen: set[str] = {"TOKEN_UNKNOWN"}
         ordered: list[str] = []
         for raw in grammar.terminals:
             token = _sanitize_terminal(raw)
@@ -49,7 +58,7 @@ def render_proto_schema(spec: HarnessSpec, grammar: Any = None) -> str:
                 continue
             if len(ordered) >= _MAX_TERMINALS:
                 break
-            seen[token] = None
+            seen.add(token)
             ordered.append(token)
 
         if ordered:

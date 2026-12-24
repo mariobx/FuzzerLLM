@@ -39,6 +39,12 @@ def test_extract_grammar_from_source():
     assert "GET" in render_bnf(g)
     assert extract_grammar_from_source("").rules == []
 
+    bs_src = r'const char *p = "a\\b"; const char *q = "c\"d";'
+    bs_g = extract_grammar_from_source(bs_src, language="c", target_id="esc")
+    bnf = render_bnf(bs_g)
+    assert r"\\\\" in bnf
+    assert r'\\\"' in bnf
+
 
 def test_render_proto_schema_and_stub():
     spec = HarnessSpec(
@@ -57,6 +63,26 @@ def test_render_proto_schema_and_stub():
     assert "DEFINE_PROTO_FUZZER" in stub
     assert "parse_req" in stub
 
+    # Punctuation-only terminals must not collapse to T_ or collide with TOKEN_UNKNOWN
+    from fuzzer_llm.ingestion.grammar_extractor import ExtractedGrammar
+
+    punct_g = ExtractedGrammar(
+        language="c",
+        target_id="punct",
+        terminals=["{", "}", "!!!", "???", "TOKEN_UNKNOWN"],
+    )
+    punct_proto = render_proto_schema(spec, punct_g)
+    assert "  T_ =" not in punct_proto
+    enum_block = punct_proto.split("enum GrammarToken {", 1)[1].split("}", 1)[0]
+    enum_lines = [
+        ln.strip().split(" = ")[0]
+        for ln in enum_block.splitlines()
+        if " = " in ln
+    ]
+    assert enum_lines.count("TOKEN_UNKNOWN") == 1
+    assert len(enum_lines) == len(set(enum_lines))
+    assert len(enum_lines) == 6  # TOKEN_UNKNOWN + 5 distinct sanitized entries
+
 
 def test_render_aflpp_mutators():
     py_mut = render_aflpp_python_mutator(["GET", "POST"])
@@ -65,8 +91,27 @@ def test_render_aflpp_mutators():
     assert "fuzz" in py_mut
     assert "deinit" in py_mut
     assert "del buf[max_size:]" in py_mut
+
+    # Empty string token must not raise IndexError when executed
+    py_empty = render_aflpp_python_mutator([""])
+    ns: dict[str, object] = {}
+    exec(compile(py_empty, "<mut>", "exec"), ns)
+    ns["init"](42)
+    out_buf = ns["fuzz"](bytearray(b"abc"), None, 16)
+    assert isinstance(out_buf, bytearray)
+    assert ns["TOKENS"] == []
+
     c_mut = render_aflpp_c_mutator(["GET", "POST"])
     assert "afl_custom_fuzz" in c_mut
+    assert "size_t max_size" in c_mut
+    assert "uint8_t *buf" in c_mut
+    assert "uint8_t **out_buf" in c_mut
+    assert "TOKEN_COUNT == 0 || max_size == 0" in c_mut
+    assert "size_t limit = max_size < MAX_SIZE ? max_size : MAX_SIZE;" in c_mut
+
+    c_empty = render_aflpp_c_mutator([])
+    assert "TOKEN_COUNT = 0;" in c_empty
+    assert "NULL" in c_empty
 
 
 def test_build_and_write_grammar_automaton(tmp_path: Path):
@@ -78,7 +123,10 @@ def test_build_and_write_grammar_automaton(tmp_path: Path):
     assert auto["transitions"]
     out = write_grammar_automaton(g, tmp_path / "g.json")
     data = json.loads(Path(out).read_text())
-    assert data is not None
+    assert data["format"] == "gramatron-lite-v1"
+    assert set(data.keys()) >= {"format", "states", "transitions"}
+    assert len(data["transitions"]) == len(auto["transitions"])
+    assert data["transitions"][0].keys() >= {"from", "to", "symbol"}
 
 
 def test_build_structured_dict(tmp_path: Path):
@@ -94,4 +142,6 @@ def test_build_structured_dict(tmp_path: Path):
     assert not any("x" * 60 in ln for ln in lines)
     out = write_structured_dict(lines, tmp_path / "fuzz.dict")
     text = Path(out).read_text(encoding="utf-8")
-    assert text is not None
+    written_lines = [ln for ln in text.splitlines() if ln]
+    assert written_lines == lines
+    assert any('"GET"' in ln for ln in written_lines)

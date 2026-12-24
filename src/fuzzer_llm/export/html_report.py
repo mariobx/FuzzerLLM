@@ -8,8 +8,23 @@ from pathlib import Path
 from typing import Any
 
 
+def _safe_float(value: Any, default: float = 0.0) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _safe_int(value: Any, default: int = 0) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
 def render_html_report(run_root_dir: Path) -> str:
     """Generates a self-contained HTML string summarizing the fuzzing run."""
+    root_resolved = run_root_dir.resolve()
     metadata_path = run_root_dir / "metadata_index.json"
     targets_data: list[dict[str, Any]] = []
 
@@ -17,45 +32,97 @@ def render_html_report(run_root_dir: Path) -> str:
         try:
             with metadata_path.open("r", encoding="utf-8") as f:
                 index = json.load(f)
-                # Expecting index to be a list of target names or dicts with 'name'
-                target_names = index if isinstance(index, list) else index.get("targets", [])
-                for name in target_names:
-                    target_dir = run_root_dir / html.escape(str(name), quote=True)
-                    report_dir = target_dir / "reports"
-                    
-                    q_path = report_dir / "quality_score.json"
-                    s_path = report_dir / "static_checks.json"
-                    
-                    q_data = {}
-                    if q_path.exists():
-                        with q_path.open("r", encoding="utf-8") as f:
-                            q_data = json.load(f)
-                    
-                    s_data = {}
-                    if s_path.exists():
-                        with s_path.open("r", encoding="utf-8") as f:
-                            s_data = json.load(f)
-                    
-                    targets_data.append({
-                        "name": str(name),
-                        "tier": q_data.get("tier", "REJECTED"),
-                        "quality": q_data.get("score", 0.0),
-                        "language": s_data.get("language", "unknown"),
-                        "static_status": s_data.get("status", "unknown"),
-                        "oracle_mode": s_data.get("oracle_mode", "none"),
-                        "oracle_strength": s_data.get("oracle_strength", 0),
-                        "p_level": s_data.get("p_level", 0)
-                    })
+            if isinstance(index, list):
+                entries: list[Any] = index
+            elif isinstance(index, dict):
+                raw_runs = index.get("runs")
+                entries = raw_runs if isinstance(raw_runs, list) else index.get("targets", [])
+                if not isinstance(entries, list):
+                    entries = []
+            else:
+                entries = []
+
+            for entry in entries:
+                if isinstance(entry, dict):
+                    display_name = str(entry.get("target_id") or entry.get("slug") or entry.get("name") or "")
+                    dir_name = str(entry.get("slug") or entry.get("name") or entry.get("target_id") or "")
+                    entry_tier = entry.get("quality_tier") or entry.get("tier")
+                    entry_lang = entry.get("language")
+                    entry_status = entry.get("static_status")
+                    entry_score = entry.get("quality_score")
+                    entry_oracle_mode = entry.get("oracle_mode")
+                    entry_oracle_strength = entry.get("oracle_strength")
+                else:
+                    display_name = str(entry)
+                    dir_name = str(entry)
+                    entry_tier = None
+                    entry_lang = None
+                    entry_status = None
+                    entry_score = None
+                    entry_oracle_mode = None
+                    entry_oracle_strength = None
+
+                if not dir_name:
+                    continue
+                target_dir = (root_resolved / dir_name).resolve()
+                if not target_dir.is_relative_to(root_resolved) or target_dir == root_resolved:
+                    continue
+                report_dir = target_dir / "reports"
+
+                q_data: dict[str, Any] = {}
+                q_path = report_dir / "quality_score.json"
+                if q_path.is_file():
+                    try:
+                        loaded = json.loads(q_path.read_text(encoding="utf-8"))
+                        if isinstance(loaded, dict):
+                            q_data = loaded
+                    except (json.JSONDecodeError, OSError):
+                        pass
+
+                s_data: dict[str, Any] = {}
+                s_path = report_dir / "static_checks.json"
+                if s_path.is_file():
+                    try:
+                        loaded = json.loads(s_path.read_text(encoding="utf-8"))
+                        if isinstance(loaded, dict):
+                            s_data = loaded
+                    except (json.JSONDecodeError, OSError):
+                        pass
+
+                quality_raw = q_data.get("total", q_data.get("score", entry_score))
+                static_status = (
+                    s_data.get("overall_status")
+                    or s_data.get("status")
+                    or entry_status
+                    or "unknown"
+                )
+                oracle_audit = q_data.get("oracle_audit") if isinstance(q_data.get("oracle_audit"), dict) else {}
+
+                targets_data.append({
+                    "name": display_name,
+                    "tier": str(q_data.get("tier") or entry_tier or "REJECTED"),
+                    "quality": _safe_float(quality_raw, 0.0),
+                    "language": str(s_data.get("language") or entry_lang or "unknown"),
+                    "static_status": str(static_status),
+                    "oracle_mode": str(s_data.get("oracle_mode") or entry_oracle_mode or "none"),
+                    "oracle_strength": str(
+                        s_data.get("oracle_strength")
+                        or oracle_audit.get("oracle_strength")
+                        or entry_oracle_strength
+                        or 0
+                    ),
+                    "p_level": _safe_int(s_data.get("p_level", 0), 0),
+                })
         except (json.JSONDecodeError, OSError):
             pass
 
     counts = {"GOLD": 0, "SILVER": 0, "BRONZE": 0, "REJECTED": 0}
     total_quality = 0.0
     for t in targets_data:
-        tier = t["tier"]
+        tier = t["tier"].upper()
         if tier in counts:
             counts[tier] += 1
-        total_quality += t["quality"]
+        total_quality += _safe_float(t["quality"], 0.0)
 
     avg_quality = total_quality / len(targets_data) if targets_data else 0.0
 
@@ -67,8 +134,9 @@ def render_html_report(run_root_dir: Path) -> str:
         stat = html.escape(t["static_status"], quote=True)
         mode = html.escape(t["oracle_mode"], quote=True)
         strength = html.escape(str(t["oracle_strength"]), quote=True)
-        p_val = max(0, min(100, t["p_level"] * 25))
-        p_color = {1: "#ef4444", 2: "#f59e0b", 3: "#3b82f6", 4: "#10b981"}.get(t["p_level"], "#6b7280")
+        p_level = _safe_int(t["p_level"], 0)
+        p_val = max(0, min(100, p_level * 25))
+        p_color = {1: "#ef4444", 2: "#f59e0b", 3: "#3b82f6", 4: "#10b981"}.get(p_level, "#6b7280")
 
         rows += f"""
         <tr>

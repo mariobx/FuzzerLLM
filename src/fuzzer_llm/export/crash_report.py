@@ -9,9 +9,15 @@ __all__ = ["render_crash_markdown", "write_crash_reports"]
 
 
 def _escape(value: str) -> str:
-    """Escape pipe characters so a value stays within a single Markdown cell."""
+    """Escape pipes and newlines so a value stays within a single Markdown cell."""
 
-    return str(value).replace("|", "\\|")
+    return (
+        str(value)
+        .replace("\r\n", " ")
+        .replace("\n", " ")
+        .replace("\r", " ")
+        .replace("|", "\\|")
+    )
 
 
 def render_crash_markdown(buckets: list[CrashBucket]) -> str:

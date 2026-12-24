@@ -32,10 +32,10 @@ def render_afl_cmplog_sh(target_rel_path: str, target_name: str, *, language: st
         f'{cc} -O2 -o "$TARGET_NAME" "$TARGET_SRC"\n\n'
         'echo "[*] Building CmpLog instrumented binary..."\n'
         'AFL_LLVM_CMPLOG=1 '
-        f'{cmplog_cc} -O2 -o "$TARGET_NAME_cmplog" "$TARGET_SRC"\n\n'
+        f'{cmplog_cc} -O2 -o "${{TARGET_NAME}}_cmplog" "$TARGET_SRC"\n\n'
         'echo "[*] Starting afl-fuzz..."\n'
         'afl-fuzz -i "$SEED_DIR" -o "$FINDINGS_DIR" '
-        '-c "./$TARGET_NAME_cmplog" -x "$DICT_FILE" -- "$TARGET_NAME" @@\n'
+        '-c "./${TARGET_NAME}_cmplog" -x "$DICT_FILE" -- "$TARGET_NAME" @@\n'
     )
 
 

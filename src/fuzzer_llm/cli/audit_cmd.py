@@ -13,7 +13,52 @@ from fuzzer_llm.verification.false_crash_guard import check_false_crash_risks
 METADATA_INDEX = "metadata_index.json"
 STATIC_REPORT = "reports/static_checks.json"
 QUALITY_REPORT = "reports/quality_score.json"
-PRIMARY_HARNESS = "primary_harness.py"
+
+_PRIMARY_HARNESS_CANDIDATES = (
+    "primary_harness.py",
+    "atheris_harness.py",
+    "fuzz_target.py",
+    "fuzz_target.c",
+    "fuzz_target.cc",
+    "fuzz_target.cpp",
+    "fuzz_target.rs",
+    "fuzz_target_test.go",
+    "fuzz_target.js",
+    "fuzz_target.ts",
+    "FuzzTarget.kt",
+    "FuzzTarget.swift",
+)
+
+_HARNESS_GLOBS = (
+    "*_fuzz_test.go",
+    "fuzz_*.js",
+    "fuzz_*.ts",
+    "fuzz/fuzz_targets/*.rs",
+    "fuzz_targets/*.rs",
+    "*.py",
+    "*.c",
+    "*.cc",
+    "*.cpp",
+    "*.rs",
+    "*.go",
+    "*.js",
+    "*.ts",
+    "*.kt",
+    "*.swift",
+)
+
+_EXT_TO_LANG = {
+    ".py": "python",
+    ".c": "c",
+    ".cc": "cpp",
+    ".cpp": "cpp",
+    ".rs": "rust",
+    ".go": "go",
+    ".js": "js",
+    ".ts": "ts",
+    ".kt": "kotlin",
+    ".swift": "swift",
+}
 
 
 def _load_json(path: Path) -> Any:
@@ -63,38 +108,64 @@ def _target_status(static: dict[str, Any], quality: dict[str, Any]) -> tuple[str
     return status, float(score)
 
 
-def _target_risks(target: Path) -> list[str]:
-    harness_path = target / PRIMARY_HARNESS
-    if not harness_path.exists():
+def _find_primary_harness(target: Path) -> Path | None:
+    for base in (target, target / "harness"):
+        if not base.is_dir():
+            continue
+        for name in _PRIMARY_HARNESS_CANDIDATES:
+            cand = base / name
+            if cand.is_file():
+                return cand
+    for pat in _HARNESS_GLOBS:
+        matches = sorted(p for p in target.glob(pat) if p.is_file())
+        if matches:
+            return matches[0]
+    return None
+
+
+def _target_risks(target: Path, language: str | None = None) -> list[str]:
+    harness_path = _find_primary_harness(target)
+    if harness_path is None:
         return []
     try:
         code = harness_path.read_text(encoding="utf-8", errors="ignore")
-        language = "python"
-        risks = check_false_crash_risks(language, code)
-        return [risk.description for risk in risks]
+        resolved_lang = language or _EXT_TO_LANG.get(harness_path.suffix.lower(), "python")
+        risks = check_false_crash_risks(resolved_lang, code)
+        return [risk.message for risk in risks]
     except OSError:
         return []
+
+
+def _lookup_metadata_entry(target: Path, run_dir: Path) -> dict[str, Any] | None:
+    metadata_path = run_dir / METADATA_INDEX
+    data = _load_json(metadata_path)
+    if not isinstance(data, dict):
+        return None
+    target_id = target.name
+    runs = data.get("runs")
+    if isinstance(runs, list):
+        for run in runs:
+            if not isinstance(run, dict):
+                continue
+            if run.get("slug") == target_id or run.get("target_id") == target_id:
+                return run
+    targets = data.get("targets")
+    if isinstance(targets, dict):
+        entry = targets.get(target_id)
+        if isinstance(entry, dict):
+            return entry
+    return None
 
 
 def _resolve_tier(target: Path, run_dir: Path, static: dict[str, Any]) -> str:
     tier = static.get("tier") or static.get("quality_tier")
     if tier:
-        return tier
-    metadata_path = target / METADATA_INDEX
-    data = _load_json(metadata_path)
-    if isinstance(data, dict):
-        runs = data.get("runs")
-        if isinstance(runs, list):
-            target_id = target.name
-            for run in runs:
-                if not isinstance(run, dict):
-                    continue
-                slug = run.get("slug")
-                run_target_id = run.get("target_id")
-                if slug == target_id or run_target_id == target_id:
-                    tier = run.get("quality_tier") or run.get("tier")
-                    if tier:
-                        return tier
+        return str(tier)
+    entry = _lookup_metadata_entry(target, run_dir)
+    if entry is not None:
+        tier = entry.get("quality_tier") or entry.get("tier")
+        if tier:
+            return str(tier)
     return "unknown"
 
 
@@ -122,7 +193,9 @@ def audit_command(
         static = _load_static_checks(target / STATIC_REPORT)
         quality = _load_quality(target / QUALITY_REPORT)
         status, score = _target_status(static, quality)
-        risks = _target_risks(target)
+        entry = _lookup_metadata_entry(target, run_dir)
+        entry_lang = entry.get("language") if isinstance(entry, dict) else None
+        risks = _target_risks(target, language=str(entry_lang) if entry_lang else None)
         tier = _resolve_tier(target, run_dir, static)
 
         target_count += 1

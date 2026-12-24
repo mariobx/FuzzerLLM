@@ -80,6 +80,8 @@ def test_render_self_correction_and_repair() -> None:
         {"validation_error": "bad json"},
     )
     assert isinstance(rendered_correction, str)
+    assert "bad json" in rendered_correction
+    assert "{validation_error}" not in rendered_correction
 
     rendered_repair = render_prompt(
         "04_harness_repair.md",

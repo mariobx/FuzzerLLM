@@ -32,6 +32,10 @@
     return fetchJson(url);
   }
 
+  var MAX_SSE_RETRIES = 10;
+  var SSE_BASE_BACKOFF_MS = 1000;
+  var SSE_MAX_BACKOFF_MS = 15000;
+
   function connectEventStream(handlers) {
     var onStatus = handlers.onStatus || function () {};
     var onMessage = handlers.onMessage || function () {};
@@ -39,34 +43,78 @@
       onStatus("Offline", false);
       return null;
     }
-    var source;
-    try {
-      source = new EventSource("api/events");
-    } catch (err) {
-      onStatus("Offline", false);
-      return null;
+
+    var state = {
+      source: null,
+      attempts: 0,
+      timer: null,
+      stopped: false,
+    };
+
+    function scheduleReconnect() {
+      if (state.stopped) return;
+      if (state.attempts >= MAX_SSE_RETRIES) {
+        onStatus("Offline", false);
+        return;
+      }
+      state.attempts += 1;
+      var delay = Math.min(
+        SSE_BASE_BACKOFF_MS * Math.pow(2, state.attempts - 1),
+        SSE_MAX_BACKOFF_MS
+      );
+      onStatus("Reconnecting (" + state.attempts + "/" + MAX_SSE_RETRIES + ")", false);
+      state.timer = setTimeout(function () {
+        state.timer = null;
+        open();
+      }, delay);
     }
-    source.onopen = function () {
-      onStatus("Connected", true);
-    };
-    source.onerror = function () {
-      onStatus("Reconnecting", false);
-      if (source.readyState === EventSource.CLOSED) {
-        setTimeout(function () {
-          connectEventStream(handlers);
-        }, 5000);
-      }
-    };
-    source.onmessage = function (event) {
-      var payload = null;
+
+    function open() {
+      if (state.stopped) return;
+      var source;
       try {
-        payload = JSON.parse(event.data);
+        source = new EventSource("api/events");
       } catch (err) {
-        payload = null;
+        scheduleReconnect();
+        return;
       }
-      onMessage(payload);
+      state.source = source;
+      source.onopen = function () {
+        state.attempts = 0;
+        onStatus("Connected", true);
+      };
+      source.onerror = function () {
+        if (source.readyState === EventSource.CLOSED) {
+          scheduleReconnect();
+        } else {
+          onStatus("Reconnecting", false);
+        }
+      };
+      source.onmessage = function (event) {
+        var payload = null;
+        try {
+          payload = JSON.parse(event.data);
+        } catch (err) {
+          payload = null;
+        }
+        onMessage(payload);
+      };
+    }
+
+    open();
+    return {
+      close: function () {
+        state.stopped = true;
+        if (state.timer) {
+          clearTimeout(state.timer);
+          state.timer = null;
+        }
+        if (state.source) {
+          state.source.close();
+          state.source = null;
+        }
+      },
     };
-    return source;
   }
 
   global.FuzzerApi = {

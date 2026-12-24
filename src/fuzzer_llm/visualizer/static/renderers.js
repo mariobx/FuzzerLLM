@@ -2,10 +2,27 @@
 (function (global) {
   "use strict";
 
-  var LANGUAGES = ["all", "python", "c", "cpp", "rust", "go", "js", "ts"];
-  var LANG_LABELS = { all: "All", python: "Python", c: "C", cpp: "C++", rust: "Rust", go: "Go", js: "JS", ts: "TS" };
+  var LANGUAGES = ["all", "python", "c", "cpp", "rust", "go", "js", "ts", "kotlin", "swift"];
+  var LANG_LABELS = {
+    all: "All",
+    python: "Python",
+    c: "C",
+    cpp: "C++",
+    rust: "Rust",
+    go: "Go",
+    js: "JS",
+    ts: "TS",
+    kotlin: "Kotlin",
+    swift: "Swift",
+  };
 
   function $(id) { return document.getElementById(id); }
+
+  function panelBody(idOrEl) {
+    var node = typeof idOrEl === "string" ? $(idOrEl) : idOrEl;
+    if (!node) return null;
+    return node.querySelector(".panel-body") || node;
+  }
 
   function el(tag, className, text) {
     var node = document.createElement(tag);
@@ -60,7 +77,10 @@
       var idx = safeNum(tab.index !== undefined ? tab.index : i + 1, i + 1);
       var btn = el("button", "tab-btn");
       btn.type = "button";
+      btn.setAttribute("role", "tab");
+      btn.setAttribute("aria-selected", idx === activeTab ? "true" : "false");
       btn.dataset.tabIndex = String(idx);
+      if (tab.target_id || tab.slug) btn.title = String(tab.target_id || tab.slug);
       btn.appendChild(el("span", "tab-num", "#" + idx));
       var lang = String(tab.language || "").toUpperCase();
       if (lang) btn.appendChild(el("span", "lang-tag", lang));
@@ -80,13 +100,32 @@
     var progress = (data && (data.stages || data.progress)) || {};
     strip.querySelectorAll("[data-stage]").forEach(function (node) {
       var key = node.getAttribute("data-stage");
-      var info = progress[key] || {};
-      var status = info.status || (progress[key] === true ? "done" : "");
-      node.classList.remove("stage-done", "stage-active", "stage-pending");
-      if (status === "done") node.classList.add("stage-done");
-      else if (status === "active" || status === "running") node.classList.add("stage-active");
-      else node.classList.add("stage-pending");
-      node.title = info.detail || info.message || "";
+      var info = progress[key];
+      var status = "";
+      var detail = "";
+      if (info && typeof info === "object") {
+        status = String(info.status || "").toLowerCase();
+        detail = info.detail || info.message || "";
+      } else if (info === true) {
+        status = "done";
+      } else if (typeof info === "string") {
+        status = info.toLowerCase();
+      }
+      node.classList.remove("done", "active", "error", "pending");
+      if (status === "done" || status === "completed" || status === "passed") {
+        node.classList.add("done");
+        node.dataset.status = "done";
+      } else if (status === "active" || status === "running") {
+        node.classList.add("active");
+        node.dataset.status = "running";
+      } else if (status === "error" || status === "failed" || status === "harness_defect") {
+        node.classList.add("error");
+        node.dataset.status = "error";
+      } else {
+        node.classList.add("pending");
+        node.dataset.status = "pending";
+      }
+      node.title = detail;
     });
   }
 
@@ -109,14 +148,16 @@
     var summary = (data && data.summary) || {};
     var meta = (data && (data.target_meta || data.target)) || summary;
     renderKeyValueRows(
-      $("target-meta"),
+      panelBody("target-meta"),
       [
         ["target_id", meta.target_id || meta.id || meta.name || ""],
+        ["slug", summary.slug || meta.slug || ""],
         ["language", summary.language || meta.language || ""],
         ["strategy", summary.strategy || meta.strategy || ""],
         ["priority_score", summary.priority_score !== undefined ? summary.priority_score : meta.score],
         ["score_breakdown", summary.score_breakdown],
         ["static_status", summary.static_status],
+        ["quality_tier", summary.quality_tier || meta.quality_tier || ""],
       ],
       "meta-row",
       "meta-key",
@@ -126,10 +167,14 @@
   }
 
   function renderTierReasons(data) {
-    var node = $("tier-reasons");
+    var node = panelBody("tier-reasons");
     if (!node) return;
     clear(node);
-    var reasons = (data && data.tier_reasons) || (data && data.trajectory && data.trajectory.tier_reasons) || [];
+    var reasons =
+      (data && data.tier_reasons) ||
+      (data && data.summary && data.summary.tier_reasons) ||
+      (data && data.trajectory && data.trajectory.tier_reasons) ||
+      [];
     if (!Array.isArray(reasons)) reasons = reasons ? [reasons] : [];
     if (!reasons.length) {
       node.appendChild(el("div", "muted", "No tier reasons."));
@@ -145,14 +190,19 @@
   }
 
   function renderCostSummary(data) {
-    var cost = (data && (data.cost || data.cost_summary)) || {};
+    var cost =
+      (data && (data.cost_summary || data.cost)) ||
+      (data && data.trajectory && data.trajectory.cost_summary) ||
+      {};
+    var usd = cost.cost_usd !== undefined ? cost.cost_usd : cost.usd;
     renderKeyValueRows(
-      $("cost-summary"),
+      panelBody("cost-summary"),
       [
-        ["tokens_prompt", cost.tokens_prompt !== undefined ? cost.tokens_prompt : cost.prompt_tokens],
-        ["tokens_completion", cost.tokens_completion !== undefined ? cost.tokens_completion : cost.completion_tokens],
-        ["tokens_total", cost.tokens_total !== undefined ? cost.tokens_total : cost.total_tokens],
-        ["cost_usd", cost.cost_usd !== undefined ? cost.cost_usd : cost.usd],
+        ["calls", cost.calls],
+        ["tokens_prompt", cost.prompt_tokens !== undefined ? cost.prompt_tokens : cost.tokens_prompt],
+        ["tokens_completion", cost.completion_tokens !== undefined ? cost.completion_tokens : cost.tokens_completion],
+        ["tokens_total", cost.total_tokens !== undefined ? cost.total_tokens : cost.tokens_total],
+        ["cost_usd", typeof usd === "number" ? "$" + usd.toFixed(4) : usd],
         ["model", cost.model],
       ],
       "cost-row",
@@ -163,7 +213,7 @@
   }
 
   function renderStaticChecks(data) {
-    var node = $("static-checks-matrix");
+    var node = panelBody("static-checks-matrix");
     if (!node) return;
     clear(node);
     var report = (data && data.static_checks) || {};
@@ -185,7 +235,8 @@
       var tr = el("tr");
       tr.appendChild(el("td", "", step.name || ""));
       tr.appendChild(el("td", "", step.tool_used || ""));
-      var statusCell = el("td", "status-" + (step.status || ""), step.status || "");
+      var statusText = String(step.status || "");
+      var statusCell = el("td", "status-" + statusText.toLowerCase(), statusText);
       tr.appendChild(statusCell);
       var note = step.note || (Array.isArray(step.issues) && step.issues.length ? step.issues[0].message : "");
       tr.appendChild(el("td", "", note));
@@ -196,7 +247,7 @@
   }
 
   function renderUsageSnippets(data) {
-    var node = $("usage-snippets");
+    var node = panelBody("usage-snippets");
     if (!node) return;
     clear(node);
     var snippets = (data && data.usage_snippets) || [];
@@ -206,16 +257,20 @@
     }
     snippets.forEach(function (snip) {
       var card = el("div", "snippet-card");
-      card.appendChild(el("div", "snippet-meta", (snip.source_file || "") + ":" + (snip.line || "")));
+      var metaParts = [];
+      if (snip.source_file) metaParts.push(snip.source_file + (snip.line ? ":" + snip.line : ""));
+      if (snip.caller_name) metaParts.push("(" + snip.caller_name + ")");
+      if (snip.is_from_test) metaParts.push("[test]");
+      card.appendChild(el("div", "snippet-meta", metaParts.join(" ") || "snippet"));
       var pre = el("pre", "harness-pre");
-      pre.textContent = snip.code || String(snip);
+      pre.textContent = typeof snip === "string" ? snip : snip.snippet || snip.code || "";
       card.appendChild(pre);
       node.appendChild(card);
     });
   }
 
   function renderHarnessTabs(data, activeCodeTab, onSwitchCodeTab) {
-    var node = $("harness-code");
+    var node = panelBody("harness-code");
     if (!node) return;
     clear(node);
     var tabs = [
@@ -227,6 +282,8 @@
     var active = tabs[0];
     tabs.forEach(function (t) {
       if (t[0] === activeCodeTab) active = t;
+    });
+    tabs.forEach(function (t) {
       var btn = el("button", "code-tab-btn", t[1]);
       btn.type = "button";
       if (t[0] === active[0]) btn.classList.add("active");
@@ -251,19 +308,36 @@
     var indicator = $("repair-indicator");
     var details = $("repair-details");
     clear(details);
-    if (!attempts.length) {
+    if (!Array.isArray(attempts) || !attempts.length) {
       if (details) details.appendChild(el("div", "muted", "No repair attempts."));
       if (indicator) indicator.textContent = "";
       return;
     }
-    var attempt = attempts[repairIndex % attempts.length];
-    if (indicator) indicator.textContent = "Attempt " + (repairIndex + 1) + " / " + attempts.length;
+    var idx = ((repairIndex % attempts.length) + attempts.length) % attempts.length;
+    var attempt = attempts[idx];
+    if (indicator) indicator.textContent = "Attempt " + (idx + 1) + " / " + attempts.length;
+    var errorsTransition =
+      attempt.errors_before !== undefined || attempt.errors_after !== undefined
+        ? String(attempt.errors_before !== undefined ? attempt.errors_before : "?") +
+          " → " +
+          String(attempt.errors_after !== undefined ? attempt.errors_after : "?")
+        : "";
+    var regressions =
+      Array.isArray(attempt.regression_violations) && attempt.regression_violations.length
+        ? attempt.regression_violations.join("; ")
+        : "";
     renderKeyValueRows(
       details,
       [
+        ["attempt", attempt.attempt !== undefined ? attempt.attempt : attempt.iteration],
+        ["stage", attempt.stage],
         ["status", attempt.status || attempt.result || ""],
-        ["iteration", attempt.iteration],
+        ["errors", errorsTransition],
+        ["warnings_after", attempt.warnings_after],
+        ["cycle_detected", attempt.cycle_detected !== undefined ? String(attempt.cycle_detected) : ""],
+        ["regressions", regressions],
         ["patch_summary", attempt.patch_summary || attempt.summary || ""],
+        ["error", attempt.error],
         ["diagnostic", attempt.diagnostic || attempt.stdout_tail || ""],
       ],
       "repair-row",
@@ -275,12 +349,17 @@
 
   function renderFuzzStats(data) {
     var fuzz = (data && (data.fuzz_stats || data.fuzzing)) || {};
+    var sc = (data && data.static_checks) || {};
+    var traj = (data && data.trajectory) || {};
     renderKeyValueRows(
-      $("fuzz-stats"),
+      panelBody("fuzz-stats"),
       [
-        ["static_status", (data && data.summary && data.summary.static_status) || fuzz.static_status],
+        ["static_status", (data && data.summary && data.summary.static_status) || sc.overall_status || fuzz.static_status],
+        ["error_count", sc.error_count !== undefined ? sc.error_count : traj.error_count],
+        ["warning_count", sc.warning_count !== undefined ? sc.warning_count : traj.warning_count],
+        ["skipped_count", sc.skipped_count !== undefined ? sc.skipped_count : traj.skipped_count],
         ["runs", fuzz.runs],
-        ["cov_edges", fuzz.cov_edges],
+        ["cov_edges", fuzz.cov_edges !== undefined ? fuzz.cov_edges : (data && data.summary && data.summary.cov_edges)],
         ["corpus_size", fuzz.corpus_size],
       ],
       "fuzz-row",
@@ -291,23 +370,39 @@
   }
 
   function renderCrashes(data) {
-    var tbody = $("crash-tbody");
-    if (!tbody) return;
-    clear(tbody);
+    var container = panelBody("crash-tbody");
+    if (!container) return;
+    clear(container);
     var crashes = (data && (data.crashes || data.crash_artifacts)) || [];
     if (!Array.isArray(crashes) || !crashes.length) {
-      tbody.appendChild(el("div", "muted", "No crash artifacts (static-only run)."));
+      var triage = data && data.triage_report;
+      if (triage && typeof triage === "object" && Object.keys(triage).length) {
+        var pre = el("pre", "harness-pre");
+        pre.textContent = JSON.stringify(triage, null, 2);
+        container.appendChild(pre);
+        return;
+      }
+      container.appendChild(el("div", "muted", "No crash artifacts (static-only run)."));
       return;
     }
     crashes.forEach(function (crash) {
-      tbody.appendChild(
+      container.appendChild(
         el("div", "meta-row", (crash.artifact_path || "") + " — " + (crash.classification || ""))
       );
     });
   }
 
+  function rowSortValue(row, key) {
+    if (key === "complexity") {
+      return row.complexity_proxy !== undefined && row.complexity_proxy !== null
+        ? row.complexity_proxy
+        : row.complexity;
+    }
+    return row[key];
+  }
+
   function renderRankingTable(items, sortKey, sortAsc, activeLang, onSort) {
-    var container = $("ranking-table");
+    var container = panelBody("ranking-table");
     if (!container) return;
     clear(container);
     var rows = items.filter(function (row) {
@@ -315,11 +410,13 @@
       return String(row.language || "").toLowerCase() === activeLang;
     });
     rows.sort(function (a, b) {
-      var av = a[sortKey];
-      var bv = b[sortKey];
+      var av = rowSortValue(a, sortKey);
+      var bv = rowSortValue(b, sortKey);
       var cmp = typeof av === "number" && typeof bv === "number"
         ? av - bv
-        : String(av || "").localeCompare(String(bv || ""));
+        : String(av !== undefined && av !== null ? av : "").localeCompare(
+            String(bv !== undefined && bv !== null ? bv : "")
+          );
       return sortAsc ? cmp : -cmp;
     });
     if (!rows.length) {
@@ -329,8 +426,14 @@
     var table = el("table", "data-table");
     var thead = el("thead");
     var hrow = el("tr");
-    [["target_id", "Target"], ["language", "Language"], ["priority_score", "Priority Score"], ["complexity", "Complexity"]].forEach(function (col) {
-      var th = el("th", "sortable", col[1]);
+    [
+      ["target_id", "Target"],
+      ["language", "Language"],
+      ["priority_score", "Priority Score"],
+      ["complexity", "Complexity"],
+    ].forEach(function (col) {
+      var label = col[1] + (sortKey === col[0] ? (sortAsc ? " ▲" : " ▼") : "");
+      var th = el("th", "sortable", label);
       th.addEventListener("click", function () { onSort(col[0]); });
       hrow.appendChild(th);
     });
@@ -339,8 +442,12 @@
     var tbody = el("tbody");
     rows.forEach(function (row) {
       var tr = el("tr");
-      [row.target_id, row.language, row.priority_score, row.complexity].forEach(function (v) {
-        tr.appendChild(el("td", "", v !== undefined ? v : ""));
+      var complexity =
+        row.complexity_proxy !== undefined && row.complexity_proxy !== null
+          ? row.complexity_proxy
+          : row.complexity;
+      [row.target_id, row.language, row.priority_score, complexity].forEach(function (v) {
+        tr.appendChild(el("td", "", v !== undefined && v !== null ? v : ""));
       });
       tbody.appendChild(tr);
     });

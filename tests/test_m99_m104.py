@@ -38,10 +38,14 @@ def test_analyze_bypass_hints_detects_all_gates():
         'memcmp(buf, "PNG", 3); crc32(buf); if (size < 16) return;'
     )
     assert isinstance(hints, list)
-    kinds = {h.kind for h in hints}
-    assert "magic_bytes" in kinds
-    assert "checksum_gate" in kinds
-    assert "length_gate" in kinds
+    by_kind = {h.kind: h for h in hints}
+    assert set(by_kind.keys()) == {"magic_bytes", "checksum_gate", "length_gate"}
+    assert by_kind["magic_bytes"].evidence == "PNG"
+    assert "fuzz.dict" in by_kind["magic_bytes"].suggestion
+    assert by_kind["checksum_gate"].evidence == "crc32"
+    assert "crc32" in by_kind["checksum_gate"].suggestion
+    assert by_kind["length_gate"].evidence == "size < 16"
+    assert "16" in by_kind["length_gate"].suggestion
 
 
 def test_format_bypass_hints_empty_and_nonempty():
@@ -64,10 +68,10 @@ def test_build_stateful_sequences_classifies_phases():
     assert len(sequences) == 1
     seq = sequences[0]
     assert seq.container == "Parser"
-    assert seq.init_methods
-    assert seq.mutator_methods
-    assert seq.query_methods
-    assert seq.cleanup_methods
+    assert seq.init_methods == ["Parser.init"]
+    assert seq.mutator_methods == ["Parser.feed"]
+    assert seq.query_methods == ["Parser.get_result"]
+    assert seq.cleanup_methods == ["Parser.free"]
 
 
 def test_render_sequence_hint_mentions_container():
@@ -89,6 +93,12 @@ def test_render_aflgo_distances_format():
 def test_write_directed_bundle(tmp_path: Path) -> None:
     cfg_path, json_path = write_directed_bundle({"a": 2, "b": 1, "c": 0}, tmp_path)
     assert cfg_path.name == "distance.cfg.txt"
+    assert cfg_path.read_text() == "c,0.00\nb,1.00\na,2.00\n"
     assert json_path.name == "libafl_targets.json"
     payload = json.loads(json_path.read_text())
     assert payload["format"] == "libafl-directed-v1"
+    assert payload["targets"] == [
+        {"id": "c", "distance": 0},
+        {"id": "b", "distance": 1},
+        {"id": "a", "distance": 2},
+    ]

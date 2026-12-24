@@ -46,19 +46,18 @@ def build_sarif_document(
     return {
         "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
         "version": "2.1.0",
-        "runs":
-            [
-                {
-                    "tool": {
-                        "driver": {
-                            "name": tool_name,
-                            "version": tool_version,
-                            "rules": list(rules_map.values()),
-                        }
-                    },
-                    "results": results,
-                }
-            ],
+        "runs": [
+            {
+                "tool": {
+                    "driver": {
+                        "name": tool_name,
+                        "version": tool_version,
+                        "rules": list(rules_map.values()),
+                    }
+                },
+                "results": results,
+            }
+        ],
     }
 
 
@@ -78,51 +77,73 @@ def write_sarif_report(
     return out_path
 
 
+def _iter_static_issues(data: dict[str, Any]) -> list[dict[str, Any]]:
+    issues: list[dict[str, Any]] = []
+    steps = data.get("steps")
+    if isinstance(steps, list):
+        for step in steps:
+            if isinstance(step, dict) and isinstance(step.get("issues"), list):
+                issues.extend(i for i in step["issues"] if isinstance(i, dict))
+    if not issues and isinstance(data.get("issues"), list):
+        issues.extend(i for i in data["issues"] if isinstance(i, dict))
+    return issues
+
+
 def collect_audit_sarif_items(run_root_dir: Path) -> list[dict[str, Any]]:
     """Scans directories for audit reports and converts them to item dicts."""
     collected_items: list[dict[str, Any]] = []
-    subdirs = sorted(run_root_dir.glob("*/"))
+    subdirs = sorted(p for p in run_root_dir.glob("*/") if p.is_dir())
 
     for subdir in subdirs:
-        # Process static_checks.json
         static_path = subdir / "reports" / "static_checks.json"
-        if static_path.exists():
+        if static_path.is_file():
             try:
-                with static_path.open("r", encoding="utf-8") as f:
-                    data = json.load(f)
-                    for issue in data.get("issues", []):
-                        # Only include errors or warnings
-                        if issue.get("severity") in ("error", "warning"):
+                data = json.loads(static_path.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    for issue in _iter_static_issues(data):
+                        severity = issue.get("severity")
+                        if severity in ("error", "warning"):
                             collected_items.append(
                                 {
-                                    "rule_id": issue.get("rule_id", "static_check"),
-                                    "level": issue.get("severity", "warning"),
-                                    "message": issue.get("message", ""),
-                                    "file_path": issue.get("file_path", ""),
-                                    "line": issue.get("line", 1),
+                                    "rule_id": issue.get("code") or issue.get("rule_id") or "static_check",
+                                    "level": severity,
+                                    "message": str(issue.get("message", "")),
+                                    "file_path": str(issue.get("file_path") or subdir.name),
+                                    "line": issue.get("line") or 1,
                                 }
                             )
-            except (json.JSONDecodeError, KeyError, TypeError):
+            except (json.JSONDecodeError, KeyError, TypeError, OSError):
                 pass
 
-        # Process quality_score.json
-        quality_path = subdir / "quality_score.json"
-        if quality_path.exists():
+        quality_path = subdir / "reports" / "quality_score.json"
+        if not quality_path.is_file():
+            quality_path = subdir / "quality_score.json"
+        if quality_path.is_file():
             try:
-                with quality_path.open("r", encoding="utf-8") as f:
-                    data = json.load(f)
+                data = json.loads(quality_path.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
                     for finding in data.get("findings", []):
-                        if finding.get("type") in ("error", "warning"):
+                        if isinstance(finding, str):
+                            collected_items.append(
+                                {
+                                    "rule_id": finding,
+                                    "level": "warning",
+                                    "message": finding,
+                                    "file_path": subdir.name,
+                                    "line": 1,
+                                }
+                            )
+                        elif isinstance(finding, dict) and finding.get("type") in ("error", "warning"):
                             collected_items.append(
                                 {
                                     "rule_id": finding.get("rule_id", "quality_issue"),
                                     "level": finding.get("type", "warning"),
-                                    "message": finding.get("message", ""),
-                                    "file_path": finding.get("file_path", ""),
-                                    "line": finding.get("line", 1),
+                                    "message": str(finding.get("message", "")),
+                                    "file_path": str(finding.get("file_path") or subdir.name),
+                                    "line": finding.get("line") or 1,
                                 }
                             )
-            except (json.JSONDecodeError, KeyError, TypeError):
+            except (json.JSONDecodeError, KeyError, TypeError, OSError):
                 pass
 
     return collected_items

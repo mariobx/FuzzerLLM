@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -19,13 +20,20 @@ DEFAULT_NOUS_API_BASE = "https://inference-api.nousresearch.com/v1"
 DEFAULT_KIMI_API_BASE = "https://api.kimi.ai/coding/v1"
 
 _LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "0.0.0.0"})
+_CGNAT_NETWORK = ipaddress.ip_network("100.64.0.0/10")
 
 
 def _is_local_url(url: str | None) -> bool:
     if not url:
         return False
     host = (urlparse(url).hostname or "").lower()
-    return host in _LOOPBACK_HOSTS or host.startswith(("10.", "192.168.", "100."))
+    if host in _LOOPBACK_HOSTS:
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return ip.is_loopback or ip.is_private or (ip.version == 4 and ip in _CGNAT_NETWORK)
 
 
 class StageLLMConfig(BaseModel):

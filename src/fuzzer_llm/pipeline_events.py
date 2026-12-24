@@ -125,10 +125,10 @@ class PipelineEventBus:
         with self._lock:
             self._active_events.append(event)
             jsonl_path = events_jsonl_path or self._events_jsonl_path
+            self._append_jsonl(event, jsonl_path)
             callbacks = list(self._callbacks)
             queues = list(self._queues)
 
-        self._append_jsonl(event, jsonl_path)
         self._notify(callbacks, event)
         self._notify_queues(queues, event)
         return event

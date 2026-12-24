@@ -3,7 +3,7 @@
 This package is the canonical export layer for new code. It aggregates the
 package's primary exporters:
 
-    - ``export_bundle``: emit a complete Atheris harness bundle.
+    - ``export_bundle``: emit a complete multi-language fuzzing harness bundle.
     - OSS-Fuzz pack: package artifacts for OSS-Fuzz ingestion.
     - CI templates: generate CI template files.
     - crash reports: render crash reports.
@@ -13,7 +13,7 @@ package's primary exporters:
       payloads.
 
 Public surface:
-    - export_bundle: emit a complete Atheris harness bundle.
+    - export_bundle: emit a complete multi-language fuzzing harness bundle.
 """
 from fuzzer_llm.export.bundle_exporter import export_bundle
 

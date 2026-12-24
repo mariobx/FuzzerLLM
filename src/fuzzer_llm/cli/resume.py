@@ -6,18 +6,55 @@ import csv
 import json
 import os
 import re
+import tempfile
 from pathlib import Path
 from typing import Any
 
 _COMPLETED_STATUSES = {"completed", "filtered"}
+_SECRET_FLAGS = frozenset({"--api-key"})
+
+
+def redact_cli_args(cli_args: list[str]) -> list[str]:
+    """Redact secret flag values (e.g. ``--api-key``) before persisting."""
+    redacted: list[str] = []
+    skip_next = False
+    for arg in cli_args:
+        if skip_next:
+            redacted.append("<redacted>")
+            skip_next = False
+            continue
+        if arg in _SECRET_FLAGS:
+            redacted.append(arg)
+            skip_next = True
+            continue
+        matched_prefix = next((f"{flag}=" for flag in _SECRET_FLAGS if arg.startswith(f"{flag}=")), None)
+        if matched_prefix is not None:
+            redacted.append(f"{matched_prefix}<redacted>")
+            continue
+        redacted.append(arg)
+    return redacted
 
 
 def _atomic_write_json(path: Path, payload: dict[str, Any]) -> Path:
-    """Write JSON to `path` atomically via a tmp file + os.replace."""
-    tmp = path.with_name(path.name + ".tmp")
+    """Write JSON to `path` atomically via a unique tmp file + os.replace."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
-    os.replace(tmp, path)
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            tmp_path = Path(handle.name)
+            handle.write(json.dumps(payload, indent=2, sort_keys=True))
+        os.replace(tmp_path, path)
+    except Exception:
+        if tmp_path is not None and tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+        raise
     return path
 
 
@@ -47,7 +84,7 @@ def save_last_run_tokens(
     """Atomically write `output_dir/.last_run` pointing at the most recent run."""
     payload = {
         "run_dir": str(run_root_dir.resolve()),
-        "cli_args": cli_args or [],
+        "cli_args": redact_cli_args(cli_args or []),
     }
     return _atomic_write_json(output_dir / ".last_run", payload)
 

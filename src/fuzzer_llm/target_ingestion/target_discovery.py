@@ -16,6 +16,7 @@ import os
 import re
 from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import urlparse
 
 from pydantic import BaseModel
 
@@ -56,6 +57,10 @@ class TargetCandidate(BaseModel):
     is_smelly: bool = False
 
 
+_ALLOWED_GIT_SCHEMES = frozenset({"http", "https", "ssh", "git"})
+_SAFE_REPO_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+
+
 def resolve_source_repo(src_dir: Path | None = None, url: str | None = None) -> Path:
     """Resolve a local source dir or clone a remote repository.
 
@@ -64,21 +69,29 @@ def resolve_source_repo(src_dir: Path | None = None, url: str | None = None) -> 
     when ``src_dir`` is not provided). Existing non-empty clones are reused.
     """
     if url is not None:
-        repo_name = url.rstrip("/").split("/")[-1].removesuffix(".git")
-        if not repo_name:
-            raise ValueError(f"Cannot derive repo name from url: {url!r}")
+        parsed = urlparse(url)
+        if parsed.scheme not in _ALLOWED_GIT_SCHEMES:
+            raise ValueError(
+                f"Unsupported git URL scheme {parsed.scheme!r}; allowed: {sorted(_ALLOWED_GIT_SCHEMES)}"
+            )
+        if parsed.params or parsed.query or parsed.fragment:
+            raise ValueError(f"Refusing git URL with params/query/fragment: {url!r}")
+        raw_name = parsed.path.rstrip("/").split("/")[-1].removesuffix(".git")
+        repo_name = Path(raw_name).name
+        if not repo_name or repo_name in (".", "..") or not _SAFE_REPO_NAME_RE.match(repo_name):
+            raise ValueError(f"Cannot derive safe repo name from url: {url!r}")
 
-        if src_dir is not None:
-            target_path = Path(src_dir) / repo_name
-        else:
-            target_path = Path.cwd() / "workspace_targets" / repo_name
+        base_dir = Path(src_dir).resolve() if src_dir is not None else (Path.cwd() / "workspace_targets").resolve()
+        target_path = (base_dir / repo_name).resolve()
+        if not target_path.is_relative_to(base_dir):
+            raise ValueError(f"Refusing to clone outside {base_dir}: {url!r}")
 
         if not target_path.is_dir() or not any(target_path.iterdir()):
             target_path.parent.mkdir(parents=True, exist_ok=True)
             import git  # optional heavy dependency
 
             git.Repo.clone_from(url, str(target_path))
-        return target_path.resolve()
+        return target_path
 
     if src_dir is not None:
         return Path(src_dir).resolve()

@@ -63,34 +63,125 @@ def _rust_parse_issues(code: str) -> list[ValidationIssue]:
     return issues
 
 
-def _rust_format_arg_mismatch(code: str) -> list[ValidationIssue]:
-    """Flag assert!/assert_eq!/panic! calls whose format placeholders exceed
-    the number of trailing arguments after the format string literal."""
-    issues: list[ValidationIssue] = []
-    macro_re = re.compile(r"\b(assert_eq!|assert!|panic!)\s*\(")
-    for m in macro_re.finditer(code):
-        start = m.end()
-        lit = re.search(r'"(?:\\.|[^"\\])*"', code[start:])
-        if not lit:
+def _split_rust_macro_args(args_str: str) -> list[str]:
+    """Split macro invocation arguments on top-level commas, respecting quotes/raw strings/delimiters."""
+    args: list[str] = []
+    current: list[str] = []
+    depth = 0
+    i = 0
+    n = len(args_str)
+    while i < n:
+        ch = args_str[i]
+        # Raw string literal: r"..." or r#"..."#
+        if ch == "r" and i + 1 < n and args_str[i + 1] in ('"', "#"):
+            j = i + 1
+            while j < n and args_str[j] == "#":
+                j += 1
+            if j < n and args_str[j] == '"':
+                hashes = j - (i + 1)
+                close_seq = '"' + "#" * hashes
+                current.append(args_str[i : j + 1])
+                i = j + 1
+                end = args_str.find(close_seq, i)
+                if end == -1:
+                    current.append(args_str[i:])
+                    i = n
+                else:
+                    current.append(args_str[i : end + len(close_seq)])
+                    i = end + len(close_seq)
+                continue
+        if ch == '"':
+            current.append(ch)
+            i += 1
+            while i < n and args_str[i] != '"':
+                if args_str[i] == "\\" and i + 1 < n:
+                    current.append(args_str[i : i + 2])
+                    i += 2
+                else:
+                    current.append(args_str[i])
+                    i += 1
+            if i < n:
+                current.append('"')
+                i += 1
             continue
-        fmt = lit.group(0)[1:-1]
-        # Count placeholders, ignoring escaped '{{' / '}}'.
+        if ch in "([{":
+            depth += 1
+            current.append(ch)
+        elif ch in ")]}":
+            depth -= 1
+            current.append(ch)
+        elif ch == "," and depth == 0:
+            args.append("".join(current).strip())
+            current = []
+        else:
+            current.append(ch)
+        i += 1
+    trailing = "".join(current).strip()
+    if trailing:
+        args.append(trailing)
+    return args
+
+
+def _rust_extract_string_literal(expr: str) -> str | None:
+    s = expr.strip()
+    if s.startswith('"') and s.endswith('"') and len(s) >= 2:
+        return s[1:-1]
+    m = re.fullmatch(r'r(#*)"(.*)"\1', s, re.DOTALL)
+    if m:
+        return m.group(2)
+    return None
+
+
+def _rust_format_arg_mismatch(code: str) -> list[ValidationIssue]:
+    """Flag assert!/assert_eq!/assert_ne!/panic! calls whose format-string argument
+    has more positional placeholders than trailing format arguments."""
+    issues: list[ValidationIssue] = []
+    macro_re = re.compile(r"\b(assert_eq!|assert_ne!|assert!|panic!)\s*\(")
+    fmt_arg_index = {
+        "panic!": 0,
+        "assert!": 1,
+        "assert_eq!": 2,
+        "assert_ne!": 2,
+    }
+    n = len(code)
+    for m in macro_re.finditer(code):
+        macro_name = m.group(1)
+        idx_pos = fmt_arg_index[macro_name]
+        # Find balanced closing paren for this macro invocation.
+        i = m.end()
+        depth = 1
+        while i < n and depth > 0:
+            ch = code[i]
+            if ch == '"':
+                i += 1
+                while i < n and code[i] != '"':
+                    if code[i] == "\\" and i + 1 < n:
+                        i += 2
+                    else:
+                        i += 1
+                i += 1
+                continue
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    break
+            i += 1
+        if depth != 0:
+            continue
+        args = _split_rust_macro_args(code[m.end() : i])
+        if len(args) <= idx_pos:
+            continue
+        fmt = _rust_extract_string_literal(args[idx_pos])
+        if fmt is None:
+            continue
+        # Count positional placeholders, ignoring escaped '{{' / '}}' and named captures like {v:?}.
         body = re.sub(r"\{\{|\}\}", "", fmt)
         placeholder_count = len(re.findall(r"\{(?::[^}]*)?\}", body))
         if placeholder_count == 0:
             continue
-        # Count top-level comma-separated args after the string literal.
-        depth = 0
-        trailing_args = 0
-        for ch in code[start + lit.end() :]:
-            if ch in "([{":
-                depth += 1
-            elif ch == ")" and depth == 0:
-                break
-            elif ch in ")]}":
-                depth -= 1
-            elif ch == "," and depth == 0:
-                trailing_args += 1
+        trailing_args = len(args) - (idx_pos + 1)
         if placeholder_count > trailing_args:
             issues.append(
                 ValidationIssue(
@@ -100,6 +191,26 @@ def _rust_format_arg_mismatch(code: str) -> list[ValidationIssue]:
                 )
             )
     return issues
+
+
+def _extract_rust_api_calls(code: str) -> list[str]:
+    """Extract real API calls/macros/types used in Rust harness code (ignoring substrings)."""
+    # Strip line/block comments and string literals first
+    cleaned = re.sub(r"/\*.*?\*/", "", code, flags=re.DOTALL)
+    cleaned = re.sub(r"//.*", "", cleaned)
+    cleaned = re.sub(r'"(?:\\.|[^"\\])*"', '""', cleaned)
+    found: set[str] = set()
+    if re.search(r"\bfuzz_target\s*!", cleaned):
+        found.add("fuzz_target")
+    for type_tok in ("Arbitrary", "Unstructured"):
+        if re.search(rf"\b{type_tok}\b", cleaned):
+            found.add(type_tok)
+    for m in re.finditer(
+        r"\.\s*(arbitrary|int_in_range|choose|bytes|bytes_raw|arbitrary_len|arbitrary_iter|ratio|is_empty|len)\s*(?:::\s*<[^>]*>\s*)?\(",
+        cleaned,
+    ):
+        found.add(m.group(1))
+    return sorted(found & RUST_ALLOWED_API)
 
 
 def validate_rust_code(
@@ -194,9 +305,11 @@ def validate_rust_code(
             )
         )
 
-    # 6. Target called
+    # 6. Target called (supports turbofish `parse::<T>(`)
     target_bare = spec.target_callable.split("::")[-1].split(".")[-1]
-    calls_target = bool(re.search(rf"\b{re.escape(target_bare)}\s*\(", emitted_code))
+    calls_target = bool(
+        re.search(rf"\b{re.escape(target_bare)}(?:\s*::\s*<[^>]*>)?\s*\(", emitted_code)
+    )
     if not calls_target:
         issues.append(
             ValidationIssue(
@@ -300,7 +413,7 @@ def validate_rust_code(
                 )
             )
 
-    api_calls = sorted({tok for tok in RUST_ALLOWED_API if tok in emitted_code})
+    api_calls = _extract_rust_api_calls(emitted_code)
     err_cnt = sum(1 for s in steps if s.status == "failed")
     warn_cnt = sum(1 for s in steps if s.status == "warning")
     return StaticAuditReport(

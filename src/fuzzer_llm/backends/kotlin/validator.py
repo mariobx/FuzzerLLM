@@ -28,11 +28,18 @@ FORBIDDEN_REGEXES = [
     r"catch\s*\([^)]*\)\s*\{\s*\}"
 ]
 
+_KOTLIN_SCOPE_METHODS: frozenset[str] = frozenset({
+    "let", "run", "with", "apply", "also", "takeIf", "takeUnless",
+    "toString", "hashCode", "equals",
+})
+
 def _strip_comments_and_strings(code: str) -> str:
     # Remove block comments
     code = re.sub(r"/\*.*?\*/", "", code, flags=re.DOTALL)
     # Remove line comments
     code = re.sub(r"//.*", "", code)
+    # Remove raw triple-quoted strings before regular double-quoted strings
+    code = re.sub(r'""".*?"""', "", code, flags=re.DOTALL)
     # Remove strings (handle single and double quotes)
     code = re.sub(r"\"(?:\\.|[^\"\\])*\"", "", code)
     code = re.sub(r"'(?:\\.|[^'\\])*'", "", code)
@@ -89,37 +96,37 @@ def _check_syntax(code: str) -> list[ValidationIssue]:
 
 def validate_kotlin_code(spec: HarnessSpec, emitted_code: str) -> StaticAuditReport:
     steps: list[StaticCheckStep] = []
-    issues: list[ValidationIssue] = []
+    stripped = _strip_comments_and_strings(emitted_code)
     
     # 1. Syntax
     syntax_issues = _check_syntax(emitted_code)
     if syntax_issues:
         steps.append(StaticCheckStep(name="syntax", status="failed", issues=syntax_issues))
-        issues.extend(syntax_issues)
     else:
         steps.append(StaticCheckStep(name="syntax", status="passed"))
 
-    # 2. Forbidden Regexes
+    # 2. Forbidden Regexes (on stripped code to avoid comment/string false positives)
     regex_issues = []
     for pattern in FORBIDDEN_REGEXES:
-        for _ in re.finditer(pattern, emitted_code):
+        for _ in re.finditer(pattern, stripped):
             regex_issues.append(ValidationIssue(
                 code="kotlin_forbidden_call",
                 severity="error",
                 message=f"Forbidden pattern detected: {pattern}",
-                line=0 # In real use, calculate line
+                line=0
             ))
     if regex_issues:
         steps.append(StaticCheckStep(name="forbidden_calls", status="failed", issues=regex_issues))
-        issues.extend(regex_issues)
     else:
         steps.append(StaticCheckStep(name="forbidden_calls", status="passed"))
 
-    # 3. FDP Method Validation
+    # 3. FDP Method Validation (flag non-consume* invalid calls too, e.g. data.nextInt())
     fdp_issues = []
-    fdp_pattern = r"\b(?:data|fdp|provider)\.(consume[A-Za-z]*|pickValue|remainingBytes)\s*\("
-    for match in re.finditer(fdp_pattern, emitted_code):
+    fdp_pattern = r"\b(?:data|fdp|provider)\.([A-Za-z_][A-Za-z0-9_]*)\s*\("
+    for match in re.finditer(fdp_pattern, stripped):
         method_name = match.group(1)
+        if method_name in _KOTLIN_SCOPE_METHODS:
+            continue
         if method_name not in KOTLIN_ALLOWED_FDP_METHODS:
             fdp_issues.append(ValidationIssue(
                 code="invalid_fdp_method",
@@ -127,21 +134,30 @@ def validate_kotlin_code(spec: HarnessSpec, emitted_code: str) -> StaticAuditRep
                 message=f"Unknown FDP method: {method_name}",
                 line=0
             ))
+    steps.append(StaticCheckStep(
+        name="fdp_method_validation",
+        status="failed" if fdp_issues else "passed",
+        issues=fdp_issues,
+    ))
     
     # 4. Unbounded Allocation
     alloc_issues = []
     alloc_pattern = r"(?:ByteArray|Array)\s*\(\s*(?:data|fdp|provider)\.consumeInt\(\s*\)\s*\)"
-    for _ in re.finditer(alloc_pattern, emitted_code):
+    for _ in re.finditer(alloc_pattern, stripped):
         alloc_issues.append(ValidationIssue(
             code="kotlin_unbounded_array_alloc",
             severity="error",
             message="Unbounded array allocation detected",
             line=0
         ))
+    steps.append(StaticCheckStep(
+        name="unbounded_allocation",
+        status="failed" if alloc_issues else "passed",
+        issues=alloc_issues,
+    ))
     
     # 5. Force Unwrap
     unwrap_issues = []
-    stripped = _strip_comments_and_strings(emitted_code)
     if "!!" in stripped:
         unwrap_issues.append(ValidationIssue(
             code="kotlin_force_unwrap",
@@ -149,18 +165,24 @@ def validate_kotlin_code(spec: HarnessSpec, emitted_code: str) -> StaticAuditRep
             message="Force non-null assertion (!!) used",
             line=0
         ))
+    steps.append(StaticCheckStep(
+        name="force_unwrap",
+        status="warning" if unwrap_issues else "passed",
+        issues=unwrap_issues,
+    ))
 
     # 6. Deep Hardening Warnings
     warning_issues = []
-    if re.search(r"\bGlobalScope\.(?:launch|async)\b", emitted_code):
+    if re.search(r"\bGlobalScope\.(?:launch|async)\b", stripped):
         warning_issues.append(ValidationIssue(
             code="kotlin_global_scope",
             severity="warning",
             message="GlobalScope.launch/async used outside sandbox",
             line=0
         ))
-    if re.search(r"\.write(?:Text|Bytes)\s*\(", emitted_code) and not any(
-        k in emitted_code for k in ("createTemp", "temp")
+    if re.search(r"\.write(?:Text|Bytes)\s*\(", stripped) and not re.search(
+        r"\b(?:createTempFile|createTempDir|Files\.createTemp\w*|File\.createTempFile)\b",
+        stripped,
     ):
         warning_issues.append(ValidationIssue(
             code="kotlin_unsandboxed_file_write",
@@ -168,7 +190,7 @@ def validate_kotlin_code(spec: HarnessSpec, emitted_code: str) -> StaticAuditRep
             message="Unsandboxed file write detected",
             line=0
         ))
-    if "runBlocking" in emitted_code and spec.strategy != "async_coroutine":
+    if re.search(r"\brunBlocking\b", stripped) and spec.strategy != "async_coroutine":
         warning_issues.append(ValidationIssue(
             code="kotlin_run_blocking_hint",
             severity="warning",
@@ -177,22 +199,34 @@ def validate_kotlin_code(spec: HarnessSpec, emitted_code: str) -> StaticAuditRep
         ))
     if warning_issues:
         steps.append(StaticCheckStep(name="deep_hardening", status="warning", issues=warning_issues))
-        issues.extend(warning_issues)
     else:
         steps.append(StaticCheckStep(name="deep_hardening", status="passed"))
 
+    # 7. Calls Target check
+    target_name = spec.target_callable.split(".")[-1]
+    target_found = bool(re.search(rf"\b{re.escape(target_name)}\s*\(", stripped))
+    target_issues: list[ValidationIssue] = []
+    if not target_found:
+        target_issues.append(ValidationIssue(
+            code="target_not_called",
+            severity="error",
+            message=f"Target callable {spec.target_callable!r} is never called.",
+            line=0,
+        ))
+    steps.append(StaticCheckStep(
+        name="target_call",
+        status="failed" if target_issues else "passed",
+        issues=target_issues,
+    ))
+
     # Aggregating issues
-    all_issues = syntax_issues + regex_issues + fdp_issues + alloc_issues + unwrap_issues + warning_issues
+    all_issues = syntax_issues + regex_issues + fdp_issues + alloc_issues + unwrap_issues + warning_issues + target_issues
     
     # API Calls check (FDP calls)
-    api_calls = re.findall(r"\b(?:data|fdp|provider)\.\w+\s*\(", emitted_code)
-    
-    # Calls Target check
-    target_name = spec.target_callable.split(".")[-1]
-    target_found = bool(re.search(rf"\b{re.escape(target_name)}\s*\(", emitted_code))
+    api_calls = re.findall(r"\b(?:data|fdp|provider)\.\w+\s*\(", stripped)
     
     # Assertions check
-    has_assertions = any(x in emitted_code for x in ["require(", "check(", "assert("])
+    has_assertions = any(x in stripped for x in ["require(", "check(", "assert("])
 
     err_cnt = len([i for i in all_issues if i.severity == "error"])
     warn_cnt = len([i for i in all_issues if i.severity == "warning"])

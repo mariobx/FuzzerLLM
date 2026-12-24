@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import logging
+import secrets
 import sys
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -53,6 +55,7 @@ def _resolve_stage_configs(
     api_base: str | None,
     api_key: str | None,
     heuristic_triage: bool,
+    allow_missing_router: bool = False,
     disable_thinking: bool,
     reasoning_effort: str | None,
 ) -> dict[str, StageLLMConfig]:
@@ -61,7 +64,11 @@ def _resolve_stage_configs(
     configs: dict[str, StageLLMConfig] = {}
     for stage in STAGES:
         stage_model = overrides[stage] or model
-        if stage_model is None and heuristic_triage and stage == "router":
+        if (
+            stage_model is None
+            and stage == "router"
+            and (heuristic_triage or (allow_missing_router and not (SYSTEM_CONFIG.fuzzer_llm_model or SYSTEM_CONFIG.atheris_llm_model)))
+        ):
             configs[stage] = _HEURISTIC_ROUTER_PLACEHOLDER
             continue
         try:
@@ -138,19 +145,19 @@ def fuzz_command(
     router_model: str | None = typer.Option(None, "--router-model", help="Stage 1b router model."),
     synth_model: str | None = typer.Option(None, "--synth-model", help="Stage 2 synthesis model."),
     repair_model: str | None = typer.Option(None, "--repair-model", help="Stage 3-5 repair model."),
-    max_tokens: int | None = typer.Option(None, "--max-tokens", help="Max completion tokens per call."),
-    timeout: int | None = typer.Option(None, "--timeout", help="Preflight timeout (seconds)."),
+    max_tokens: int | None = typer.Option(None, "--max-tokens", min=1, help="Max completion tokens per call."),
+    timeout: int | None = typer.Option(None, "--timeout", min=1, help="Preflight timeout (seconds)."),
     max_cost_usd: float | None = typer.Option(None, "--max-cost-usd", help="Per-target USD budget."),
     max_batch_cost_usd: float | None = typer.Option(
         None, "--max-batch-cost-usd", help="Batch-wide USD budget."
     ),
-    max_repairs: int = typer.Option(6, "--max-repairs", help="Repair loop attempt cap."),
+    max_repairs: int = typer.Option(6, "--max-repairs", min=1, help="Repair loop attempt cap."),
     oracle_mode: str = typer.Option("auto", "--oracle-mode", help="Oracle synthesis mode: auto, crash-only, roundtrip, differential."),
     export_sarif: Path | None = typer.Option(None, "--export-sarif", help="Write SARIF 2.1.0 report path."),  # noqa: B008
     html_report: bool = typer.Option(False, "--html-report", help="Write standalone offline report.html inside run dir."),
     ci_pack: bool = typer.Option(False, "--ci-pack", help="Write ClusterFuzzLite & GitLab CI templates inside run dir."),
     sarif_input: Path | None = typer.Option(None, "--sarif", help="Optional SARIF 2.1.0 input to prioritize flagged sinks."),  # noqa: B008
-    limit: int | None = typer.Option(None, "--limit", "-n", help="Max targets to process."),
+    limit: int | None = typer.Option(None, "--limit", "-n", min=1, help="Max targets to process."),
     smell: bool = typer.Option(False, "--smell", help="Only smelly targets."),
     smell_threshold: float = typer.Option(65.0, "--smell-threshold", help="Maintainability cutoff."),
     test_threshold: float = typer.Option(1.1, "--test-threshold", help="Test-probability cutoff."),
@@ -179,9 +186,6 @@ def fuzz_command(
     """Generate, repair, and fuzz FuzzerLLM harnesses for discovered targets."""
     configure_pipeline_logging(level=logging.DEBUG if debug else logging.INFO)
 
-    if (src_dir is None) == (url is None):
-        typer.echo("fuzz: pass exactly one of --src-dir or --url", err=True)
-        raise typer.Exit(code=2)
     if all_targets and limit is not None:
         typer.echo("fuzz: --all-targets and --limit are mutually exclusive", err=True)
         raise typer.Exit(code=2)
@@ -190,31 +194,12 @@ def fuzz_command(
         raise typer.Exit(code=2)
 
     # -------------------------------------------------------------- #
-    # Stage configs (LLM routing); resolve before creating any run dir
-    # so a missing/invalid model exits non-zero without leaving an
-    # orphan run_*/ directory on disk.
-    # -------------------------------------------------------------- #
-    stage_configs = _resolve_stage_configs(
-        model=model,
-        router_model=router_model,
-        synth_model=synth_model,
-        repair_model=repair_model,
-        max_tokens=max_tokens,
-        timeout=timeout,
-        api_base=api_base,
-        api_key=api_key,
-        heuristic_triage=heuristic_triage,
-        disable_thinking=disable_thinking,
-        reasoning_effort=reasoning_effort,
-    )
-    # Stage configs carry all routing; per-stage LM objects are built lazily
-    # inside the pipeline, so no dspy dependency at CLI parse time.
-    lm_overrides: dict[str, Any] = {}
-
-    # -------------------------------------------------------------- #
-    # Run directory: resume an existing run or start a fresh one.
+    # Run directory / resume manifest (loaded before validation so
+    # omitted CLI flags can be restored from run_manifest.json).
     # -------------------------------------------------------------- #
     resumed = resume is not None
+    manifest: dict[str, Any] = {}
+    run_root_dir: Path | None = None
     if resumed:
         try:
             run_root_dir = resolve_resume_target(resume, output_dir)
@@ -226,11 +211,74 @@ def fuzz_command(
         except (FileNotFoundError, ValueError) as exc:
             typer.echo(f"fuzz: {exc}", err=True)
             raise typer.Exit(code=2) from exc
+        restored: list[str] = []
+        if src_dir is None and url is None:
+            if isinstance(manifest.get("src_dir"), str) and manifest["src_dir"]:
+                src_dir = Path(manifest["src_dir"])
+                restored.append(f"src_dir={src_dir}")
+            elif isinstance(manifest.get("url"), str) and manifest["url"]:
+                url = manifest["url"]
+                restored.append(f"url={url}")
+        if model is None and isinstance(manifest.get("model"), str) and manifest["model"]:
+            model = manifest["model"]
+            restored.append(f"model={model}")
+        if router_model is None and isinstance(manifest.get("router_model"), str) and manifest["router_model"]:
+            router_model = manifest["router_model"]
+            restored.append(f"router_model={router_model}")
+        if synth_model is None and isinstance(manifest.get("synth_model"), str) and manifest["synth_model"]:
+            synth_model = manifest["synth_model"]
+            restored.append(f"synth_model={synth_model}")
+        if repair_model is None and isinstance(manifest.get("repair_model"), str) and manifest["repair_model"]:
+            repair_model = manifest["repair_model"]
+            restored.append(f"repair_model={repair_model}")
+        if lang is None and isinstance(manifest.get("lang"), list) and manifest["lang"]:
+            lang = [str(x) for x in manifest["lang"]]
+            restored.append(f"lang={lang}")
+        if engine is None and isinstance(manifest.get("engine"), str) and manifest["engine"]:
+            engine = manifest["engine"]
+            restored.append(f"engine={engine}")
         typer.echo(f"resuming run {run_root_dir} (started {manifest.get('started_at', '?')})")
-    else:
-        run_root_dir = output_dir / f"run_{datetime.now().strftime('%Y-%m-%d_%H-%M-%S')}"
+        if restored:
+            typer.echo(f"resume: restored from manifest: {', '.join(restored)}")
+
+    if (src_dir is None) == (url is None):
+        typer.echo("fuzz: pass exactly one of --src-dir or --url", err=True)
+        raise typer.Exit(code=2)
+
+    # -------------------------------------------------------------- #
+    # Stage configs (LLM routing); resolve before creating any run dir
+    # so a missing/invalid model exits non-zero without leaving an
+    # orphan run_*/ directory on disk.
+    # -------------------------------------------------------------- #
+    is_multilang = run_target_pipeline is _DEFAULT_LEGACY_ORCHESTRATOR
+    stage_configs = _resolve_stage_configs(
+        model=model,
+        router_model=router_model,
+        synth_model=synth_model,
+        repair_model=repair_model,
+        max_tokens=max_tokens,
+        timeout=timeout,
+        api_base=api_base,
+        api_key=api_key,
+        heuristic_triage=heuristic_triage,
+        allow_missing_router=is_multilang,
+        disable_thinking=disable_thinking,
+        reasoning_effort=reasoning_effort,
+    )
+    # Stage configs carry all routing; per-stage LM objects are built lazily
+    # inside the pipeline, so no dspy dependency at CLI parse time.
+    lm_overrides: dict[str, Any] = {}
+
+    if not resumed:
+        now = datetime.now()
+        base_name = f"run_{now.strftime('%Y-%m-%d_%H-%M-%S')}"
+        run_root_dir = output_dir / base_name
+        if run_root_dir.exists():
+            run_root_dir = output_dir / f"{base_name}_{now.strftime('%f')}"
+        if run_root_dir.exists():
+            run_root_dir = output_dir / f"{base_name}_{secrets.token_hex(3)}"
         manifest = {
-            "started_at": datetime.now().isoformat(timespec="seconds"),
+            "started_at": now.isoformat(timespec="seconds"),
             "src_dir": str(src_dir) if src_dir is not None else None,
             "url": url,
             "output_dir": str(output_dir),
@@ -250,6 +298,7 @@ def fuzz_command(
         save_last_run_tokens(output_dir, run_root_dir, cli_args=sys.argv[1:])
         typer.echo(f"run directory: {run_root_dir}")
 
+    assert run_root_dir is not None
     csv_logger = RunMetricsCSVLogger(run_root_dir / "pipeline_runs.csv")
 
     # -------------------------------------------------------------- #
@@ -319,8 +368,23 @@ def fuzz_command(
                 sarif_path = write_sarif_report(export_sarif, collect_audit_sarif_items(run_root_dir))
                 typer.echo(f"Wrote SARIF report: {sarif_path}")
             if ci_pack and summaries:
-                write_ci_pack(run_root_dir, summaries[0].language, summaries[0].slug)
-                typer.echo("Wrote CI templates into run dir.")
+                first_by_lang: dict[str, Any] = {}
+                for s in summaries:
+                    first_by_lang.setdefault(s.language, s)
+                unique_langs = list(first_by_lang.keys())
+                primary = first_by_lang[unique_langs[0]]
+                write_ci_pack(run_root_dir, primary.language, primary.slug)
+                if len(unique_langs) > 1:
+                    for extra_lang in unique_langs:
+                        s = first_by_lang[extra_lang]
+                        write_ci_pack(run_root_dir / "ci" / extra_lang, s.language, s.slug)
+                    typer.echo(
+                        f"warning: --ci-pack top-level workflows cover {primary.language!r}; "
+                        f"wrote per-language templates for {unique_langs} under {run_root_dir / 'ci'}",
+                        err=True,
+                    )
+                else:
+                    typer.echo(f"Wrote CI templates for {primary.language} into run dir.")
         else:
             candidates, filtered_records = discover_targets(
                 repo_dir,
@@ -360,7 +424,15 @@ def fuzz_command(
                 )
 
         if keep_alive and viz_stop_handle is not None:
-            typer.echo("visualizer left running (--keep-alive)")
+            typer.echo("visualizer left running (--keep-alive; press Ctrl+C to stop)")
+            try:
+                while True:
+                    time.sleep(1.0)
+            except KeyboardInterrupt:
+                typer.echo("stopping visualizer")
+            finally:
+                viz_stop_handle.stop()
+                viz_stop_handle = None
             return
     finally:
         if viz_stop_handle is not None and not keep_alive:

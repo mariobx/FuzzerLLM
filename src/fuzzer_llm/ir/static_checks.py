@@ -58,11 +58,13 @@ class StaticAuditReport(BaseModel):
                     f"[{step.name}] status={step.status} tool={step.tool_used}"
                 )
                 for issue in step.issues:
-                    loc = f" line={issue.line} column={issue.column}"
-                    if issue.line or issue.column:
-                        loc = f" line={issue.line} column={issue.column}"
+                    loc = (
+                        f" line={issue.line} column={issue.column}"
+                        if (issue.line or issue.column)
+                        else ""
+                    )
                     lines.append(f"    issue[{issue.code}] {issue.message}{loc}")
-        summary = " ".join(lines).strip()
+        summary = "\n".join(lines).strip()
         if not summary:
             return ""
         return f"STATIC AUDIT ({self.overall_status}):\n{summary}"

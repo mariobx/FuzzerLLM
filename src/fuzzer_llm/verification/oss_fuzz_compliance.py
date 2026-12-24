@@ -14,6 +14,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from fuzzer_llm.verification.build_sh_linter import lint_build_sh
+
 Language = Literal[
     "c",
     "cpp",
@@ -34,17 +36,32 @@ _REQUIRED_PROJECT_FIELDS = (
     "fuzzing_engines",
 )
 
-_HARNESS_RULES: dict[str, tuple[str, ...]] = {
+# Each rule item is either a required substring or a tuple of acceptable alternatives (any-of).
+_HARNESS_RULES: dict[str, tuple[str | tuple[str, ...], ...]] = {
     "c": ("LLVMFuzzerTestOneInput",),
     "cpp": ('extern "C"', "LLVMFuzzerTestOneInput"),
     "python": ("atheris.Setup", "TestOneInput"),
-    "rust": ("fuzz_target!",),
+    "rust": (("fuzz_target!", "pub fn fuzz_one("),),
     "go": ("func Fuzz", "*testing.F"),
     "js": ("fuzz",),
     "ts": ("fuzz",),
     "kotlin": ("@JvmStatic", "fuzzerTestOneInput"),
     "swift": ('@_cdecl("LLVMFuzzerTestOneInput")', "LLVMFuzzerTestOneInput"),
 }
+
+_EXCLUDED_SCAN_DIRS = frozenset({"context", "reports", "oss_fuzz", ".git", "__pycache__"})
+_LANG_SUFFIXES: dict[str, set[str]] = {
+    "c": {".c"},
+    "cpp": {".cpp", ".cc", ".cxx"},
+    "python": {".py"},
+    "rust": {".rs"},
+    "go": {".go"},
+    "js": {".js", ".mjs", ".cjs"},
+    "ts": {".ts", ".mts", ".cts"},
+    "kotlin": {".kt"},
+    "swift": {".swift"},
+}
+_ALL_HARNESS_SUFFIXES = frozenset().union(*_LANG_SUFFIXES.values())
 
 
 class OssFuzzIssue(BaseModel):
@@ -79,17 +96,19 @@ def _missing_fields(text: str, fields: tuple[str, ...]) -> list[str]:
 
 
 def _primary_file(bundle_dir: Path, language: str) -> Path | None:
-    candidates: list[Path] = []
+    candidates: list[str] = []
     if language == "python":
-        candidates = ["harness.py", "harness_test.py"]
+        candidates = ["harness.py", "harness_test.py", "atheris_harness.py"]
     elif language == "go":
         candidates = ["harness_test.go"]
     elif language in ("c", "cpp"):
-        candidates = ["harness.c", "harness.cpp", "harness.cc"]
+        candidates = ["harness.c", "harness.cpp", "harness.cc", "fuzz_target.c", "fuzz_target.cc"]
     elif language == "rust":
-        candidates = ["harness.rs"]
-    elif language in ("js", "ts"):
-        candidates = ["harness.js", "harness.ts"]
+        candidates = ["harness.rs", "fuzz/src/main.rs"]
+    elif language == "js":
+        candidates = ["harness.js"]
+    elif language == "ts":
+        candidates = ["harness.ts"]
     elif language == "kotlin":
         candidates = ["FuzzTarget.kt", "harness.kt"]
     elif language == "swift":
@@ -100,10 +119,30 @@ def _primary_file(bundle_dir: Path, language: str) -> Path | None:
         if path.exists():
             return path
 
+    glob_patterns: dict[str, tuple[str, ...]] = {
+        "rust": ("fuzz/fuzz_targets/*.rs",),
+        "go": ("*_fuzz_test.go",),
+        "js": ("fuzz_*.js",),
+        "ts": ("fuzz_*.ts",),
+    }
+    for pattern in glob_patterns.get(language, ()):
+        matches = sorted(p for p in bundle_dir.glob(pattern) if p.is_file())
+        if matches:
+            return matches[0]
+
+    preferred_suffixes = _LANG_SUFFIXES.get(language, set())
+    fallback: Path | None = None
     for path in sorted(bundle_dir.rglob("*")):
-        if path.is_file() and path.suffix in {".c", ".cpp", ".cc", ".py", ".kt", ".swift"}:
+        if not path.is_file():
+            continue
+        rel_parts = set(path.relative_to(bundle_dir).parts[:-1])
+        if rel_parts & _EXCLUDED_SCAN_DIRS:
+            continue
+        if path.suffix in preferred_suffixes:
             return path
-    return None
+        if fallback is None and path.suffix in _ALL_HARNESS_SUFFIXES:
+            fallback = path
+    return fallback
 
 
 def validate_oss_fuzz_bundle(
@@ -190,59 +229,11 @@ def validate_oss_fuzz_bundle(
             "oss_fuzz/build.sh is required.",
         )
     else:
-        first_line = build_text.splitlines()[0] if build_text else ""
-        if not first_line.startswith("#!/bin/bash -eu") and not first_line.startswith(
-            "#!/usr/bin/env bash"
-        ):
-            add_error(
-                "oss_fuzz/build.sh",
-                "BAD_SHEBANG",
-                "build.sh must start with a bash shebang.",
-            )
-
-        if "-fsanitize=" in build_text:
-            add_error(
-                "oss_fuzz/build.sh",
-                "HARDCODED_SANITIZER",
-                "build.sh must not hardcode -fsanitize=; OSS-Fuzz injects "
-                "sanitizers via $CFLAGS/$CXXFLAGS.",
-            )
-
-        if language != "go" and "$OUT" not in build_text:
-            add_error(
-                "oss_fuzz/build.sh",
-                "MISSING_OUT",
-                "build.sh must reference $OUT.",
-            )
-
-        if language == "go":
-            if "compile_native_go_fuzzer" not in build_text:
-                add_error(
-                    "oss_fuzz/build.sh",
-                    "MISSING_GO_ENTRY",
-                    "build.sh must reference compile_native_go_fuzzer.",
-                )
-        elif language == "kotlin":
-            if "jazzer_driver" not in build_text:
-                add_error(
-                    "oss_fuzz/build.sh",
-                    "MISSING_JAZZER_DRIVER",
-                    "build.sh must reference jazzer_driver.",
-                )
-        elif language == "swift":
-            if "swift build" not in build_text:
-                add_error(
-                    "oss_fuzz/build.sh",
-                    "MISSING_SWIFT_BUILD",
-                    "build.sh must reference swift build.",
-                )
-        else:
-            if language in ("c", "cpp") and "$LIB_FUZZING_ENGINE" not in build_text:
-                add_error(
-                    "oss_fuzz/build.sh",
-                    "MISSING_FUZZING_ENGINE",
-                    "build.sh must reference $LIB_FUZZING_ENGINE.",
-                )
+        for lint_issue in lint_build_sh(build_text, language=language):
+            if lint_issue.severity == "error":
+                add_error("oss_fuzz/build.sh", lint_issue.code, lint_issue.message)
+            else:
+                add_warning("oss_fuzz/build.sh", lint_issue.code, lint_issue.message)
 
     if language in _HARNESS_RULES:
         primary = _primary_file(bundle_dir, language)
@@ -254,12 +245,19 @@ def validate_oss_fuzz_bundle(
             )
         else:
             harness_text = _read(primary)
-            for marker in _HARNESS_RULES[language]:
-                if marker not in harness_text:
+            for rule in _HARNESS_RULES[language]:
+                if isinstance(rule, tuple):
+                    if not any(marker in harness_text for marker in rule):
+                        add_error(
+                            primary.name,
+                            "MISSING_HARNESS_SYMBOL",
+                            f"Harness is missing any of required symbols: {', '.join(rule)}",
+                        )
+                elif rule not in harness_text:
                     add_error(
                         primary.name,
                         "MISSING_HARNESS_SYMBOL",
-                        f"Harness is missing required symbol: {marker}",
+                        f"Harness is missing required symbol: {rule}",
                     )
 
     compliant = not any(issue.severity == "error" for issue in issues)

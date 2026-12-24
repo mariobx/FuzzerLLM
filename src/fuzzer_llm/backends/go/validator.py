@@ -35,7 +35,52 @@ GO_ALLOWED_FUZZ_TYPES: frozenset[str] = frozenset(
 _FORBIDDEN_IMPORTS = ('"os/exec"', '"syscall"', '"math/rand"', '"crypto/rand"')
 _FORBIDDEN_CALLS = ("time.Now(", "os.Exit(", "os.RemoveAll(")
 _FUZZ_SIG_RE = re.compile(r"f\.Fuzz\s*\(\s*func\s*\(\s*t\s*\*testing\.T\s*(?:,\s*([^)]*))?\)")
-_ADD_RE = re.compile(r"\bf\.Add\s*\(([^)]*)\)")
+_ADD_CALL_START_RE = re.compile(r"\bf\.Add\s*\(")
+
+
+def _iter_f_add_args(code: str) -> list[str]:
+    """Extract argument slices for each `f.Add(...)` call using quote-aware balanced parens."""
+    results: list[str] = []
+    n = len(code)
+    for m in _ADD_CALL_START_RE.finditer(code):
+        i = m.end()
+        start = i
+        depth = 1
+        while i < n and depth > 0:
+            ch = code[i]
+            if ch == '"':
+                i += 1
+                while i < n and code[i] != '"':
+                    if code[i] == "\\" and i + 1 < n:
+                        i += 2
+                    else:
+                        i += 1
+                i += 1
+                continue
+            if ch == "`":
+                i += 1
+                while i < n and code[i] != "`":
+                    i += 1
+                i += 1
+                continue
+            if ch == "'":
+                i += 1
+                while i < n and code[i] != "'":
+                    if code[i] == "\\" and i + 1 < n:
+                        i += 2
+                    else:
+                        i += 1
+                i += 1
+                continue
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    results.append(code[start:i])
+                    break
+            i += 1
+    return results
 
 
 def _go_parse_issues(code: str) -> list[ValidationIssue]:
@@ -102,19 +147,41 @@ def _split_top_level_args(args_str: str) -> list[str]:
             i += 1
             while i < n and args_str[i] != '"':
                 if args_str[i] == "\\":
-                    current.append(args_str[i + 1])
-                    i += 1
+                    if i + 1 < n:
+                        current.append(args_str[i])
+                        current.append(args_str[i + 1])
+                        i += 1
+                    else:
+                        current.append(args_str[i])
                 else:
                     current.append(args_str[i])
                 i += 1
-            current.append('"')
+            if i < n:
+                current.append('"')
         elif ch == "`":
             current.append(ch)
             i += 1
             while i < n and args_str[i] != "`":
                 current.append(args_str[i])
                 i += 1
-            current.append("`")
+            if i < n:
+                current.append("`")
+        elif ch == "'":
+            current.append(ch)
+            i += 1
+            while i < n and args_str[i] != "'":
+                if args_str[i] == "\\":
+                    if i + 1 < n:
+                        current.append(args_str[i])
+                        current.append(args_str[i + 1])
+                        i += 1
+                    else:
+                        current.append(args_str[i])
+                else:
+                    current.append(args_str[i])
+                i += 1
+            if i < n:
+                current.append("'")
         elif ch == "," and depth == 0:
             args.append("".join(current))
             current = []
@@ -234,8 +301,8 @@ def validate_go_code(spec: HarnessSpec, emitted_code: str) -> StaticAuditReport:
 
     # 9. Seed arity match
     if fuzz_params:
-        for add_m in _ADD_RE.finditer(emitted_code):
-            args_str = add_m.group(1).strip()
+        for raw_args in _iter_f_add_args(emitted_code):
+            args_str = raw_args.strip()
             arg_count = len(_split_top_level_args(args_str)) if args_str else 0
             if arg_count != len(fuzz_params):
                 issues.append(

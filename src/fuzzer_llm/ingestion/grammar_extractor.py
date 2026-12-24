@@ -70,7 +70,11 @@ def render_bnf(grammar: ExtractedGrammar) -> str:
     for rule in grammar.rules:
         alts = []
         for prod in rule.productions:
-            alts.append(" ".join(f'"{t.replace(chr(34), chr(92) + chr(34))}"' for t in prod))
+            escaped_parts = [
+                '"' + t.replace("\\", "\\\\").replace('"', '\\"') + '"'
+                for t in prod
+            ]
+            alts.append(" ".join(escaped_parts))
         if alts:
             lines.append(f"<{rule.nonterminal}>::= " + " | ".join(alts))
     return "\n".join(lines)

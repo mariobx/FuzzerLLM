@@ -56,16 +56,25 @@ def _import_redeclares_target(norm: str, target_bare: str, header: str) -> bool:
     if not norm:
         return False
     redecl = re.compile(
-        r"(?:import\s*\{[^}]*"
+        r"(?:import\s*\{[^}]*\b"
         + re.escape(target_bare)
-        + r"\b[^}]*\}"
-        r"|\bconst\s*\{[^}]*"
+        + r"\b[^}]*\}\s*from\s*['\"]([^'\"]+)['\"]"
+        r"|\bconst\s*\{[^}]*\b"
         + re.escape(target_bare)
-        + r"\b[^}]*\}\s*=\s*require\()",
-        re.IGNORECASE,
+        + r"\b[^}]*\}\s*=\s*require\(\s*['\"]([^'\"]+)['\"]\s*\))",
     )
-    stripped = header.lstrip("./")
-    return bool(redecl.search(norm)) and (stripped in norm or header in norm)
+    m = redecl.search(norm)
+    if not m:
+        return False
+    mod_spec = (m.group(1) or m.group(2) or "").strip()
+
+    def _norm_spec(s: str) -> str:
+        s = s.strip()
+        if s.startswith("./"):
+            s = s[2:]
+        return re.sub(r"\.(?:[cm]?[jt]s)$", "", s)
+
+    return _norm_spec(mod_spec) == _norm_spec(header)
 
 
 def render_js_ts_source(spec: HarnessSpec) -> str:
@@ -140,6 +149,14 @@ def emit_js_ts_files(
     fname = f"fuzz_{slug}.{ext}"
     src = render_js_ts_source(spec)
 
+    fuzz_cmd = (
+        (
+            f"tsc --strict --skipLibCheck --target ES2022 --module CommonJS --outDir .fuzz_out {fname}"
+            f" && jazzer .fuzz_out/fuzz_{slug}.js seeds/ -- -max_len={spec.max_len} -timeout=10 -dict=fuzz.dict"
+        )
+        if is_ts
+        else f"jazzer {fname} seeds/ -- -max_len={spec.max_len} -timeout=10 -dict=fuzz.dict"
+    )
     pkg_frag = json.dumps(
         {
             "devDependencies": {
@@ -147,7 +164,7 @@ def emit_js_ts_files(
                 **({"typescript": "^5.0.0", "ts-node": "^10.9.0"} if is_ts else {}),
             },
             "scripts": {
-                f"fuzz:{slug}": f"jazzer fuzz_{slug}.js seeds/ -- -max_len={spec.max_len} -timeout=10 -dict=fuzz.dict"
+                f"fuzz:{slug}": fuzz_cmd
             },
         },
         indent=2,
@@ -158,12 +175,21 @@ def emit_js_ts_files(
         "set -euo pipefail\n"
         'echo "Install devDependencies in your sandbox: npm install --save-dev @jazzer.js/core'
         + (' typescript ts-node"\n' if is_ts else '"\n')
-        + (f"npx tsc --noEmit --strict --skipLibCheck {fname}\n" if is_ts else f"node --check {fname}\n")
+        + (
+            f"npx tsc --strict --skipLibCheck --target ES2022 --module CommonJS --outDir .fuzz_out {fname}\n"
+            if is_ts
+            else f"node --check {fname}\n"
+        )
     )
     run_sh = (
         "#!/usr/bin/env bash\n"
         "set -euo pipefail\n"
-        f"npx jazzer fuzz_{slug}.js seeds/ -- -max_len={spec.max_len} -timeout=10 -dict=fuzz.dict\n"
+        + (
+            f"npx tsc --strict --skipLibCheck --target ES2022 --module CommonJS --outDir .fuzz_out {fname}\n"
+            f"npx jazzer .fuzz_out/fuzz_{slug}.js seeds/ -- -max_len={spec.max_len} -timeout=10 -dict=fuzz.dict\n"
+            if is_ts
+            else f"npx jazzer {fname} seeds/ -- -max_len={spec.max_len} -timeout=10 -dict=fuzz.dict\n"
+        )
     )
     return [
         EmittedFile(rel_path=fname, content=src),

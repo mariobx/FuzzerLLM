@@ -44,36 +44,78 @@ const renderComplianceBadge = (container, compliance) => {
   container.appendChild(span);
 };
 
+function makeChip(text, extraClass) {
+  const chip = document.createElement('span');
+  chip.className = extraClass ? `summary-chip ${extraClass}` : 'summary-chip';
+  chip.textContent = text;
+  return chip;
+}
+
 const renderRunSummaryBanner = (container, summary) => {
   container.textContent = "";
-  if (Object.keys(summary).length === 0) return;
+  if (!summary || Object.keys(summary).length === 0) return;
 
   const div = document.createElement('div');
   div.className = 'summary-stats';
 
-  const keysToRender = [
-    'languages',
-    'targets_total',
-    'verified_count',
-    'avg_quality_score',
-    'duration_sec'
-  ];
+  const total = summary.total_targets !== undefined ? summary.total_targets : summary.targets_total;
+  if (total !== undefined && total !== null) {
+    div.appendChild(makeChip(`Targets: ${total}`));
+  }
 
-  keysToRender.forEach(key => {
-    if (Object.prototype.hasOwnProperty.call(summary, key)) {
-      const chip = document.createElement('span');
-      chip.className = 'summary-chip';
-      
-      let value = summary[key];
-      if (key === 'languages' && Array.isArray(value)) {
-        value = value.join(', ');
+  if (summary.tiers && typeof summary.tiers === 'object') {
+    ['GOLD', 'SILVER', 'BRONZE', 'REJECTED'].forEach(tier => {
+      const count = summary.tiers[tier];
+      if (typeof count === 'number' && count > 0) {
+        div.appendChild(makeChip(`${tier}: ${count}`, `chip-tier-${tier}`));
       }
-      
-      chip.textContent = `${key.replace(/_/g, ' ')}: ${value}`;
-      div.appendChild(chip);
-    }
-  });
+    });
+    Object.keys(summary.tiers).forEach(tier => {
+      if (['GOLD', 'SILVER', 'BRONZE', 'REJECTED'].indexOf(tier) !== -1) return;
+      const count = summary.tiers[tier];
+      if (typeof count === 'number' && count > 0) {
+        div.appendChild(makeChip(`${tier}: ${count}`));
+      }
+    });
+  }
 
+  if (summary.avg_quality_score !== undefined && summary.avg_quality_score !== null) {
+    const num = Number(summary.avg_quality_score);
+    const formatted = Number.isFinite(num) ? num.toFixed(1) : String(summary.avg_quality_score);
+    div.appendChild(makeChip(`Avg Q: ${formatted}`));
+  }
+
+  if (summary.oracle_mode) {
+    div.appendChild(makeChip(`Oracle: ${summary.oracle_mode}`));
+  }
+
+  let langs = summary.languages;
+  if ((!Array.isArray(langs) || !langs.length) && Array.isArray(summary.targets)) {
+    const seen = [];
+    summary.targets.forEach(t => {
+      const lang = t && t.language ? String(t.language).toLowerCase() : '';
+      if (lang && seen.indexOf(lang) === -1) seen.push(lang);
+    });
+    langs = seen;
+  }
+  if (Array.isArray(langs) && langs.length > 0) {
+    div.appendChild(makeChip(`Languages: ${langs.join(', ')}`));
+  } else if (typeof langs === 'string' && langs.trim()) {
+    div.appendChild(makeChip(`Languages: ${langs}`));
+  }
+
+  if (summary.verified_count !== undefined && summary.verified_count !== null) {
+    div.appendChild(makeChip(`Verified: ${summary.verified_count}`));
+  }
+
+  if (summary.duration_sec !== undefined && summary.duration_sec !== null) {
+    div.appendChild(makeChip(`Duration: ${summary.duration_sec}s`));
+  }
+
+  if (div.childNodes.length === 0) {
+    container.textContent = 'Static-only multi-language harness run';
+    return;
+  }
   container.appendChild(div);
 };
 
