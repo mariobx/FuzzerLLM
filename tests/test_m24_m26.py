@@ -92,7 +92,7 @@ def test_emitter_normalization() -> None:
     sym = SimpleNamespace(source_code="package godotenv\nfunc Read() {}", abs_path="/tmp/godotenv/godotenv.go")
     go_src = render_go_source(go_spec, symbol=sym)
     assert go_src.startswith("// Generated")
-    assert "package godotenv_test" in go_src
+    assert "package godotenv\n" in go_src
     assert '"os"' in go_src
     assert '"fmt"' in go_src
     assert '"."' not in go_src

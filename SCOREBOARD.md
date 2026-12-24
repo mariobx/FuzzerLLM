@@ -33,3 +33,22 @@ Live tracking of static-only harness generation across real OSS parser repos (`/
 - **GOLD**: **`30 / 32` (`93.8%`)**
 - **First-Pass (`0` repairs)**: **`24 / 32` (`75.0%`)**
 - **Progression**: R2 `2/12` (`16.7%` GOLD) → R3 `M25` `12/14` (`85.7%`) → R4–R5 `M26`–`M27` (`qwen4` `7/7`, `cascade` `6/7`) → **R7 `M28` `30/32` (`93.8%` GOLD, `96.9%` CLEAN across 4 distinct model families!)**
+
+## Round 8 (`M32`) — Hard 10-OSS-Repo + TS Stress Test (Ananke + NYX, `--oracle-mode auto`)
+
+Added 3 untouched harder repos (`simpleini` C++ header-only, `python-semver`, `gjson`) plus `M29`–`M31` (`constraints.py`, `dict_miner.py`, QuartetFuzz `quality_scorer.py` P1–P4, OSS-Fuzz `project.yaml`, `seeds_manifest.json`, `go_skip_in_fuzz`).
+
+| Model | Host | Targets | GOLD | SILVER | CLEAN | REJECTED | Avg Q (P1–P4) | Key Result |
+|---|---|---:|---:|---:|---:|---:|---:|---|
+| **`unsloth/qwen4`** | Ananke | 11 | **9** | 1 | **10** | 1 | **87.3** | `cjson` round-trip `cJSON_PrintUnformatted` + `cJSON_Delete` (`q=90.0`), `fixture-ts` `q=100.0`, `10/11` in `2m36s` (`12.9s` avg); only `simpleini` `SI_UTF8` macro scope failed |
+| **`nyx/gemma-4-26B-A4B-it`** | NYX | 11 | **9** | 1 | **10** | 1 | **88.2** | `tomli`/`python-semver`/`fixture-ts` **`q=100.0`**, `godotenv` `q=95.0`, **`simpleini` GOLD `q=90.0`**, `gjson` `q=85.0`! Post-fix `json5` re-run: **GOLD `q=90.0` (0-rep)** → **`11/11` CLEAN (`10 GOLD + 1 SILVER`)**! |
+| **`unsloth/ornith`** | Ananke | 11 | **9** | 0 | **9** | 2 | **87.3** | `8/11` 0-rep (`18.3s` avg): **`simpleini` GOLD `q=90.0` (0-rep)**, `python-semver` `q=100.0` (verified live post-fix `fdp` + `from semver.version import Version`), `gjson` `q=85.0` (verified live `package gjson`) |
+| **`unsloth/cascade`** | Ananke | 11 | **7** | 1 | **8** | 3 | **75.9** | `inih` `q=100.0`, **`simpleini` GOLD (0-rep)**, `gjson` GOLD (0-rep), `godotenv` GOLD (0-rep), `cjson` GOLD (0-rep); `python-semver` truncated at `4096` tokens |
+
+- **R8 Baseline Aggregate (44 targets):** **`34/44` GOLD (`77.3%`), `37/44` CLEAN (`84.1%`)**
+- **Untouched hard repos:** `gjson` **`4/4` GOLD (`100%`, 0-rep)** · `simpleini` **`3/4` GOLD** · `python-semver` **`3/4` GOLD**
+- **Bugs caught & fixed live in `M32`:**
+  1. `backends/python/emitter.py`: auto-emit `fdp = atheris.FuzzedDataProvider(data)` when `fdp.` is used + `from <mod> import <Class>` for bare `Class.method` calls.
+  2. `backends/go/emitter.py`: emit in-package `package <pkg>` (not `package <pkg>_test`) when target is called bare locally.
+  3. `backends/js_ts/emitter.py`: regex-strip single- and double-quoted duplicate `@jazzer.js/core` `FuzzedDataProvider` imports from both `helper_code` and `harness_body`.
+  4. Verified post-fix live: `ornith/python-semver` (`q=100.0`), `ornith/gjson` (`q=85.0`), and `nyx/gemma-4-26B-A4B-it` `json5` (`GOLD q=90.0`, 0-rep).

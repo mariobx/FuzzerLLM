@@ -72,11 +72,24 @@ def emit_python_files(
     if extra_imports:
         lines.extend(extra_imports)
 
+    target_mod = spec.target_import_or_header
+    cls_import_line: str | None = None
+    if "." in spec.target_callable:
+        cls_name = spec.target_callable.split(".", 1)[0]
+        if (
+            cls_name
+            and cls_name.isidentifier()
+            and not re.search(rf"\b{re.escape(target_mod)}\.{re.escape(cls_name)}\b", spec.harness_body)
+            and re.search(rf"\b{re.escape(cls_name)}\s*\.", spec.harness_body)
+        ):
+            cls_import_line = f"    from {target_mod} import {cls_name}"
+
     lines.extend(
         [
             "",
             "with atheris.instrument_imports():",
-            f"    import {spec.target_import_or_header}",
+            f"    import {target_mod}",
+            *([cls_import_line] if cls_import_line else []),
             "",
         ]
     )
@@ -85,6 +98,8 @@ def emit_python_files(
 
     body_lines = spec.harness_body.rstrip().splitlines() or ["pass"]
     lines.append("def TestOneInput(data: bytes) -> None:")
+    if re.search(r"\bfdp\s*\.", spec.harness_body) and not re.search(r"\bfdp\s*=", spec.harness_body):
+        lines.append("    fdp = atheris.FuzzedDataProvider(data)")
     for bl in body_lines:
         lines.append(f"    {bl}" if bl.strip() else "")
     lines.append("")

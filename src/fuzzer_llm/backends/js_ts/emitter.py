@@ -41,13 +41,9 @@ def _normalize_js_ts_import(raw: str, is_ts: bool) -> str | None:
     )
 
 
-# Exact duplicate import lines for the Jazzer.js data provider that can appear
-# inside harness_body when @jazzer.js/core was already imported at the top.
-_FDUPLICATE_IMPORTS = frozenset(
-    {
-        'const { FuzzedDataProvider } = require("@jazzer.js/core");',
-        'import { FuzzedDataProvider } from "@jazzer.js/core";',
-    }
+_FDP_IMPORT_RE = re.compile(
+    r"^\s*(?:const\s*\{\s*FuzzedDataProvider\s*\}\s*=\s*require\(\s*['\"]@jazzer\.js/core['\"]\s*\)|"
+    r"import\s*\{\s*FuzzedDataProvider\s*\}\s*from\s*['\"]@jazzer\.js/core['\"])\s*;?\s*$"
 )
 
 
@@ -93,8 +89,9 @@ def render_js_ts_source(spec: HarnessSpec) -> str:
                 seen.add(norm)
                 lines.append(norm)
         lines.append("")
-        if spec.helper_code.strip():
-            lines.extend([spec.helper_code.rstrip(), ""])
+        helper_clean = "\n".join(ln for ln in spec.helper_code.splitlines() if not _FDP_IMPORT_RE.match(ln)).strip()
+        if helper_clean:
+            lines.extend([helper_clean, ""])
         lines.append(f"export {async_kw}function fuzz(data: Buffer): {('Promise<void>' if async_kw else 'void')} {{")
     else:
         target_import = f'const {{ {target_bare} }} = require("{spec.target_import_or_header}");'
@@ -108,8 +105,9 @@ def render_js_ts_source(spec: HarnessSpec) -> str:
                 seen.add(norm)
                 lines.append(norm)
         lines.append("")
-        if spec.helper_code.strip():
-            lines.extend([spec.helper_code.rstrip(), ""])
+        helper_clean = "\n".join(ln for ln in spec.helper_code.splitlines() if not _FDP_IMPORT_RE.match(ln)).strip()
+        if helper_clean:
+            lines.extend([helper_clean, ""])
         lines.append(f"module.exports.fuzz = {async_kw}function (data) {{")
 
     if (
@@ -123,7 +121,7 @@ def render_js_ts_source(spec: HarnessSpec) -> str:
 
     body = spec.harness_body.rstrip().splitlines() or ["void data;"]
     if "@jazzer.js/core" in "\n".join(lines):
-        body = [bl for bl in body if bl.strip() not in _FDUPLICATE_IMPORTS]
+        body = [bl for bl in body if not _FDP_IMPORT_RE.match(bl)]
     for bl in body:
         lines.append(f"  {bl}" if bl.strip() else "")
     lines.extend(["};" if not is_ts else "}", ""])
