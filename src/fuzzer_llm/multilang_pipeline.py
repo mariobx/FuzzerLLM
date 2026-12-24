@@ -26,6 +26,8 @@ from fuzzer_llm.backends.base import EmittedFile, LanguageBackend
 from fuzzer_llm.cost_tracker import GLOBAL_COST_TRACKER, PipelineCostTracker
 from fuzzer_llm.export.bundle_exporter import export_bundle
 from fuzzer_llm.ingestion.ckg_builder import CodeKnowledgeGraph, SymbolNode, UsageSnippet, build_ckg
+from fuzzer_llm.ingestion.constraints import analyze_target_constraints
+from fuzzer_llm.ingestion.dict_miner import merge_dict_tokens, mine_dict_tokens
 from fuzzer_llm.ingestion.filters import filter_symbols
 from fuzzer_llm.ingestion.ranker import RankedTarget, load_ranking_weights, rank_symbols, write_ranking_outputs
 from fuzzer_llm.ingestion.scanner import LanguageId, discover_source_files
@@ -36,6 +38,7 @@ from fuzzer_llm.logging_config import RunMetricsCSVLogger
 from fuzzer_llm.pipeline_events import GLOBAL_EVENT_BUS
 from fuzzer_llm.prompt_loader import parse_llm_json
 from fuzzer_llm.system_config import SYSTEM_CONFIG, StageLLMConfig
+from fuzzer_llm.verification.quality_scorer import score_harness_quality
 from fuzzer_llm.verification.regression_guard import audit_spec_regression
 from fuzzer_llm.verification.static_engine import verify_spec_statically
 from fuzzer_llm.verification_engine.trajectory_exporter import update_run_metadata_index
@@ -113,6 +116,8 @@ class MultilangTargetSummary(BaseModel):
     repair_attempts: int = 0
     cycles_detected: int = 0
     calls_target: bool = False
+    quality_score: float = 0.0
+    oracle_mode: str = "auto"
     cost_usd: float = 0.0
     elapsed_seconds: float = 0.0
     bundle_dir: str | None = None
@@ -475,6 +480,29 @@ def _synthesize_spec(
     return None, err, f"Synthesis failed after schema correction: {fix_err}"
 
 
+def _format_oracle_note(oracle_mode: str, roundtrip_pair: str | None) -> str:
+    if oracle_mode == "roundtrip":
+        if roundtrip_pair:
+            return (
+                f"Oracle mode: roundtrip. Verify round-trip consistency using `{roundtrip_pair}` "
+                "on valid parsed outputs (never swallow mismatches)."
+            )
+        return "Oracle mode: roundtrip. Assert a deterministic round-trip or idempotence invariant on valid inputs."
+    if oracle_mode == "differential":
+        return (
+            "Oracle mode: differential. Compare two valid API paths or representations on the same input "
+            "and assert agreement without tautologies."
+        )
+    if oracle_mode == "crash-only":
+        return "Oracle mode: crash-only. Focus on memory safety, bounds checks, cleanup, and narrow error handling."
+    if roundtrip_pair:
+        return (
+            f"Oracle mode: auto. Round-trip inverse `{roundtrip_pair}` detected — "
+            "when valid, verify round-trip consistency and free any allocated result."
+        )
+    return "Oracle mode: auto. Include a concrete postcondition/bounds assertion (no tautologies)."
+
+
 def _repair_spec(
     current_spec: HarnessSpec,
     report: StaticAuditReport,
@@ -487,6 +515,7 @@ def _repair_spec(
     llm_cfg: StageLLMConfig,
     *,
     cycle_detected: bool,
+    extra_context: str = "",
     cost_tracker: PipelineCostTracker | None = None,
     lm_override: Any = None,
 ) -> tuple[HarnessSpec | None, str | None]:
@@ -515,6 +544,7 @@ def _repair_spec(
         _build_schema_hint(backend, engine, default_header, symbol)
         + "\nRepair rules: Fix EVERY error listed in static_diagnostics while keeping the target callable call, "
         "API calls, and narrow expected_errors intact. Never suppress errors with broad catches.\n"
+        + (f"\nTarget constraints & oracle:\n{extra_context}\n" if extra_context else "")
         + cycle_note
     )
     lm = lm_override if lm_override is not None else SYSTEM_CONFIG.build_dspy_lm(effective_cfg)
@@ -549,6 +579,8 @@ def run_multilang_target(
     stage_configs: dict[str, StageLLMConfig],
     *,
     engine_override: str | None = None,
+    oracle_mode: str = "auto",
+    ckg: CodeKnowledgeGraph | None = None,
     max_repairs: int = 3,
     resume_checkpoints: bool = False,
     cost_tracker: PipelineCostTracker | None = None,
@@ -589,6 +621,13 @@ def run_multilang_target(
     cpp_header_ctx = _extract_cpp_class_header_context(symbol, src_dir, default_header)
     if cpp_header_ctx:
         helper_ctx = f"{helper_ctx}\n\n{cpp_header_ctx}".strip()
+    constraints = analyze_target_constraints(symbol, ckg, src_dir)
+    constraint_block = constraints.format_prompt_block()
+    oracle_note = _format_oracle_note(oracle_mode, constraints.roundtrip_pair)
+    extra_ctx_parts = [p for p in (constraint_block, oracle_note) if p]
+    extra_block = "\n".join(extra_ctx_parts)
+    if extra_block:
+        helper_ctx = f"{helper_ctx}\n\n{extra_block}".strip()
 
     GLOBAL_EVENT_BUS.emit("target_started", payload={"target_id": symbol.target_id, "language": symbol.language})
     spec, schema_fix_err, synth_fatal = _synthesize_spec(
@@ -650,6 +689,7 @@ def run_multilang_target(
             kb_context,
             stage_configs["repair"],
             cycle_detected=cycles_detected > 0,
+            extra_context=extra_block,
             cost_tracker=tracker,
             lm_override=overrides.get("repair"),
         )
@@ -688,6 +728,16 @@ def run_multilang_target(
             best_emitted = cand_emitted
             best_report = cand_report
 
+    mined_tokens = mine_dict_tokens(symbol, helper_ctx)
+    best_spec = best_spec.model_copy(
+        update={"dict_tokens": merge_dict_tokens(best_spec.dict_tokens, mined_tokens)}
+    )
+    code_text = "\n".join(
+        ef.content
+        for ef in best_emitted
+        if not ef.executable and not ef.rel_path.endswith((".toml", ".json", ".yaml", ".md"))
+    )
+    qscore = score_harness_quality(best_spec, code_text, best_report, constraints)
     tier, tier_reasons = _grade_quality_tier(best_spec, best_report)
     cost_summary = tracker.get_target_summary() if hasattr(tracker, "get_target_summary") else {}
     export_bundle(
@@ -700,6 +750,8 @@ def run_multilang_target(
         triage_payload={"strategy": best_spec.strategy, "priority_score": ranked.priority_score},
         repair_history=repair_history,
         cost_summary=cost_summary,
+        quality_score=qscore.model_dump(mode="json"),
+        oracle_mode=oracle_mode,
     )
     elapsed = round(time.monotonic() - t0, 2)
     summary = MultilangTargetSummary(
@@ -717,6 +769,8 @@ def run_multilang_target(
         repair_attempts=len([r for r in repair_history if r.get("attempt", 0) > 0]),
         cycles_detected=cycles_detected,
         calls_target=best_report.calls_target,
+        quality_score=qscore.total,
+        oracle_mode=oracle_mode,
         cost_usd=float(cost_summary.get("cost_usd", 0.0) or 0.0),
         elapsed_seconds=elapsed,
         bundle_dir=str(bundle_dir),
@@ -746,6 +800,8 @@ def _persist_run_records(
             "priority_score": ranked.priority_score,
             "score_breakdown": ranked.score_breakdown,
             "static_status": summary.static_status,
+            "quality_score": summary.quality_score,
+            "oracle_mode": summary.oracle_mode,
             "tier_reasons": tier_reasons,
             "has_target_bug": False,
         },
@@ -775,6 +831,7 @@ def run_multilang_batch(
     *,
     languages: list[str] | None = None,
     engine_override: str | None = None,
+    oracle_mode: str = "auto",
     min_score: float = 0.0,
     limit: int | None = None,
     all_targets: bool = False,
@@ -819,6 +876,8 @@ def run_multilang_batch(
             run_root_dir,
             stage_configs,
             engine_override=engine_override,
+            oracle_mode=oracle_mode,
+            ckg=ckg,
             max_repairs=max_repairs,
             resume_checkpoints=resume_checkpoints,
             csv_logger=csv_logger,

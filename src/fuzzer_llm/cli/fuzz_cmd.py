@@ -300,7 +300,7 @@ def fuzz_command(
             for idx, s in enumerate(summaries, start=1):
                 typer.echo(
                     f"[{idx}/{len(summaries)}] {s.slug} ({s.language}/{s.engine}) "
-                    f"-> {s.status} tier={s.quality_tier} static={s.static_status} "
+                    f"-> {s.status} tier={s.quality_tier} q={s.quality_score:.1f} static={s.static_status} "
                     f"err={s.error_count} warn={s.warning_count} repairs={s.repair_attempts} "
                     f"({s.elapsed_seconds:.1f}s)"
                 )

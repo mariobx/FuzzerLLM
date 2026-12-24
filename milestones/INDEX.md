@@ -142,6 +142,10 @@ flowchart TD
 | `M26` | [`M26_semantic_oracles_and_context_grounding.md`](M26_semantic_oracles_and_context_grounding.md) | Rust `crate::`/fmt-arg rules, Jazzer.js FDP allowlist+arity, C++ header-dir+ctor grounding, Go real pkg name | `[x]` |
 | `M27` | [`M27_validator_and_header_precision.md`](M27_validator_and_header_precision.md) | Brace-aware Go `seed_arity_match`, Rust `undeclared_unstructured`, C++ repo `rglob` header lookup | `[x]` |
 | `M28` | [`M28_final_emitter_and_model_sweep.md`](M28_final_emitter_and_model_sweep.md) | Python bare `extra_imports` normalization + JS/TS duplicate target/FDP import guard + final multi-model sweep | `[x]` |
+| `M29` | [`M29_constraints_and_dict_miner.md`](M29_constraints_and_dict_miner.md) | 0-token OSS-Fuzz-Gen constraint/lifecycle/round-trip analyzer + AST `fuzz.dict` token miner | `[x]` |
+| `M30` | [`M30_quartetfuzz_quality_scorer.md`](M30_quartetfuzz_quality_scorer.md) | QuartetFuzz 4-principle `harness_quality_score` (P1–P4) + Go `t.Skip` warning | `[x]` |
+| `M31` | [`M31_oracle_modes_and_ossfuzz_bundle.md`](M31_oracle_modes_and_ossfuzz_bundle.md) | `--oracle-mode`, merged mined dict, `reports/quality_score.json` & OSS-Fuzz static scaffold | `[x]` |
+| `M32` | [`M32_hard_oss_stress_test.md`](M32_hard_oss_stress_test.md) | 10-OSS-repo hard stress test (`simpleini`, `python-semver`, `gjson` + TS) across 4 local models | `[~]` |
 
 ---
 

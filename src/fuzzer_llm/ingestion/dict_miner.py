@@ -1,6 +1,9 @@
+"""Deterministic AST/source dictionary token miner for fuzz.dict."""
+
+from __future__ import annotations
+
 import re
 from typing import Any
-
 
 _NOISE_WORDS = frozenset({
     "", "utf-8", "utf8", "ascii", "latin-1", "none", "null", "true",
@@ -30,10 +33,7 @@ def _is_useful_token(tok: str) -> bool:
         return False
 
     # Noise word check (case-insensitive)
-    if tok.lower() in _NOISE_WORDS:
-        return False
-
-    return True
+    return tok.lower() not in _NOISE_WORDS
 
 
 def mine_dict_tokens(symbol: Any, helper_context: str = "", *, max_tokens: int = 40) -> list[str]:

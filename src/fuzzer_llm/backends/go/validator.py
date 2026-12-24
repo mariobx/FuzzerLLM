@@ -189,15 +189,16 @@ def validate_go_code(spec: HarnessSpec, emitted_code: str) -> StaticAuditReport:
                 message="Unconditional `t.Skip(` at top of `f.Fuzz` closure is forbidden.",
             )
         )
-    if re.search(r"\bt\.Skip(?:Now)?\s*\(", emitted_code):
-        if not any(i.code == "forbidden_calls" and "t.Skip" in i.message for i in issues):
-            issues.append(
-                ValidationIssue(
-                    code="go_skip_in_fuzz",
-                    message="Avoid t.Skip() inside f.Fuzz; return early instead so libFuzzer/go test keeps fuzzing.",
-                    severity="warning",
-                )
+    if re.search(r"\bt\.Skip(?:Now)?\s*\(", emitted_code) and not any(
+        i.code == "forbidden_calls" and "t.Skip" in i.message for i in issues
+    ):
+        issues.append(
+            ValidationIssue(
+                code="go_skip_in_fuzz",
+                message="Avoid t.Skip() inside f.Fuzz; return early instead so libFuzzer/go test keeps fuzzing.",
+                severity="warning",
             )
+        )
 
     # 6. Empty recover
     if re.search(r"defer\s+func\s*\(\s*\)\s*\{\s*recover\s*\(\s*\)\s*;?\s*\}\s*\(\s*\)", emitted_code):
