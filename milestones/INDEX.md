@@ -227,6 +227,9 @@ flowchart TD
 | `M160` | — | C/C++ library source filter handling `int CJSON_CDECL main(...)` & `/tests/`/`/unity/` (`c_source_filter.py`) | `[x]` |
 | `M161` | — | Reusable C/C++ compile argv & `-lm` retry helper wired into `smoke_runner` + `crash_validator` (`c_compile_helper.py`) | `[x]` |
 | `M162` | — | Traversal-safe JS relative `require()` rewriter wired into `js_rust_smoke` (`js_bundle_resolver.py`) | `[x]` |
+| `M163` | — | Offline `@jazzer.js/core` `FuzzedDataProvider` shim in `bwrap` (`jazzer_js_shim.py`; took `json5` to `3/4`) | `[x]` |
+| `M164` | — | Run-level seed corpus entropy & duplicate aggregator (`corpus_summary.py`) | `[x]` |
+| `M165` | — | `fuzzerllm corpus-health` CLI reporting entropy, uniqueness & G2FUZZ recommendations (`corpus_cmd.py`) | `[x]` |
 
 ---
 

@@ -25,7 +25,11 @@
   - `ini_parse_stream_95`: `cov=99`, `ft=673`, `1,198,075` execs
   - `ini_parse_file_278`: `cov=79`, `ft=508`, `762,454` execs
   - `ini_parse_285`: `crash_candidate` (`cov=81`, `74,637` execs) → `FalseCrashReducer` flagged `conf=low, fp=True, origin=harness, min=200B`
-- **`json5` (JS via `node` in `bwrap`, 2/4 `passed_with_cov`, 23 seed execs):**
+- **`json5` (JS via `node` + offline `@jazzer.js/core` shim in `bwrap`, 3/4 `passed_with_cov`):**
   - `processLexState_187`: `passed_with_cov` (12 seeds)
   - `processParseState_895`: `passed_with_cov` (11 seeds)
-  - Remaining 2 require offline `@jazzer.js/core` `FuzzedDataProvider` shim (queued for `M163`).
+  - `parse_24`: `passed_with_cov` (unlocked by offline `@jazzer.js/core` `FuzzedDataProvider` shim!)
+  - `parseArgs_78`: caught real `TypeError: parseArgs is not a function` harness-import bug
+- **Corpus Health (`fuzzerllm corpus-health`):**
+  - `cjson`: 4 bundles, **64 seeds (63 unique, 3.29 bits/byte)** — zero warnings
+  - `tomli`: 5 bundles, **74 seeds (74 unique, 3.16 bits/byte)** — zero warnings

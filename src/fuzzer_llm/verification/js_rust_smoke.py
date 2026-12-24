@@ -85,8 +85,10 @@ def run_js_smoke_in_bwrap(
 
     with tempfile.TemporaryDirectory(prefix="fuzzerllm-js-") as tmp:
         work_dir = Path(tmp)
+        from fuzzer_llm.verification.jazzer_js_shim import install_jazzer_js_shim
         from fuzzer_llm.verification.js_bundle_resolver import rewrite_relative_requires
 
+        install_jazzer_js_shim(work_dir)
         js_src = target.read_text(encoding="utf-8", errors="replace")
         if src_dir is not None and src_dir.is_dir():
             js_src = rewrite_relative_requires(js_src, src_mount="/src")
@@ -137,7 +139,7 @@ def run_js_smoke_in_bwrap(
             [node_bin, "/work/_js_runner.js"],
             work_dir=work_dir,
             read_only_binds=binds,
-            env=build_scrubbed_env(extra={"NODE_PATH": "/src"}),
+            env=build_scrubbed_env(extra={"NODE_PATH": "/work/node_modules:/src"}),
             policy=active_policy,
         )
         try:
