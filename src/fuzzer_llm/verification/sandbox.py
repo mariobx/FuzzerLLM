@@ -352,7 +352,7 @@ def build_bwrap_cmd(
     merged_env: dict[str, str] = dict(_DEFAULT_SAFE_ENV)
     merged_env.update(env or {})
     for key, value in merged_env.items():
-        cmd += ["--setenv", f"{key}={value}"]
+        cmd += ["--setenv", key, str(value)]
     cmd += ["--"]
     cmd += list(argv)
     return cmd
