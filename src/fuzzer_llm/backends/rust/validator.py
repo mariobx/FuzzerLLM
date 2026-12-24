@@ -63,6 +63,45 @@ def _rust_parse_issues(code: str) -> list[ValidationIssue]:
     return issues
 
 
+def _rust_format_arg_mismatch(code: str) -> list[ValidationIssue]:
+    """Flag assert!/assert_eq!/panic! calls whose format placeholders exceed
+    the number of trailing arguments after the format string literal."""
+    issues: list[ValidationIssue] = []
+    macro_re = re.compile(r"\b(assert_eq!|assert!|panic!)\s*\(")
+    for m in macro_re.finditer(code):
+        start = m.end()
+        lit = re.search(r'"(?:\\.|[^"\\])*"', code[start:])
+        if not lit:
+            continue
+        fmt = lit.group(0)[1:-1]
+        # Count placeholders, ignoring escaped '{{' / '}}'.
+        body = re.sub(r"\{\{|\}\}", "", fmt)
+        placeholder_count = len(re.findall(r"\{(?::[^}]*)?\}", body))
+        if placeholder_count == 0:
+            continue
+        # Count top-level comma-separated args after the string literal.
+        depth = 0
+        trailing_args = 0
+        for ch in code[start + lit.end() :]:
+            if ch in "([{":
+                depth += 1
+            elif ch == ")" and depth == 0:
+                break
+            elif ch in ")]}":
+                depth -= 1
+            elif ch == "," and depth == 0:
+                trailing_args += 1
+        if placeholder_count > trailing_args:
+            issues.append(
+                ValidationIssue(
+                    code="rust_format_arg_mismatch",
+                    message="Format string placeholder count exceeds provided arguments.",
+                    line=code.count("\n", 0, m.start()) + 1,
+                )
+            )
+    return issues
+
+
 def validate_rust_code(
     spec: HarnessSpec,
     emitted_code: str,
@@ -118,6 +157,21 @@ def validate_rust_code(
                 message="`catch_unwind` is forbidden in Rust fuzz harnesses.",
             )
         )
+
+    # 4b. cargo-fuzz crate path
+    if not is_libafl and "crate::" in emitted_code:
+        issues.append(
+            ValidationIssue(
+                code="cargo_fuzz_crate_path",
+                message=(
+                    "cargo-fuzz targets are a separate crate; use the target crate name "
+                    "instead of crate::."
+                ),
+            )
+        )
+
+    # 4c. Format string placeholder / argument mismatch
+    issues.extend(_rust_format_arg_mismatch(emitted_code))
 
     # 5. Unsafe check
     if re.search(r"\bunsafe\s*\{", emitted_code):
