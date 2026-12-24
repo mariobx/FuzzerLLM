@@ -16,7 +16,7 @@ def _js_spec(**overrides: object) -> HarnessSpec:
         "engine": "jazzer-js",
         "target_import_or_header": "./query",
         "target_callable": "parseQuery",
-        "harness_body": 'const raw = data.toString("utf-8");\nparseQuery(raw);\n',
+        "harness_body": 'if (data.length > 4096) return;\nconst raw = data.toString("utf-8");\nparseQuery(raw);\n',
     }
     data.update(overrides)
     return HarnessSpec(**data)  # type: ignore[arg-type]
@@ -29,7 +29,7 @@ def _ts_spec(**overrides: object) -> HarnessSpec:
         "engine": "jazzer-js",
         "target_import_or_header": "./header",
         "target_callable": "decodeHeader",
-        "harness_body": 'const raw = data.toString("utf-8");\ndecodeHeader(raw);\n',
+        "harness_body": 'if (data.length > 4096) return;\nconst raw = data.toString("utf-8");\ndecodeHeader(raw);\n',
     }
     data.update(overrides)
     return HarnessSpec(**data)  # type: ignore[arg-type]

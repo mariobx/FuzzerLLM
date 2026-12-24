@@ -33,7 +33,7 @@ def analyze_bypass_hints(source_code: str) -> list[BypassHint]:
         add(
             "magic_bytes",
             match.group(1),
-            f"Remove hardcoded magic bytes {match.group(1)!r}; replace with a negotiated or derived value.",
+            f"Add the magic bytes literal {match.group(1)!r} to fuzz.dict and seed the corpus so the fuzzer clears the gate.",
         )
 
     for match in re.finditer(r'([^\s=<>!]+)\s*(==|!=)\s*(0x[0-9a-fA-F]{4,8})', source_code):

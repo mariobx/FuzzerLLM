@@ -77,8 +77,8 @@ def emit_swift_files(
     """)
 
     return [
-        EmittedFile(path="FuzzTarget.swift", content=source, executable=False),
-        EmittedFile(path="Package.swift", content=package_swift, executable=False),
-        EmittedFile(path="build.sh", content=build_sh, executable=True),
-        EmittedFile(path="run.sh", content=run_sh, executable=True),
+        EmittedFile(rel_path="FuzzTarget.swift", content=source, executable=False),
+        EmittedFile(rel_path="Package.swift", content=package_swift, executable=False),
+        EmittedFile(rel_path="build.sh", content=build_sh, executable=True),
+        EmittedFile(rel_path="run.sh", content=run_sh, executable=True),
     ]

@@ -19,10 +19,10 @@ READABLE_EXTENSIONS = (".log", ".txt", ".trace")
 
 
 def triage_command(
-    crashes_dir: Path = typer.Argument(
+    crashes_dir: Path = typer.Argument(  # noqa: B008
         ..., help="Directory containing crash log/trace files."
     ),
-    out_dir: Path | None = typer.Option(
+    out_dir: Path | None = typer.Option(  # noqa: B008
         None, "--out-dir", help="Optional directory to write crash_buckets.json and crash_report.md."
     ),
     threshold: float = typer.Option(

@@ -7,14 +7,13 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from fuzzer_llm.backends.base import EmittedFile, register_backend
 from fuzzer_llm.backends.swift.emitter import emit_swift_files
 from fuzzer_llm.backends.swift.validator import (
     SWIFT_ALLOWED_API_METHODS,
     validate_swift_code,
     validate_swift_spec,
 )
-
-from fuzzer_llm.backends.base import EmittedFile, register_backend
 from fuzzer_llm.ir.harness_spec import HarnessSpec, LanguageId
 from fuzzer_llm.ir.static_checks import StaticAuditReport, StaticCheckStep, ValidationIssue
 

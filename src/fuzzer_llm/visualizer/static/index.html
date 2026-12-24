@@ -8,12 +8,14 @@
   <script src="static/api.js" defer></script>
   <script src="static/renderers.js" defer></script>
   <script src="static/quality.js" defer></script>
+  <script src="static/insights.js" defer></script>
   <script src="static/app.js" defer></script>
 </head>
 <body>
   <header id="app-header">
     <h1>FuzzerLLM Visualizer</h1>
     <div id="run-summary" aria-live="polite">Static-only multi-language harness run</div>
+    <div id="compliance-badge" aria-live="polite"></div>
     <div id="sse-status" role="status">disconnected</div>
     <button id="btn-toggle-filtered" type="button" aria-expanded="false">
       Filtered candidates

@@ -297,6 +297,10 @@ async def _api_tab(request: web.Request) -> web.Response:
         f"{slug}/harness/fuzz_target_test.go",
         f"{slug}/harness/fuzz_target.js",
         f"{slug}/harness/fuzz_target.ts",
+        f"{slug}/FuzzTarget.kt",
+        f"{slug}/FuzzTarget.swift",
+        f"{slug}/harness/FuzzTarget.kt",
+        f"{slug}/harness/FuzzTarget.swift",
         "harness/atheris_harness.py",
     )
     if harness_path is None:
@@ -417,6 +421,32 @@ async def _api_artifact(request: web.Request) -> web.Response:
     return web.Response(text=text, content_type="text/plain")
 
 
+async def _api_compliance(request: web.Request) -> web.Response:
+    run_root_dir: Path = request.app[RUN_ROOT_KEY]
+    results = {}
+    for subdir in sorted(p for p in run_root_dir.iterdir() if p.is_dir()):
+        data = None
+        path1 = subdir / "oss_fuzz_compliance.json"
+        path2 = subdir / "reports" / "oss_fuzz_compliance.json"
+        if path1.exists():
+            data = _read_json_file(path1)
+        elif path2.exists():
+            data = _read_json_file(path2)
+        if isinstance(data, dict):
+            results[subdir.name] = data
+    return web.json_response({
+        "projects": results,
+        "compliant_count": sum(1 for v in results.values() if v.get("compliant")),
+        "total": len(results)
+    })
+
+
+async def _api_summary(request: web.Request) -> web.Response:
+    run_root_dir: Path = request.app[RUN_ROOT_KEY]
+    data = _read_json_file(run_root_dir / "run_summary.json")
+    return web.json_response(data if isinstance(data, dict) else {})
+
+
 def create_app(run_root_dir: Path) -> web.Application:
     """Build the aiohttp application rooted at `run_root_dir`."""
     app = web.Application()
@@ -430,6 +460,8 @@ def create_app(run_root_dir: Path) -> web.Application:
     app.router.add_get("/api/tab/{tab_index}", _api_tab)
     app.router.add_get("/api/csv", _api_csv)
     app.router.add_get("/api/artifact", _api_artifact)
+    app.router.add_get("/api/compliance", _api_compliance)
+    app.router.add_get("/api/summary", _api_summary)
     return app
 
 

@@ -226,6 +226,47 @@ def validate_rust_code(
             )
         )
 
+    # M78: Rust deep hardening
+    if re.search(r"\b(?:mem::forget|Box::leak)\s*\(", emitted_code):
+        issues.append(
+            ValidationIssue(
+                code="rust_mem_leak_api",
+                message="`mem::forget` / `Box::leak` can leak memory; prefer returning owned values.",
+                severity="warning",
+            )
+        )
+
+    if ".unwrap_unchecked(" in emitted_code or ".expect_unchecked(" in emitted_code:
+        issues.append(
+            ValidationIssue(
+                code="rust_unchecked_unwrap",
+                message="`.unwrap_unchecked()`/`.expect_unchecked()` is unsafe; use checked alternatives.",
+                severity="error",
+            )
+        )
+
+    if re.search(r"\bdata\s*\[", spec.harness_body) and not any(
+        k in spec.harness_body for k in (".get(", ".len()", ".is_empty()")
+    ):
+        issues.append(
+            ValidationIssue(
+                code="rust_unchecked_index",
+                message="Unchecked `data[...]` index can panic; bounds-check with `.get()` / `.len()` / `.is_empty()`.",
+                severity="warning",
+            )
+        )
+
+    if re.search(r"\bfs::write\s*\(", emitted_code) and not any(
+        k in emitted_code for k in ("TempDir", "temp_dir")
+    ):
+        issues.append(
+            ValidationIssue(
+                code="rust_unsandboxed_fs_write",
+                message="`fs::write` outside a sandboxed temp dir can mutate the host filesystem.",
+                severity="warning",
+            )
+        )
+
     steps = [
         StaticCheckStep(
             name="tree_sitter_parse",

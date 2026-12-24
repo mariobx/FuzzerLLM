@@ -81,8 +81,45 @@ def _strip_code(code: str) -> tuple[str, list[ValidationIssue]]:
     return stripped, issues
 
 
+def _build_report(
+    spec: HarnessSpec, step_name: str, issues: list[ValidationIssue]
+) -> StaticAuditReport:
+    """Build a StaticAuditReport from a flat issue list, deriving statuses."""
+    error_count = sum(1 for i in issues if i.severity == "error")
+    warning_count = sum(1 for i in issues if i.severity == "warning")
+
+    if error_count > 0:
+        step_status = "failed"
+    elif warning_count > 0:
+        step_status = "warning"
+    else:
+        step_status = "passed"
+
+    if error_count > 0:
+        overall_status = "HARNESS_DEFECT"
+    elif warning_count > 0:
+        overall_status = "WARNING_ONLY"
+    else:
+        overall_status = "CLEAN"
+
+    return StaticAuditReport(
+        language=spec.language,
+        engine=spec.engine,
+        overall_status=overall_status,
+        steps=[
+            StaticCheckStep(
+                name=step_name,
+                status=step_status,
+                tool_used="builtin",
+                issues=issues,
+            )
+        ],
+        error_count=error_count,
+        warning_count=warning_count,
+    )
+
+
 def validate_swift_code(spec: HarnessSpec, emitted_code: str) -> StaticAuditReport:
-    report = StaticAuditReport(steps=[])
     issues: list[ValidationIssue] = []
 
     # 1. Strip and check syntax
@@ -213,17 +250,10 @@ def validate_swift_code(spec: HarnessSpec, emitted_code: str) -> StaticAuditRepo
             )
         )
 
-    report.steps.append(
-        StaticCheckStep(
-            name="swift_code_validation",
-            issues=issues,
-        )
-    )
-    return report
+    return _build_report(spec, "swift_code_validation", issues)
 
 
 def validate_swift_spec(spec: HarnessSpec) -> StaticAuditReport:
-    report = StaticAuditReport(steps=[])
     issues: list[ValidationIssue] = []
 
     # Check expected errors
@@ -237,10 +267,13 @@ def validate_swift_spec(spec: HarnessSpec) -> StaticAuditReport:
                 )
             )
 
-    report.steps.append(
-        StaticCheckStep(
-            name="swift_spec_validation",
-            issues=issues,
-        )
-    )
-    return report
+    # Also validate the harness body itself so forbidden calls and
+    # warnings in the spec's harness_body are caught.
+    body_issues = validate_swift_code(spec, spec.harness_body).steps[0].issues
+    # emit_swift_files wraps spec.harness_body with the @_cdecl wrapper,
+    # so these full-file wrapper issues are already handled at emit time.
+    wrapper_codes = {"swift_missing_cdecl", "swift_missing_entry_point", "swift_missing_return"}
+    body_issues = [i for i in body_issues if i.code not in wrapper_codes]
+    issues.extend(body_issues)
+
+    return _build_report(spec, "swift_spec_validation", issues)

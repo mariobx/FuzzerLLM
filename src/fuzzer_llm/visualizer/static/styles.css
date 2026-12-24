@@ -134,3 +134,10 @@ main { padding: 1rem; }
 .q-muted { color: var(--fg-dim); font-style: italic; }
 #bundle-extras details { margin-bottom: 0.35rem; }
 #bundle-extras summary { cursor: pointer; color: var(--accent); font-weight: 600; padding: 0.15rem 0; }
+
+.compliance-badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 0.78rem; font-weight: 600; }
+.badge-ok { background: #14532d; color: #bbf7d0; }
+.badge-warn { background: #78350f; color: #fde68a; }
+.badge-muted { background: #334155; color: #cbd5e1; }
+.summary-stats { display: flex; flex-wrap: wrap; gap: 6px; }
+.summary-chip { background: rgba(148, 163, 184, 0.16); padding: 2px 8px; border-radius: 6px; font-size: 0.8rem; }

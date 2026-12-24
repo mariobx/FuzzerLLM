@@ -94,10 +94,10 @@ def validate_kotlin_code(spec: HarnessSpec, emitted_code: str) -> StaticAuditRep
     # 1. Syntax
     syntax_issues = _check_syntax(emitted_code)
     if syntax_issues:
-        steps.append(StaticCheckStep(name="syntax", status="FAILED", issues=syntax_issues))
+        steps.append(StaticCheckStep(name="syntax", status="failed", issues=syntax_issues))
         issues.extend(syntax_issues)
     else:
-        steps.append(StaticCheckStep(name="syntax", status="PASSED"))
+        steps.append(StaticCheckStep(name="syntax", status="passed"))
 
     # 2. Forbidden Regexes
     regex_issues = []
@@ -110,10 +110,10 @@ def validate_kotlin_code(spec: HarnessSpec, emitted_code: str) -> StaticAuditRep
                 line=0 # In real use, calculate line
             ))
     if regex_issues:
-        steps.append(StaticCheckStep(name="forbidden_calls", status="FAILED", issues=regex_issues))
+        steps.append(StaticCheckStep(name="forbidden_calls", status="failed", issues=regex_issues))
         issues.extend(regex_issues)
     else:
-        steps.append(StaticCheckStep(name="forbidden_calls", status="PASSED"))
+        steps.append(StaticCheckStep(name="forbidden_calls", status="passed"))
 
     # 3. FDP Method Validation
     fdp_issues = []
@@ -176,10 +176,10 @@ def validate_kotlin_code(spec: HarnessSpec, emitted_code: str) -> StaticAuditRep
             line=0
         ))
     if warning_issues:
-        steps.append(StaticCheckStep(name="deep_hardening", status="WARNING", issues=warning_issues))
+        steps.append(StaticCheckStep(name="deep_hardening", status="warning", issues=warning_issues))
         issues.extend(warning_issues)
     else:
-        steps.append(StaticCheckStep(name="deep_hardening", status="PASSED"))
+        steps.append(StaticCheckStep(name="deep_hardening", status="passed"))
 
     # Aggregating issues
     all_issues = syntax_issues + regex_issues + fdp_issues + alloc_issues + unwrap_issues + warning_issues
@@ -234,13 +234,32 @@ def validate_kotlin_spec(spec: HarnessSpec) -> StaticAuditReport:
     # For the sake of returning a full report as requested:
     report = validate_kotlin_code(spec, emitted_code)
     
-    # If there were spec-specific issues, merge them (or just prioritize spec errors)
+    # If there were spec-specific issues, merge them into the report
     if spec_issues:
-        # In a real implementation, we'd merge steps or append to issues
-        # For this task, we'll ensure spec errors are accounted for
-        # The user asked for validate_kotlin_spec to return a StaticAuditReport
-        # We'll combine the logic
-        return validate_kotlin_code(spec, emitted_code) # This already handles most things.
-        # Actually, let's just ensure it's correct.
+        spec_err_cnt = len([i for i in spec_issues if i.severity == "error"])
+        spec_warn_cnt = len([i for i in spec_issues if i.severity == "warning"])
+        
+        report = StaticAuditReport(
+            language=spec.language,
+            engine=spec.engine,
+            overall_status=(
+                "HARNESS_DEFECT"
+                if report.error_count + spec_err_cnt > 0
+                else "WARNING_ONLY"
+                if report.warning_count + spec_warn_cnt > 0
+                else "CLEAN"
+            ),
+            steps=[*report.steps, StaticCheckStep(
+                name="kotlin_spec_validation",
+                status="failed",
+                tool_used="builtin",
+                issues=spec_issues,
+            )],
+            api_calls=report.api_calls,
+            calls_target=report.calls_target,
+            has_assertions=report.has_assertions,
+            error_count=report.error_count + spec_err_cnt,
+            warning_count=report.warning_count + spec_warn_cnt,
+        )
     
     return report

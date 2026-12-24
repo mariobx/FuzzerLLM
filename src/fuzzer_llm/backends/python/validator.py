@@ -162,14 +162,14 @@ def _walk_common_rules(
                                         line=getattr(node, "lineno", 0),
                                     )
                                 )
-                        if attr in ("ConsumeInt", "ConsumeUInt") and node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, int) and not isinstance(node.args[0].value, bool) and (node.args[0].value <= 0 or node.args[0].value > 64):
-                            issues.append(
-                                ValidationIssue(
-                                    code="fdp_invalid_width",
-                                    message="ConsumeInt/ConsumeUInt width must be 1..64.",
-                                    line=getattr(node, "lineno", 0),
-                                )
-                            )
+                if attr in ("ConsumeInt", "ConsumeUInt") and node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, int) and not isinstance(node.args[0].value, bool) and (node.args[0].value <= 0 or node.args[0].value > 64):
+                    issues.append(
+                        ValidationIssue(
+                            code="fdp_invalid_width",
+                            message="ConsumeInt/ConsumeUInt width must be 1..64.",
+                            line=getattr(node, "lineno", 0),
+                        )
+                    )
                 if attr == "patch" and isinstance(fn.value, ast.Name) and fn.value.id in ("mock", "unittest"):
                     for arg in node.args:
                         if isinstance(arg, ast.Constant) and isinstance(arg.value, str) and target_bare in arg.value:

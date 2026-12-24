@@ -1,0 +1,48 @@
+{
+  "final_states": [
+    1
+  ],
+  "format": "gramatron-lite-v1",
+  "start_state": 0,
+  "states": [
+    0,
+    1
+  ],
+  "transitions": [
+    {
+      "from": 0,
+      "symbol": "GET",
+      "to": 1
+    },
+    {
+      "from": 0,
+      "symbol": "POST",
+      "to": 1
+    },
+    {
+      "from": 0,
+      "symbol": "{}",
+      "to": 1
+    },
+    {
+      "from": 0,
+      "symbol": "{",
+      "to": 1
+    },
+    {
+      "from": 0,
+      "symbol": "}",
+      "to": 1
+    },
+    {
+      "from": 0,
+      "symbol": "=",
+      "to": 1
+    },
+    {
+      "from": 0,
+      "symbol": ";",
+      "to": 1
+    }
+  ]
+}

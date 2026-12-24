@@ -65,12 +65,11 @@ def extract_kotlin_symbols(
             imports.append(line.strip())
 
         # Track enclosing class/object/interface declarations by brace depth.
-        if not _FUN_RE.match(line):
-            if (
-                depth == entry_depth
-                and (em := _ENCLOSING_RE.match(line))
-                and "{" in line
-            ):
+        if not _FUN_RE.match(line) and (
+            depth == entry_depth
+            and (em := _ENCLOSING_RE.match(line))
+            and "{" in line
+        ):
                 enclosing.append(em.group(1))
                 entry_depth = depth + 1
 

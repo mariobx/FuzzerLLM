@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import re
 import textwrap
 from typing import Any
 
@@ -103,17 +102,17 @@ def emit_kotlin_files(
 
     return [
         EmittedFile(
-            path="FuzzTarget.kt",
+            rel_path="FuzzTarget.kt",
             content=render_kotlin_source(spec),
             executable=False,
         ),
         EmittedFile(
-            path="build.sh",
+            rel_path="build.sh",
             content=build_sh,
             executable=True,
         ),
         EmittedFile(
-            path="run.sh",
+            rel_path="run.sh",
             content=run_sh,
             executable=True,
         ),

@@ -7,13 +7,13 @@ from pydantic import BaseModel, Field
 
 __all__ = ["ApiSequence", "build_stateful_sequences", "render_sequence_hint"]
 
-_INIT_RE = re.compile(r"\b(?:init|new|create|open|build|make|from_|__init__)\b", re.IGNORECASE)
+_INIT_RE = re.compile(r"(?:^|[._])(?:init|new|create|open|build|make|from)(?:$|[._])|__init__", re.IGNORECASE)
 _CLEANUP_RE = re.compile(
-    r"\b(?:free|close|destroy|delete|drop|cleanup|dispose|release|shutdown|__del__)\b",
+    r"(?:^|[._])(?:free|close|destroy|delete|drop|cleanup|dispose|release|shutdown)(?:$|[._])|__del__",
     re.IGNORECASE,
 )
 _QUERY_RE = re.compile(
-    r"\b(?:get|find|lookup|query|read|check|is_|has_|to_|dump|print|serialize|encode|format|size|len|count)\b",
+    r"(?:^|[._])(?:get|find|lookup|query|read|check|is|has|to|dump|print|serialize|encode|format|size|len|count)(?:$|[._])",
     re.IGNORECASE,
 )
 
