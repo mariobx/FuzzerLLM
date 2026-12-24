@@ -17,8 +17,6 @@ from fuzzer_llm.verification.smoke_runner import (
     run_smoke_verification,
 )
 
-typer.rich_utils.USE_RICH = True
-
 VERIFY_HELP = (
     "Run tiered sandbox smoke verification on a fuzz target bundle or run directory."
 )
