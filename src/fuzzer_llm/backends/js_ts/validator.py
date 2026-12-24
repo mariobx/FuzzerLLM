@@ -11,8 +11,22 @@ from tree_sitter import Language, Node, Parser
 from fuzzer_llm.ir.harness_spec import HarnessSpec
 from fuzzer_llm.ir.static_checks import StaticAuditReport, StaticCheckStep, ValidationIssue
 
-# Verified minimal Jazzer.js FuzzedDataProvider allowlist (per M19 spec).
-JS_VALID_FDP_METHODS: frozenset[str] = frozenset({"consumeIntegral", "consumeString"})
+# Verified Jazzer.js/core FuzzedDataProvider allowlist (@jazzer.js/core methods).
+JS_VALID_FDP_METHODS: frozenset[str] = frozenset(
+    {
+        "consumeBoolean",
+        "consumeIntegral",
+        "consumeIntegralInRange",
+        "consumeNumber",
+        "consumeNumberInRange",
+        "consumeString",
+        "consumeRemainingAsString",
+        "consumeBytes",
+        "consumeRemainingAsBytes",
+        "pickValue",
+        "remainingBytes",
+    }
+)
 
 _FORBIDDEN_MARKERS = (
     "child_process",
@@ -129,6 +143,15 @@ def validate_js_ts_code(spec: HarnessSpec, emitted_code: str) -> StaticAuditRepo
             )
         else:
             api_calls.append(method)
+
+    # 7b. Jazzer.js consumeIntegral(maxBytes) takes exactly 1 argument
+    if re.search(r"\b(?:fdp|provider)\s*\.\s*consumeIntegral\s*\([^,)]+,", emitted_code):
+        issues.append(
+            ValidationIssue(
+                code="jazzer_wrong_arity",
+                message="Jazzer.js consumeIntegral(maxBytes) takes 1 argument; use consumeIntegralInRange(min, max) for bounded integers.",
+            )
+        )
 
     # 8. Async unawaited warning
     if spec.strategy == "async_coroutine" and not re.search(
