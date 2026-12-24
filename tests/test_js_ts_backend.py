@@ -36,7 +36,7 @@ def _ts_spec(**overrides: object) -> HarnessSpec:
 
 
 def test_js_and_ts_emission_and_static_checks(tmp_path: Path) -> None:
-    assert JS_VALID_FDP_METHODS == frozenset({"consumeIntegral", "consumeString"})
+    assert {"consumeIntegral", "consumeIntegralInRange", "consumeString", "consumeBoolean"} <= JS_VALID_FDP_METHODS
     js_backend = JsFuzzBackend()
     ts_backend = TsFuzzBackend()
 

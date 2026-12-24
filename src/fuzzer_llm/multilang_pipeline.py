@@ -219,10 +219,7 @@ def _strip_outer_entrypoint(language: str, body: str) -> str:
     if language not in ("c", "cpp"):
         return body
     stripped = body.lstrip()
-    if not (
-        stripped.startswith('extern "C" int LLVMFuzzerTestOneInput')
-        or stripped.startswith("int LLVMFuzzerTestOneInput")
-    ):
+    if not stripped.startswith(('extern "C" int LLVMFuzzerTestOneInput', "int LLVMFuzzerTestOneInput")):
         return body
     if "{" not in body or not body.rstrip().endswith("}"):
         return body

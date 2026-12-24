@@ -62,11 +62,12 @@ def _normalize_include(raw: str) -> str | None:
     if s.startswith("#include"):
         return s
     cleaned = s
-    if not cleaned.startswith("/") and ".." not in cleaned.split("/"):
-        if cleaned.startswith("<") and cleaned.endswith(">"):
-            cleaned = cleaned[1:-1].strip()
-        elif cleaned.startswith('"') and cleaned.endswith('"'):
-            cleaned = cleaned[1:-1].strip()
+    if (
+        not cleaned.startswith("/")
+        and ".." not in cleaned.split("/")
+        and ((cleaned.startswith("<") and cleaned.endswith(">")) or (cleaned.startswith('"') and cleaned.endswith('"')))
+    ):
+        cleaned = cleaned[1:-1].strip()
     if cleaned in _STD_HEADERS:
         return f"#include <{cleaned}>"
     return f'#include "{cleaned}"'

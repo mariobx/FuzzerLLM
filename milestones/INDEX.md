@@ -135,8 +135,11 @@ flowchart TD
 | `M19` | [`archive/M19_js_ts_backend.md`](archive/M19_js_ts_backend.md) | JS/TS backend (`Jazzer.js`, `tree-sitter-javascript`/`typescript` + optional `node --check`/`tsc --noEmit`) | `[x]` |
 | `M20` | [`archive/M20_visualizer_cli_docs_and_release.md`](archive/M20_visualizer_cli_docs_and_release.md) | Multi-lang visualizer (`app.js` split <400 LOC), CLI polish, `README.md`, warning cleanup, PyPI `fuzzerllm` + deprecation redirect | `[x]` |
 | `M21` | [`M21_external_eval_benchmark.md`](M21_external_eval_benchmark.md) | **Optional** standalone user-run benchmark in `eval_benchmark/` (not imported by `fuzzer_llm`) | `[ ]` |
-| `M22` | [`M22_end_to_end_multilang_pipeline.md`](M22_end_to_end_multilang_pipeline.md) | Wire `fuzzerllm fuzz` end-to-end across all 7 langs + local-LLM hardening loop across 10 real OSS repos | `[~]` |
+| `M22` | [`M22_end_to_end_multilang_pipeline.md`](M22_end_to_end_multilang_pipeline.md) | Wire `fuzzerllm fuzz` end-to-end across all 7 langs + local-LLM hardening loop across 10 real OSS repos | `[x]` |
 | `M23` | [`M23_machine_agnostic_provider_config.md`](M23_machine_agnostic_provider_config.md) | Strip all hardcoded personal hosts/IPs/keys (`ananke`, `nyx`, `local-ai-dash`); add `--api-base`/`--api-key` | `[x]` |
+| `M24` | [`M24_thinking_control_and_compact_prompts.md`](M24_thinking_control_and_compact_prompts.md) | Add `--disable-thinking`/`--reasoning-effort` and compact prompts for local reasoning models | `[x]` |
+| `M25` | [`M25_emitter_import_normalization.md`](M25_emitter_import_normalization.md) | Normalize bare `extra_imports` across C/C++, Rust, Go, JS/TS emitters (+ Go package fix, Jazzer.js auto-import) | `[x]` |
+| `M26` | [`M26_semantic_oracles_and_context_grounding.md`](M26_semantic_oracles_and_context_grounding.md) | Rust `crate::`/fmt-arg rules, Jazzer.js FDP allowlist+arity, C++ header-dir+ctor grounding, Go real pkg name | `[x]` |
 
 ---
 

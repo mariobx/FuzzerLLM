@@ -77,12 +77,14 @@ def render_js_ts_source(spec: HarnessSpec) -> str:
             lines.extend([spec.helper_code.rstrip(), ""])
         lines.append(f"module.exports.fuzz = {async_kw}function (data) {{")
 
-    if "FuzzedDataProvider" in spec.harness_body or "FuzzedDataProvider" in spec.helper_code:
-        if "@jazzer.js/core" not in "\n".join(lines):
-            fd_import = _normalize_js_ts_import("@jazzer.js/core", is_ts)
-            if fd_import:
-                idx = next(i for i, ln in enumerate(lines) if ln == target_import)
-                lines.insert(idx + 1, fd_import)
+    if (
+        ("FuzzedDataProvider" in spec.harness_body or "FuzzedDataProvider" in spec.helper_code)
+        and "@jazzer.js/core" not in "\n".join(lines)
+    ):
+        fd_import = _normalize_js_ts_import("@jazzer.js/core", is_ts)
+        if fd_import:
+            idx = next(i for i, ln in enumerate(lines) if ln == target_import)
+            lines.insert(idx + 1, fd_import)
 
     for bl in spec.harness_body.rstrip().splitlines() or ["void data;"]:
         lines.append(f"  {bl}" if bl.strip() else "")

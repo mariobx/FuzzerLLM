@@ -12,4 +12,7 @@ Live tracking of static-only harness generation across real OSS parser repos (`/
 
 | Round | Commit | Model | Targets | GOLD | SILVER | BRONZE | REJECTED | First-Pass Clean | Repaired | Avg Time/Target | Key Finding / Fix |
 |---:|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|
-| 0 | pending | — | — | — | — | — | — | — | — | — | Wiring `multilang_pipeline.py` + OSS rank audit |
+| 0 | `9dd459c` | — | — | — | — | — | — | — | — | — | Wired `multilang_pipeline.py`, fixed public-API ranking (`cJSON`/`jsmn`/`python-semver`), removed personal hardcoding (`M23`) |
+| 1 | `9dd459c` | `unsloth/ornith` (thinking ON) | 2 | 0 | 0 | 0 | 2 | 0 | 0 | >180s | Truncated at `max_tokens=8192` inside `<think>`; proved need for `M24` `--disable-thinking` |
+| 2 | `c0b678a` | `unsloth/ornith` (`--disable-thinking`) | 12 | 2 | 0 | 0 | 10 | 1 | 1 | 25.8s | **2/2 GOLD on Python (`tomli`: `9.1s`/`22.8s`)!** 10/10 non-Python failures were bare `extra_imports` in emitters (`M25`) — harness bodies themselves had real round-trip oracles! |
+| 3 | `b0e79f7` | `unsloth/ornith` (`--disable-thinking`) | 14 | 12 | 0 | 0 | 2 | 5 | 7 | 18.7s | **`M25` jump: 16.7% -> 85.7% GOLD!** `cjson`/`jsmn`/`tomli`/`rust-semver`/`godotenv`/`json5` all `2/2 GOLD`. Critical code audit caught 4 semantic bugs (`inih` C++ ctor, Rust `crate::`/missing fmt arg, Go `package target_test`, JS `consumeIntegral(0,2)`) -> opened `M26` |
