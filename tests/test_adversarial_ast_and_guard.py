@@ -12,11 +12,11 @@ from pathlib import Path
 
 import pytest
 
-from atheris_llm.intermediate_representation.harness_ast_validator import (
+from fuzzer_llm.intermediate_representation.harness_ast_validator import (
     validate_harness_spec,
 )
-from atheris_llm.intermediate_representation.harness_spec import AtherisHarnessSpec
-from atheris_llm.verification_engine.harness_regression_guard import (
+from fuzzer_llm.intermediate_representation.harness_spec import AtherisHarnessSpec
+from fuzzer_llm.verification_engine.harness_regression_guard import (
     audit_harness_regression,
 )
 

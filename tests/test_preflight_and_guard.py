@@ -12,11 +12,11 @@ import sys
 import textwrap
 from pathlib import Path
 
-from atheris_llm.intermediate_representation.harness_spec import AtherisHarnessSpec
-from atheris_llm.verification_engine.harness_regression_guard import (
+from fuzzer_llm.intermediate_representation.harness_spec import AtherisHarnessSpec
+from fuzzer_llm.verification_engine.harness_regression_guard import (
     audit_harness_regression,
 )
-from atheris_llm.verification_engine.preflight_gate import (
+from fuzzer_llm.verification_engine.preflight_gate import (
     parse_libfuzzer_stats,
     run_preflight_check,
 )

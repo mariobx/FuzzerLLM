@@ -6,18 +6,18 @@ import ast
 
 import pytest
 
-from atheris_llm.code_generation.harness_emitter import (
+from fuzzer_llm.code_generation.harness_emitter import (
     emit_harness_source,
     write_harness_bundle,
 )
-from atheris_llm.intermediate_representation.harness_ast_validator import (
+from fuzzer_llm.intermediate_representation.harness_ast_validator import (
     validate_harness_spec,
 )
-from atheris_llm.intermediate_representation.harness_spec import (
+from fuzzer_llm.intermediate_representation.harness_spec import (
     AtherisHarnessSpec,
     SeedInputSpec,
 )
-from atheris_llm.target_ingestion.target_discovery import TargetCandidate
+from fuzzer_llm.target_ingestion.target_discovery import TargetCandidate
 
 BASE_BODY = "fdp = atheris.FuzzedDataProvider(data)\nparse(fdp.ConsumeBytes(8))\n"
 

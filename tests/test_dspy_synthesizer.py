@@ -15,14 +15,14 @@ from types import SimpleNamespace
 
 import pytest
 
-from atheris_llm.cost_tracker import CostBudgetExceededError
-from atheris_llm.harness_synthesis.dspy_harness_synthesizer import (
+from fuzzer_llm.cost_tracker import CostBudgetExceededError
+from fuzzer_llm.harness_synthesis.dspy_harness_synthesizer import (
     HarnessSynthesisError,
     synthesize_harness_spec,
 )
-from atheris_llm.system_config import StageLLMConfig
-from atheris_llm.target_ingestion.dspy_target_router import TargetTriageDecision
-from atheris_llm.target_ingestion.target_discovery import TargetCandidate
+from fuzzer_llm.system_config import StageLLMConfig
+from fuzzer_llm.target_ingestion.dspy_target_router import TargetTriageDecision
+from fuzzer_llm.target_ingestion.target_discovery import TargetCandidate
 
 _VALID_BODY = (
     "s = fdp.ConsumeUnicodeNoSurrogates(64)\n"

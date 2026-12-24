@@ -16,8 +16,8 @@ from typing import Any
 from aiohttp.test_utils import TestClient, TestServer
 from typer.testing import CliRunner
 
-from atheris_llm.pipeline_events import GLOBAL_EVENT_BUS
-from atheris_llm.visualizer.server import create_app
+from fuzzer_llm.pipeline_events import GLOBAL_EVENT_BUS
+from fuzzer_llm.visualizer.server import create_app
 
 CLI_ENV = {"COLUMNS": "200", "NO_COLOR": "1"}
 
@@ -74,7 +74,7 @@ async def _read_sse_data_line(reader: Any, timeout: float) -> str:
 
 
 def _cli_app():
-    from atheris_llm.cli.app import app
+    from fuzzer_llm.cli.app import app
 
     return app
 

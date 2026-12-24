@@ -10,7 +10,7 @@ from pathlib import Path
 
 from aiohttp.test_utils import TestClient, TestServer
 
-from atheris_llm.visualizer.server import create_app
+from fuzzer_llm.visualizer.server import create_app
 
 SLUG = "demo_slug"
 

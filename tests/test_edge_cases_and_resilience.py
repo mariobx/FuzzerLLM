@@ -14,14 +14,14 @@ from pathlib import Path
 
 import pytest
 
-from atheris_llm.cli.resume import (
+from fuzzer_llm.cli.resume import (
     _atomic_write_json,
     get_completed_target_ids,
     load_run_manifest,
     save_run_manifest,
 )
-from atheris_llm.prompt_loader import parse_llm_json
-from atheris_llm.target_ingestion.target_discovery import (
+from fuzzer_llm.prompt_loader import parse_llm_json
+from fuzzer_llm.target_ingestion.target_discovery import (
     discover_targets,
     infer_source_root_and_module,
 )

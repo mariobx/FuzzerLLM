@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import ast
 
-from atheris_llm.target_ingestion.smell_filter import compute_maintainability_index
-from atheris_llm.target_ingestion.target_discovery import (
+from fuzzer_llm.target_ingestion.smell_filter import compute_maintainability_index
+from fuzzer_llm.target_ingestion.target_discovery import (
     build_context_code,
     discover_targets,
     infer_source_root_and_module,
 )
-from atheris_llm.target_ingestion.test_filter import is_test_code
+from fuzzer_llm.target_ingestion.test_filter import is_test_code
 
 TEST_FUNC_SOURCE = "def test_bar():\n    assert 1 == 1\n"
 

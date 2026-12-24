@@ -29,15 +29,15 @@ from unittest.mock import MagicMock, patch
 import pytest
 from typer.testing import CliRunner
 
-from atheris_llm.cli.app import app
-from atheris_llm.cli.resume import (
+from fuzzer_llm.cli.app import app
+from fuzzer_llm.cli.resume import (
     get_completed_target_ids,
     load_run_manifest,
     resolve_resume_target,
     save_last_run_tokens,
     save_run_manifest,
 )
-from atheris_llm.main_pipeline_orchestrator import run_target_pipeline
+from fuzzer_llm.main_pipeline_orchestrator import run_target_pipeline
 
 EXPECTED_ZONES = {"harness", "crashes", "context", "metadata"}
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -115,7 +115,7 @@ class _PipelineMocks:
         self.grade = MagicMock(return_value=("TIER_A", ["fuzz ran"]))
 
     def patches(self) -> list:
-        mod = "atheris_llm.main_pipeline_orchestrator"
+        mod = "fuzzer_llm.main_pipeline_orchestrator"
         return [
             patch(f"{mod}.triage_target", return_value=self.triage),
             patch(f"{mod}.synthesize_harness_spec", self.synthesize),

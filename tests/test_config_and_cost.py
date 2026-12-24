@@ -14,15 +14,15 @@ import dspy
 import pytest
 from pydantic import BaseModel
 
-from atheris_llm.cost_tracker import CostBudgetExceededError, PipelineCostTracker
-from atheris_llm.logging_config import RunMetricsCSVLogger
-from atheris_llm.prompt_loader import (
+from fuzzer_llm.cost_tracker import CostBudgetExceededError, PipelineCostTracker
+from fuzzer_llm.logging_config import RunMetricsCSVLogger
+from fuzzer_llm.prompt_loader import (
     _FALLBACK_PROMPTS,
     build_schema_system_prompt,
     load_prompt,
     parse_llm_json,
 )
-from atheris_llm.system_config import SystemEnvironmentConfig
+from fuzzer_llm.system_config import SystemEnvironmentConfig
 
 PROMPTS_DIR = Path(__file__).resolve().parents[1] / "prompts"
 
@@ -137,7 +137,7 @@ class TestSystemEnvironmentConfigRouting:
 
 
 # ---------------------------------------------------------------------------
-# 2. Precedence: model > global_model > atheris_llm_model; stage defaults
+# 2. Precedence: model > global_model > fuzzer_llm_model; stage defaults
 # ---------------------------------------------------------------------------
 
 
@@ -152,12 +152,12 @@ class TestStageConfigPrecedence:
         assert out.model == "openai/stage-wins"
 
     def test_global_model_wins_over_env(self):
-        c = SystemEnvironmentConfig(atheris_llm_model="nyx/from-env")
+        c = SystemEnvironmentConfig(fuzzer_llm_model="nyx/from-env")
         out = c.resolve_stage_llm_config("synthesize", global_model="openai/global-wins")
         assert out.asked_model == "openai/global-wins"
 
     def test_env_model_used_when_nothing_else(self):
-        c = SystemEnvironmentConfig(atheris_llm_model="nyx/from-env")
+        c = SystemEnvironmentConfig(fuzzer_llm_model="nyx/from-env")
         out = c.resolve_stage_llm_config("synthesize")
         assert out.asked_model == "nyx/from-env"
         assert out.model == "openai/from-env"

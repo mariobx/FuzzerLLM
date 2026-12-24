@@ -6,14 +6,14 @@ import json
 import sys
 from pathlib import Path
 
-from atheris_llm.intermediate_representation.harness_ast_validator import (
+from fuzzer_llm.intermediate_representation.harness_ast_validator import (
     ASTValidationResult,
 )
-from atheris_llm.intermediate_representation.harness_spec import AtherisHarnessSpec
-from atheris_llm.pipeline_events import PipelineEventBus
-from atheris_llm.verification_engine.fuzz_runner import run_bounded_fuzz
-from atheris_llm.verification_engine.preflight_gate import PreflightResult
-from atheris_llm.verification_engine.trajectory_exporter import (
+from fuzzer_llm.intermediate_representation.harness_spec import AtherisHarnessSpec
+from fuzzer_llm.pipeline_events import PipelineEventBus
+from fuzzer_llm.verification_engine.fuzz_runner import run_bounded_fuzz
+from fuzzer_llm.verification_engine.preflight_gate import PreflightResult
+from fuzzer_llm.verification_engine.trajectory_exporter import (
     grade_quality_tier,
     update_run_metadata_index,
 )
@@ -159,7 +159,7 @@ def _grade(
 
 
 def _fuzz_result(**overrides: object) -> object:
-    from atheris_llm.verification_engine.fuzz_runner import FuzzRunResult
+    from fuzzer_llm.verification_engine.fuzz_runner import FuzzRunResult
 
     defaults = {
         "completed": True,

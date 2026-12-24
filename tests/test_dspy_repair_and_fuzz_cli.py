@@ -9,22 +9,22 @@ from types import SimpleNamespace
 import pytest
 from typer.testing import CliRunner
 
-from atheris_llm.cli import fuzz_cmd
-from atheris_llm.cli.app import app
-from atheris_llm.cost_tracker import CostBudgetExceededError, PipelineCostTracker
-from atheris_llm.harness_synthesis.dspy_harness_synthesizer import synthesize_harness_spec
-from atheris_llm.intermediate_representation.harness_ast_validator import ASTValidationResult
-from atheris_llm.intermediate_representation.harness_spec import AtherisHarnessSpec
-from atheris_llm.main_pipeline_orchestrator import TargetExecutionSummary
-from atheris_llm.system_config import StageLLMConfig
-from atheris_llm.target_ingestion.dspy_target_router import TargetTriageDecision
-from atheris_llm.target_ingestion.target_discovery import TargetCandidate
-from atheris_llm.verification_engine import dspy_harness_repair
-from atheris_llm.verification_engine.dspy_harness_repair import repair_harness_spec
-from atheris_llm.verification_engine.fuzz_runner import FuzzRunResult
-from atheris_llm.verification_engine.preflight_gate import PreflightResult
-from atheris_llm.verification_engine.repair_loop import RepairLoopResult
-from atheris_llm.verification_engine.trajectory_exporter import write_trajectory_bundle
+from fuzzer_llm.cli import fuzz_cmd
+from fuzzer_llm.cli.app import app
+from fuzzer_llm.cost_tracker import CostBudgetExceededError, PipelineCostTracker
+from fuzzer_llm.harness_synthesis.dspy_harness_synthesizer import synthesize_harness_spec
+from fuzzer_llm.intermediate_representation.harness_ast_validator import ASTValidationResult
+from fuzzer_llm.intermediate_representation.harness_spec import AtherisHarnessSpec
+from fuzzer_llm.main_pipeline_orchestrator import TargetExecutionSummary
+from fuzzer_llm.system_config import StageLLMConfig
+from fuzzer_llm.target_ingestion.dspy_target_router import TargetTriageDecision
+from fuzzer_llm.target_ingestion.target_discovery import TargetCandidate
+from fuzzer_llm.verification_engine import dspy_harness_repair
+from fuzzer_llm.verification_engine.dspy_harness_repair import repair_harness_spec
+from fuzzer_llm.verification_engine.fuzz_runner import FuzzRunResult
+from fuzzer_llm.verification_engine.preflight_gate import PreflightResult
+from fuzzer_llm.verification_engine.repair_loop import RepairLoopResult
+from fuzzer_llm.verification_engine.trajectory_exporter import write_trajectory_bundle
 
 CLI_ENV = {"COLUMNS": "200", "NO_COLOR": "1"}
 

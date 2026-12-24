@@ -1,7 +1,7 @@
 """Tests for the Stage 5 self-healing repair loop.
 
 The LLM repair call (:func:`repair_harness_spec`) is mocked at the
-``atheris_llm.verification_engine.repair_loop`` module boundary, while
+``fuzzer_llm.verification_engine.repair_loop`` module boundary, while
 harness emission, the regression audit and the atheris preflight run for
 real against the current interpreter (``python_executable=sys.executable``).
 
@@ -16,11 +16,11 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from atheris_llm.intermediate_representation.harness_spec import AtherisHarnessSpec
-from atheris_llm.system_config import StageLLMConfig
-from atheris_llm.target_ingestion.target_discovery import TargetCandidate
-from atheris_llm.verification_engine import repair_loop
-from atheris_llm.verification_engine.repair_loop import run_self_healing_repair_loop
+from fuzzer_llm.intermediate_representation.harness_spec import AtherisHarnessSpec
+from fuzzer_llm.system_config import StageLLMConfig
+from fuzzer_llm.target_ingestion.target_discovery import TargetCandidate
+from fuzzer_llm.verification_engine import repair_loop
+from fuzzer_llm.verification_engine.repair_loop import run_self_healing_repair_loop
 
 TARGET_SOURCE = "def add(a: int, b: int) -> int:\n    return a + b\n"
 

@@ -12,14 +12,14 @@ from types import SimpleNamespace
 
 import pytest
 
-from atheris_llm.cost_tracker import CostBudgetExceededError
-from atheris_llm.system_config import StageLLMConfig
-from atheris_llm.target_ingestion.dspy_target_router import (
+from fuzzer_llm.cost_tracker import CostBudgetExceededError
+from fuzzer_llm.system_config import StageLLMConfig
+from fuzzer_llm.target_ingestion.dspy_target_router import (
     TargetTriageDecision,
     heuristic_triage,
     triage_target,
 )
-from atheris_llm.target_ingestion.target_discovery import TargetCandidate
+from fuzzer_llm.target_ingestion.target_discovery import TargetCandidate
 
 
 def _candidate(

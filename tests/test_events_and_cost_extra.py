@@ -7,8 +7,8 @@ from types import SimpleNamespace
 
 from aiohttp.test_utils import TestClient, TestServer
 
-from atheris_llm.cost_tracker import PipelineCostTracker
-from atheris_llm.pipeline_events import (
+from fuzzer_llm.cost_tracker import PipelineCostTracker
+from fuzzer_llm.pipeline_events import (
     PipelineEvent,
     PipelineEventBus,
     find_events_jsonl,
@@ -17,9 +17,9 @@ from atheris_llm.pipeline_events import (
     find_triage_report,
     resolve_target_dir_from_trajectory,
 )
-from atheris_llm.target_ingestion.smell_filter import is_smelly
-from atheris_llm.target_ingestion.target_discovery import resolve_source_repo
-from atheris_llm.visualizer.server import create_app, run_visualizer_in_background
+from fuzzer_llm.target_ingestion.smell_filter import is_smelly
+from fuzzer_llm.target_ingestion.target_discovery import resolve_source_repo
+from fuzzer_llm.visualizer.server import create_app, run_visualizer_in_background
 
 
 def _free_port():
