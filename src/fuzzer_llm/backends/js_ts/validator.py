@@ -1,4 +1,4 @@
-"""Static-only tree-sitter validator for Jazzer.js JS/TS harnesses (8 rules)."""
+"""Static-only tree-sitter validator for Jazzer.js JS/TS harnesses (10 rules)."""
 
 from __future__ import annotations
 
@@ -70,8 +70,110 @@ def _js_ts_parse_issues(code: str, is_ts: bool) -> list[ValidationIssue]:
     return issues
 
 
+def _check_balanced_delimiters(code: str) -> list[ValidationIssue]:
+    """Check balanced {} and () outside strings, template literals, and comments."""
+    issues: list[ValidationIssue] = []
+    stack: list[str] = []
+    i = 0
+    n = len(code)
+    while i < n:
+        ch = code[i]
+        nxt = code[i + 1] if i + 1 < n else ""
+        if ch == "/" and nxt == "/":
+            i = code.find("\n", i)
+            if i == -1:
+                break
+            continue
+        if ch == "/" and nxt == "*":
+            end = code.find("*/", i + 2)
+            i = n if end == -1 else end + 2
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            i += 1
+            while i < n:
+                if code[i] == "\\":
+                    i += 2
+                    continue
+                if code[i] == quote:
+                    i += 1
+                    break
+                i += 1
+            continue
+        if ch == "`":
+            i += 1
+            while i < n:
+                if code[i] == "\\":
+                    i += 2
+                    continue
+                if code[i] == "`":
+                    i += 1
+                    break
+                i += 1
+            continue
+        if ch in "({":
+            stack.append(ch)
+        elif ch in ")}":
+            if not stack:
+                issues.append(
+                    ValidationIssue(
+                        code="unbalanced_delimiters",
+                        message=f"Unbalanced {ch!r} at line {code.count(chr(10), 0, i).count(chr(10)) + 1}.",
+                        line=code.count("\n", 0, i) + 1,
+                        column=i - (code.rfind("\n", 0, i) + 1) + 1,
+                    )
+                )
+                if len(issues) >= 10:
+                    return issues
+            else:
+                opener = stack.pop()
+                if (opener == "{" and ch != "}") or (opener == "(" and ch != ")"):
+                    issues.append(
+                        ValidationIssue(
+                            code="unbalanced_delimiters",
+                            message=f"Mismatched {opener!r} and {ch!r} at line {code.count(chr(10), 0, i).count(chr(10)) + 1}.",
+                            line=code.count("\n", 0, i) + 1,
+                            column=i - (code.rfind("\n", 0, i) + 1) + 1,
+                        )
+                    )
+                    if len(issues) >= 10:
+                        return issues
+        i += 1
+    if stack:
+        opener = stack[-1]
+        issues.append(
+            ValidationIssue(
+                code="unbalanced_delimiters",
+                message=f"Unclosed {opener!r} at end of file.",
+                line=n,
+                column=0,
+            )
+        )
+    return issues
+
+
+def _check_stub_harness_body(code: str) -> list[ValidationIssue]:
+    """Flag placeholder bodies that never actually exercise the target."""
+    issues: list[ValidationIssue] = []
+    patterns = (
+        r'\bthrow\s+new\s+Error\s*\(\s*["\'](?:TODO|not implemented|Not implemented)["\']\s*\)',
+        r'\bthrow\s+new\s+Error\s*\(\s*["\'][^"\']*TODO[^"\']*["\']\s*\)',
+        r'\bnot\s+implemented\b',
+    )
+    for pat in patterns:
+        if re.search(pat, code):
+            issues.append(
+                ValidationIssue(
+                    code="stub_harness_body",
+                    message="Placeholder or stub body detected; harness must contain real logic.",
+                )
+            )
+            break
+    return issues
+
+
 def validate_js_ts_code(spec: HarnessSpec, emitted_code: str) -> StaticAuditReport:
-    """Run all 8 static anti-cheat & safety rules on emitted JS/TS Jazzer.js source."""
+    """Run all 10 static anti-cheat & safety rules on emitted JS/TS Jazzer.js source."""
     is_ts = spec.language == "ts"
     parse_issues = _js_ts_parse_issues(emitted_code, is_ts)
     issues: list[ValidationIssue] = []
@@ -236,6 +338,12 @@ def validate_js_ts_code(spec: HarnessSpec, emitted_code: str) -> StaticAuditRepo
                     severity="warning",
                 )
             )
+
+    # 9. Stub harness body detection
+    issues.extend(_check_stub_harness_body(emitted_code))
+
+    # 10. Balanced delimiters check
+    issues.extend(_check_balanced_delimiters(emitted_code))
 
     steps = [
         StaticCheckStep(

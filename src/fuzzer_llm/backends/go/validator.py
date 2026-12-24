@@ -1,4 +1,4 @@
-"""Static-only tree-sitter-go validator for `testing.F` fuzz harnesses (9 rules)."""
+"""Static-only tree-sitter-go validator for `testing.F` fuzz harnesses (11 rules)."""
 
 from __future__ import annotations
 
@@ -36,6 +36,9 @@ _FORBIDDEN_IMPORTS = ('"os/exec"', '"syscall"', '"math/rand"', '"crypto/rand"')
 _FORBIDDEN_CALLS = ("time.Now(", "os.Exit(", "os.RemoveAll(")
 _FUZZ_SIG_RE = re.compile(r"f\.Fuzz\s*\(\s*func\s*\(\s*t\s*\*testing\.T\s*(?:,\s*([^)]*))?\)")
 _ADD_CALL_START_RE = re.compile(r"\bf\.Add\s*\(")
+_STUB_PANIC_TODO_RE = re.compile(r"\bpanic\s*\(\s*\"TODO\"\s*\)")
+_STUB_FATAL_NOT_IMPL_RE = re.compile(r"\bt\.Fatal\s*\(\s*\"not implemented\"\s*\)")
+_EMPTY_FUZZ_BODY_RE = re.compile(r"f\.Fuzz\s*\(\s*func\s*\([^)]*\)\s*\{\s*\}")
 
 
 def _iter_f_add_args(code: str) -> list[str]:
@@ -105,6 +108,86 @@ def _go_parse_issues(code: str) -> list[ValidationIssue]:
 
     walk(tree.root_node)
     return issues
+
+
+def _check_go_delimiters(code: str) -> ValidationIssue | None:
+    """Check balanced `{}` / `()` / `[]` outside strings, raw strings, and comments."""
+    pairs = {"}": "{", ")": "(", "]": "["}
+    stack: list[str] = []
+    i = 0
+    n = len(code)
+    while i < n:
+        ch = code[i]
+        nxt = code[i + 1] if i + 1 < n else ""
+        if ch == "/" and nxt == "/":
+            i += 2
+            while i < n and code[i] != "\n":
+                i += 1
+            continue
+        if ch == "/" and nxt == "*":
+            i += 2
+            while i + 1 < n and not (code[i] == "*" and code[i + 1] == "/"):
+                i += 1
+            i = min(i + 2, n)
+            continue
+        if ch == '"':
+            i += 1
+            while i < n and code[i] != '"':
+                if code[i] == "\\":
+                    i += 1
+                i += 1
+            i = min(i + 1, n)
+            continue
+        if ch == "`":
+            i += 1
+            while i < n and code[i] != "`":
+                i += 1
+            i = min(i + 1, n)
+            continue
+        if ch == "'":
+            i += 1
+            while i < n and code[i] != "'":
+                if code[i] == "\\":
+                    i += 1
+                i += 1
+            i = min(i + 1, n)
+            continue
+        if ch in "{([":
+            stack.append(ch)
+        elif ch in "})]":
+            if not stack or stack[-1] != pairs[ch]:
+                return ValidationIssue(
+                    code="unbalanced_delimiters",
+                    message=f"Unbalanced delimiter {ch!r} in Go harness source.",
+                )
+            stack.pop()
+        i += 1
+    if stack:
+        return ValidationIssue(
+            code="unbalanced_delimiters",
+            message=f"Unclosed delimiter {stack[-1]!r} in Go harness source.",
+        )
+    return None
+
+
+def _check_go_stub_body(code: str) -> ValidationIssue | None:
+    """Flag placeholder stub bodies that must not pass as clean harnesses."""
+    if _STUB_PANIC_TODO_RE.search(code):
+        return ValidationIssue(
+            code="stub_harness_body",
+            message='Placeholder `panic("TODO")` body detected in Go fuzz harness.',
+        )
+    if _STUB_FATAL_NOT_IMPL_RE.search(code):
+        return ValidationIssue(
+            code="stub_harness_body",
+            message='Placeholder `t.Fatal("not implemented")` body detected in Go fuzz harness.',
+        )
+    if _EMPTY_FUZZ_BODY_RE.search(code):
+        return ValidationIssue(
+            code="stub_harness_body",
+            message="Empty `f.Fuzz` closure body detected in Go fuzz harness.",
+        )
+    return None
 
 
 def _split_go_params(raw: str) -> list[tuple[str, str]]:
@@ -195,9 +278,19 @@ def _split_top_level_args(args_str: str) -> list[str]:
 
 
 def validate_go_code(spec: HarnessSpec, emitted_code: str) -> StaticAuditReport:
-    """Run all 9 static rules for Go `testing.F` harnesses."""
+    """Run all static rules for Go `testing.F` harnesses."""
     parse_issues = _go_parse_issues(emitted_code)
     issues: list[ValidationIssue] = []
+
+    # 1. Stub harness body (M126)
+    stub_issue = _check_go_stub_body(emitted_code)
+    if stub_issue is not None:
+        issues.append(stub_issue)
+
+    # 1b. Unbalanced delimiters outside strings/raw strings/comments (M126)
+    delim_issue = _check_go_delimiters(emitted_code)
+    if delim_issue is not None:
+        issues.append(delim_issue)
 
     # 2. Entrypoint
     has_func = bool(re.search(r"\bfunc\s+Fuzz[A-Z]\w*\s*\(\s*f\s*\*testing\.F\s*\)", emitted_code))
