@@ -9,7 +9,7 @@ import pytest
 
 from fuzzer_llm.kb.atheris_kb import AtherisKnowledgeBase
 
-KB_DIR = Path(__file__).resolve().parents[1] / "references" / "atheris_kb"
+KB_DIR = Path(__file__).resolve().parents[1] / "references" / "kb" / "python"
 EXAMPLES_DIR = KB_DIR / "02_examples"
 
 
