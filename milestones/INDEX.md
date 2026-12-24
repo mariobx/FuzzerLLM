@@ -203,7 +203,7 @@ flowchart TD
 | `M135` | [`M135_wire_runtime_repair_loop.md`](M135_wire_runtime_repair_loop.md) | PromptFuzz-inspired closed-loop runtime smoke-repair (`smoke_repair.py`) | `[x]` |
 | `M136` | [`M136_wave_b_tests.md`](M136_wave_b_tests.md) | Unit & integration tests for all Wave B wired modules | `[x]` |
 | `M137` | [`M137_known_bug_benchmark.md`](M137_known_bug_benchmark.md) | Standalone `eval_benchmark/` with seeded real parser/state bugs + runner | `[x]` |
-| `M138` | [`M138_verify_repair_cli.md`](M138_verify_repair_cli.md) | Wire closed-loop smoke repair into `fuzzerllm verify --repair` | `[ ]` |
+| `M138` | [`M138_verify_repair_cli.md`](M138_verify_repair_cli.md) | Wire closed-loop smoke repair into `fuzzerllm verify --repair` | `[x]` |
 | `M139` | [`M139_visualizer_verify_and_compare.md`](M139_visualizer_verify_and_compare.md) | Surface `smoke_verify`, `power_pack/` & `/api/smoke-summary` in visualizer | `[x]` |
 | `M140` | [`M140_real_cve_c_benchmark.md`](M140_real_cve_c_benchmark.md) | Standalone C memory-safety benchmark target (`buggy_packet.c/.h`) | `[x]` |
 

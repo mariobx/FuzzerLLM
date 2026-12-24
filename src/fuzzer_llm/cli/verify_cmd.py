@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import ast
 import json
+import re
 import sys
 from dataclasses import asdict
 from pathlib import Path
@@ -8,16 +10,82 @@ from typing import Annotated
 
 import typer
 
-from fuzzer_llm.verification.runtime_feedback import summarize_smoke_batch
+from fuzzer_llm.system_config import SYSTEM_CONFIG, StageLLMConfig
+from fuzzer_llm.verification.runtime_feedback import (
+    RuntimeDiagnosis,
+    format_runtime_feedback_for_repair,
+    summarize_smoke_batch,
+)
 from fuzzer_llm.verification.sandbox import (
     SandboxPolicy,
     detect_sandboxes,
     format_install_guide,
 )
+from fuzzer_llm.verification.smoke_repair import run_smoke_repair_loop
 from fuzzer_llm.verification.smoke_runner import (
     SmokeResult,
     run_smoke_verification,
 )
+
+_CODE_FENCE_RE = re.compile(r"```(?:python|py)?\s*\n(.*?)```", re.DOTALL | re.IGNORECASE)
+
+
+def _extract_python_code(text: str) -> str | None:
+    blocks = _CODE_FENCE_RE.findall(text)
+    candidate = max(blocks, key=len).strip() if blocks else text.strip()
+    if not candidate:
+        return None
+    try:
+        ast.parse(candidate)
+    except SyntaxError:
+        return None
+    return candidate + "\n"
+
+
+def _make_llm_repair_fn(*, model: str, api_base: str | None) -> object:
+    cfg = StageLLMConfig(
+        model=model,
+        api_base=api_base,
+        max_tokens=4096,
+        temperature=0.1,
+    )
+    lm = SYSTEM_CONFIG.build_dspy_lm(cfg)
+
+    def _repair_fn(
+        bundle_dir: Path,
+        result: SmokeResult,
+        diagnosis: RuntimeDiagnosis,
+        coverage_block: str,
+    ) -> bool:
+        harness_path = bundle_dir / "atheris_harness.py"
+        if not harness_path.is_file():
+            return False
+        current_src = harness_path.read_text(encoding="utf-8", errors="replace")
+        feedback = format_runtime_feedback_for_repair(result, diagnosis)
+        prompt = (
+            "Fix the following Python/Atheris fuzz harness using the sandbox runtime feedback.\n"
+            "Rules:\n"
+            "- Keep ALL target-package imports INSIDE `with atheris.instrument_imports():`.\n"
+            "- Import every symbol you reference (avoid NameError).\n"
+            "- Relax over-strict lossless whitespace assertions if reported as oracle_too_strict.\n"
+            "- Return ONLY the complete fixed Python file in a single ```python``` block.\n\n"
+            f"{feedback}\n\n"
+            f"{coverage_block}\n\n"
+            f"Current harness:\n```python\n{current_src}\n```\n"
+        )
+        try:
+            raw = lm(prompt)
+        except Exception as exc:  # noqa: BLE001
+            print(f"       [repair error] {exc}", file=sys.stderr)
+            return False
+        text = raw[0] if isinstance(raw, list) and raw else str(raw)
+        fixed = _extract_python_code(text)
+        if not fixed or fixed == current_src:
+            return False
+        harness_path.write_text(fixed, encoding="utf-8")
+        return True
+
+    return _repair_fn
 
 VERIFY_HELP = (
     "Run tiered sandbox smoke verification on a fuzz target bundle or run directory."
@@ -93,6 +161,10 @@ def _run_verify(
     limit: int,
     python_bin: str | None,
     use_dict: bool,
+    repair: bool = False,
+    repair_model: str | None = None,
+    api_base: str | None = None,
+    max_repairs: int = 2,
 ) -> int:
     bundle_dirs = _find_bundle_dirs(run_dir)
     if not bundle_dirs:
@@ -102,13 +174,14 @@ def _run_verify(
     if limit > 0:
         bundle_dirs = bundle_dirs[:limit]
 
-    results: list[SmokeResult] = []
-    for bundle_dir in bundle_dirs:
-        if not execute:
-            print(f"[skip] {bundle_dir} (pass --dangerously-execute-created-code to run)")
-            continue
-        result = run_smoke_verification(
-            bundle_dir,
+    repair_cb = None
+    if repair:
+        chosen_model = repair_model or SYSTEM_CONFIG.default_model
+        repair_cb = _make_llm_repair_fn(model=chosen_model, api_base=api_base)
+
+    def _verify_one(bdir: Path) -> SmokeResult:
+        return run_smoke_verification(
+            bdir,
             language="python",
             src_dir=src_dir,
             python_bin=python_bin,
@@ -122,6 +195,27 @@ def _run_verify(
             ),
             use_dict=use_dict,
         )
+
+    results: list[SmokeResult] = []
+    for bundle_dir in bundle_dirs:
+        if not execute:
+            print(f"[skip] {bundle_dir} (pass --dangerously-execute-created-code to run)")
+            continue
+        if repair_cb is not None:
+            loop_res = run_smoke_repair_loop(
+                bundle_dir,
+                repair_fn=repair_cb,  # type: ignore[arg-type]
+                verify_fn=_verify_one,
+                max_repairs=max_repairs,
+            )
+            result = loop_res.final_result
+            if loop_res.attempts:
+                print(
+                    f"       [repair] attempts={loop_res.attempts} improved={loop_res.improved} "
+                    f"({loop_res.initial_result.status} -> {result.status})"
+                )
+        else:
+            result = _verify_one(bundle_dir)
         results.append(result)
         status = result.status
         tier = result.sandbox_tier
@@ -223,6 +317,22 @@ def register_verify_cmd(app: typer.Typer) -> None:
             bool,
             typer.Option("--show-sandboxes", help="List detected sandboxes and exit."),
         ] = False,
+        repair: Annotated[
+            bool,
+            typer.Option("--repair", help="Auto-repair harness defects via LLM and re-verify in sandbox."),
+        ] = False,
+        repair_model: Annotated[
+            str | None,
+            typer.Option("--repair-model", help="Model ID for --repair (defaults to configured model)."),
+        ] = None,
+        api_base: Annotated[
+            str | None,
+            typer.Option("--api-base", help="OpenAI-compatible endpoint base URL for --repair."),
+        ] = None,
+        max_repairs: Annotated[
+            int,
+            typer.Option("--max-repairs", min=1, max=5, help="Max runtime repair attempts per bundle."),
+        ] = 2,
     ) -> None:
         if show_sandboxes:
             _print_sandbox_list()
@@ -264,6 +374,10 @@ def register_verify_cmd(app: typer.Typer) -> None:
                 limit=limit,
                 python_bin=python_bin,
                 use_dict=not no_dict,
+                repair=repair,
+                repair_model=repair_model,
+                api_base=api_base,
+                max_repairs=max_repairs,
             )
         )
     return None
