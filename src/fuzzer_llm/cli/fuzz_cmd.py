@@ -182,6 +182,20 @@ def fuzz_command(
     reasoning_effort: str | None = typer.Option(
         None, "--reasoning-effort", help="Optional reasoning_effort passed to compatible servers (e.g. low, medium, high)."
     ),
+    dangerously_execute_created_code: bool = typer.Option(
+        False,
+        "--dangerously-execute-created-code/--no-execute",
+        help="Opt-in: smoke-verify generated harnesses inside a sandbox after generation (default: zero-exec).",
+    ),
+    sandbox: str = typer.Option(
+        "auto", "--sandbox", help="Sandbox backend for opt-in verification: auto, incus, docker, podman, bwrap, unsandboxed."
+    ),
+    verify_seconds: int = typer.Option(
+        5, "--verify-seconds", min=1, max=300, help="Seconds per target for opt-in sandbox smoke verification."
+    ),
+    allow_unsandboxed: bool = typer.Option(
+        False, "--allow-unsandboxed", help="Allow POSIX rlimit fallback when no namespace/container sandbox exists."
+    ),
 ) -> None:
     """Generate, repair, and fuzz FuzzerLLM harnesses for discovered targets."""
     configure_pipeline_logging(level=logging.DEBUG if debug else logging.INFO)
@@ -422,6 +436,25 @@ def fuzz_command(
                     f"  -> {summary.status} tier={summary.quality_tier or '-'} "
                     f"cost=${summary.cost_usd:.4f}"
                 )
+
+        if dangerously_execute_created_code:
+            from fuzzer_llm.cli.verify_cmd import _run_verify
+
+            v_rc = _run_verify(
+                run_root_dir,
+                execute=True,
+                sandbox_mode=sandbox,
+                allow_unsandboxed=allow_unsandboxed,
+                src_dir=repo_dir,
+                seconds=verify_seconds,
+                max_len=4096,
+                max_mem_mb=512,
+                limit=0,
+                python_bin=None,
+                use_dict=True,
+            )
+            if v_rc != 0:
+                typer.echo(f"verify: exited with code {v_rc}", err=True)
 
         if keep_alive and viz_stop_handle is not None:
             typer.echo("visualizer left running (--keep-alive; press Ctrl+C to stop)")
