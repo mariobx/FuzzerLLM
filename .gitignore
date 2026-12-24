@@ -19,4 +19,5 @@ HANDOFF.md
 crash-*
 timeout-*
 oom-*
+.archive/
 .git

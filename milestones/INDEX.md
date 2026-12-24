@@ -1,0 +1,156 @@
+# FuzzerLLM (`M12`–`M21`) Master Milestone Index
+
+> **READ THIS FILE AND YOUR ASSIGNED MILESTONE FILE COMPLETELY BEFORE EDITING ANY FILE.**
+> These briefs are written to be 100% self-contained and safe for small local worker models. Do not guess APIs, schemas, allowlists, or paths — copy them verbatim from the milestone doc you are assigned.
+
+---
+
+## 1. Mission & Non-Negotiable Architecture Laws
+
+### Mission
+Refactor **AtherisLiteLLM `v0.3.0`** (`src/atheris_llm/`, Python-only with live Atheris execution) in-place into **`FuzzerLLM` (`fuzzerllm`, `src/fuzzer_llm/`)** — a **multi-language, zero-target-execution, static-verified fuzz harness generator** supporting:
+
+- **Python** (`atheris`, static-only — refactored from `v0.3.0`)
+- **C and C++** (`libFuzzer` default, `--engine aflpp` option, ASan/UBSan flags in emitted `build.sh`/`run.sh`)
+- **Rust** (`cargo-fuzz` + `arbitrary::Arbitrary` default, `--engine libafl` scaffold option)
+- **Go** (native `go test -fuzz` / `testing.F`)
+- **JavaScript / TypeScript** (`Jazzer.js` / `@jazzer.js/core`)
+
+### Hard Bans (VIOLATION = IMMEDIATE REJECTION)
+1. **ZERO EXECUTION OF TARGET CODE OR GENERATED HARNESSES:**
+   - Do **not** run `-runs=50` dry-runs, `subprocess` fuzzers, `--container-check`, target unit tests, `cargo check` / `cargo build` (which execute `build.rs` and proc-macros), `cmake` configure, `npm install` / `node` on target scripts, or `go test` / `go build` on target repos.
+   - Allowed static checks ONLY: AST / `tree-sitter` parsing, Python `ast.parse` + `py_compile` + `ruff`, `clang -fsyntax-only` / `clang++ -fsyntax-only` (never link, never run, never pass `-fplugin`), `gofmt -e` (parse-only), `node --check` (parse-only), `tsc --noEmit` (if installed).
+   - Output bundles include `build.sh` and `run.sh` for the **user** to run externally in their own isolated sandbox.
+2. **NO `ROI` NAMING:** Never use `ROI`, `roi`, or `ROI_REPORT` in filenames, JSON keys, CLI flags, prompts, or docs. Use plain names: `target_report.md`, `target_ranking.json`, `priority_score`.
+3. **NO SFT / DPO / RLVR / GRPO / TRAINING PIPELINES:** Keep structured JSON trajectories (`static_checks.json`, `repair_history.json`, `<slug>_trajectory.json`) for resume, debugging, visualizer, and external evals. Do **not** generate `sft_train.jsonl`, `dpo_pairs.jsonl`, `<think>` distillations, or training scripts.
+4. **NO LIVE NETWORK FETCHING AT RUNTIME:** All language fuzzer rule packs live offline under `references/kb/<lang>/` and bundle into the wheel at `fuzzer_llm/_bundled_data/kb/<lang>/`.
+5. **NO HARD `atheris` DEPENDENCY IN CORE:** Move `atheris>=2.3.0` to `[project.optional-dependencies] atheris = ["atheris>=2.3.0"]`. Core `fuzzerllm` must install and pass all tests without `atheris`, `clang`, `cargo`, `go`, `node`, or `tsc` installed.
+6. **NO TOUCHING FORBIDDEN FILES:** Do **not** edit or delete `LICENSE` (`MITNC-1.0`), `.claude/`, `.codex/`, `HANDOFF.md`, `.venv/`, or `.archive/`.
+7. **NO FAKE TESTS OR CHEAT STUBS:** Never use `model_construct`, `assert True`, `pytest.skip` to hide missing core tests, or fake stub modules. Optional external-tool tests must check `shutil.which(...)` explicitly and still test the pure-Python `tree-sitter`/AST fallback path unconditionally.
+8. **NEVER PRINT OR COMMIT SECRETS:** No API keys, tokens, or credentials in code, tests, logs, or docs.
+
+---
+
+## 2. Target Repository Layout (After `M20`)
+
+```text
+pyproject.toml                      # name="fuzzerllm", script fuzzerllm="fuzzer_llm.cli.app:main"
+prompts/
+  01_target_triage.md               # Optional LLM triage override
+  02_harness_synthesis.md           # Shared synthesis prompt template (language injected)
+  03_schema_self_correction.md      # 1-shot schema repair prompt
+  04_harness_repair.md              # Static-diagnostic repair prompt
+references/kb/
+  python/                           # Migrated from references/atheris_kb/
+  c_cpp/                            # libFuzzer / AFL++ / FuzzedDataProvider.h rules & examples
+  rust/                             # cargo-fuzz / arbitrary / LibAFL rules & examples
+  go/                               # testing.F rules & examples
+  js_ts/                            # Jazzer.js rules & examples
+src/fuzzer_llm/
+  __init__.py
+  system_config.py                  # Provider routing, model_type="chat", max_tokens=6144
+  cost_tracker.py
+  logging_config.py
+  pipeline_events.py
+  prompt_loader.py
+  main_pipeline_orchestrator.py     # Zero-execution orchestrator
+  cli/
+    app.py                          # Typer app: fuzz, view, doctor, rank
+    fuzz_cmd.py                     # --lang, --engine, --all-targets, --min-score, --limit, -r
+    rank_cmd.py                     # 0-token repo scan & target_ranking.json / target_report.md
+    view_cmd.py
+    doctor_cmd.py                   # Reports installed optional checkers without failing
+    resume.py                       # Atomic JSON checkpoints & manifest
+  ingestion/
+    scanner.py                      # Multi-language file discovery & language detection
+    ckg_builder.py                  # tree-sitter Code Knowledge Graph + caller/test usage miner
+    filters.py                      # Hard-reject rules (__main__, tests, getters, server loops)
+    ranker.py                       # Deterministic 0-token priority_score & target_report.md
+    dspy_target_router.py           # Optional LLM strategy router (heuristic default)
+  ir/
+    harness_spec.py                 # Language-agnostic HarnessSpec + per-lang literal types
+    static_checks.py                # StaticCheckStep, StaticCheckResult, StaticAuditReport
+  kb/
+    kb_loader.py                    # Pure-Python Okapi BM25 loader scoped by references/kb/<lang>/
+  synthesis/
+    dspy_harness_synthesizer.py     # Single-turn dspy.Predict + 1-shot schema correction
+  verification/
+    static_engine.py                # Runs backend static_check_chain() (ZERO target execution)
+    regression_guard.py             # Language-agnostic anti-weakening guard
+    dspy_harness_repair.py          # Single-turn DSPy repair from static diagnostics
+    repair_loop.py                  # SHA-256 cycle detection + temp bump + max_repairs cap
+  export/
+    bundle_exporter.py              # Writes harness, build.sh, run.sh, manifest, seeds, dict, reports
+    trajectory_exporter.py          # metadata_index.json, static_checks.json, repair_history.json
+  backends/
+    base.py                         # LanguageBackend Protocol + BackendRegistry
+    python/                         # M15: Atheris static-only backend
+    c_cpp/                          # M16: C/C++ libFuzzer & AFL++ backend
+    rust/                           # M17: Rust cargo-fuzz / LibAFL backend
+    go/                             # M18: Go testing.F backend
+    js_ts/                          # M19: JS/TS Jazzer.js backend
+  visualizer/
+    server.py                       # O(1)-RAM aiohttp + SSE visualizer
+    static/                         # Modular JS (<400 lines/file), HTML, CSS
+tests/                              # >=85% coverage, 0 network, 0 target execution
+eval_benchmark/                     # M21 (OPTIONAL): standalone user-run external eval harness
+```
+
+---
+
+## 3. Dependency Graph
+
+```mermaid
+flowchart TD
+    M12["M12: Rename, archive & static-only core"] --> M13["M13: Multi-lang CKG, caller/test mining & priority ranker"]
+    M12 --> M14["M14: Language-agnostic IR, backend registry & bundle exporter"]
+    M13 --> M15["M15: Python static backend (Atheris)"]
+    M14 --> M15
+    M15 --> M16["M16: C & C++ backend (libFuzzer / AFL++)"]
+    M15 --> M17["M17: Rust backend (cargo-fuzz / LibAFL)"]
+    M15 --> M18["M18: Go backend (testing.F)"]
+    M15 --> M19["M19: JS & TS backend (Jazzer.js)"]
+    M16 --> M20["M20: Visualizer, CLI polish, docs & PyPI release"]
+    M17 --> M20
+    M18 --> M20
+    M19 --> M20
+    M20 --> M21["M21 (Optional): Standalone external eval benchmark"]
+```
+
+*(Once `M15` defines the concrete reference pattern for a backend, `M16`, `M17`, `M18`, and `M19` can be fanned out in parallel across isolated worker worktrees!)*
+
+---
+
+## 4. Milestone Checklist
+
+| ID | File | Scope | Status |
+|---|---|---|---|
+| `M12` | [`M12_archive_rename_static_core.md`](M12_archive_rename_static_core.md) | Rename to `fuzzerllm`/`src/fuzzer_llm/`, make `atheris` optional, bump `max_tokens=6144`, strip all target execution | `[ ]` |
+| `M13` | [`M13_multilang_ckg_and_target_ranking.md`](M13_multilang_ckg_and_target_ranking.md) | Multi-language `tree-sitter` CKG + caller/test usage mining + 0-token hard-rejecter + `priority_score` ranker + `--all-targets` | `[ ]` |
+| `M14` | [`M14_ir_backends_static_engine_and_bundles.md`](M14_ir_backends_static_engine_and_bundles.md) | `HarnessSpec` IR, `LanguageBackend` registry, per-lang offline KB loader, static-only repair loop, portable bundle exporter | `[ ]` |
+| `M15` | [`M15_python_static_backend.md`](M15_python_static_backend.md) | Python/Atheris static-only backend (11 AST rules, 21 FDP methods, deduped imports, `build.sh`/`run.sh`) | `[ ]` |
+| `M16` | [`M16_c_cpp_backend.md`](M16_c_cpp_backend.md) | C/C++ backend (`libFuzzer`/`AFL++`, ASan/UBSan, 16 verified LLVM `FuzzedDataProvider` methods, `clang -fsyntax-only`) | `[ ]` |
+| `M17` | [`M17_rust_backend.md`](M17_rust_backend.md) | Rust backend (`cargo-fuzz`/`arbitrary` + `LibAFL` scaffold, pure `tree-sitter-rust` static checks, zero `build.rs` exec) | `[ ]` |
+| `M18` | [`M18_go_backend.md`](M18_go_backend.md) | Go backend (`testing.F` primitive allowlist, `tree-sitter-go` + optional `gofmt -e`, zero `go test` exec) | `[ ]` |
+| `M19` | [`M19_js_ts_backend.md`](M19_js_ts_backend.md) | JS/TS backend (`Jazzer.js`, `tree-sitter-javascript`/`typescript` + optional `node --check`/`tsc --noEmit`) | `[ ]` |
+| `M20` | [`M20_visualizer_cli_docs_and_release.md`](M20_visualizer_cli_docs_and_release.md) | Multi-lang visualizer (`app.js` split <400 LOC), CLI polish, `README.md`, warning cleanup, PyPI `fuzzerllm` + deprecation redirect | `[ ]` |
+| `M21` | [`M21_external_eval_benchmark.md`](M21_external_eval_benchmark.md) | **Optional** standalone user-run benchmark in `eval_benchmark/` (not imported by `fuzzer_llm`) | `[ ]` |
+
+---
+
+## 5. Local Worker Fleet Playbook (Lessons Verified During `M0`–`M11`)
+
+When dispatching sandboxed Hermes workers via `coi` (`workers` profile):
+1. **Always call `/home/mario/.local/bin/coi`.** Never touch remote `IncusOS`.
+2. **One file per brief:** Ananke `qwen4` (`Qwen4-35B-A3B`) is 5–10× faster than NYX Vulkan and handles single-file creation well when given **exact inline Pydantic/function signatures** and `--reasoning low --ignore-rules --max-turns 8..12`.
+3. **Surgical patches only on NYX small models:** Use `nyx/MiMo-V2.6-Distill-Qwen-9B` or `nyx/LFM2.5-24B-A2B` for 1–3 line fixes, never greenfield test files.
+4. **Delete stale partial drafts before re-dispatching:** Hermes refuses `write_file` overwrite on partially written files.
+5. **Never assume a worker's diff is honest:** On host, always inspect `git diff` for fake stubs, `model_construct` shortcuts, swallowed exceptions, or skipped tests, then run the milestone's exact verification gate.
+6. **Fresh `--max-turns`:** `--resume` inherits the original `--max-turns`; start a fresh call when raising the limit.
+7. **Always leave host git clean before merging worktree branches.**
+
+## 6. Known Host Toolchain Baseline (Verified 2026-12-24)
+
+- Installed on host: `clang` (`/usr/bin/clang`), `clang++` (`/usr/bin/clang++`), `gcc` (`/usr/bin/gcc`), `cargo`, `rustc`, `java`, `node`.
+- **Missing on host:** `tsc`, `go`.
+- Every backend MUST treat external syntax-checker binaries as **optional** (`status="skipped_tool_missing"` when `shutil.which(...)` is `None`), and pure-Python `tree-sitter` / `ast` checks MUST always run regardless of host binaries.
