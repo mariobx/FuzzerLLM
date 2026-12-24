@@ -173,6 +173,15 @@ def validate_rust_code(
     # 4c. Format string placeholder / argument mismatch
     issues.extend(_rust_format_arg_mismatch(emitted_code))
 
+    # 4d. Undeclared Unstructured variable `u`
+    if re.search(r"(?:&\s*mut\s+u\b|\bu\s*\.\s*(?:arbitrary|int_in_range|choose|bytes|bytes_raw|ratio)\b)", spec.harness_body) and "Unstructured::new(" not in emitted_code:
+        issues.append(
+            ValidationIssue(
+                code="undeclared_unstructured",
+                message="Harness uses `u` (Unstructured) without declaring `let mut u = Unstructured::new(data);`.",
+            )
+        )
+
     # 5. Unsafe check
     if re.search(r"\bunsafe\s*\{", emitted_code):
         issues.append(
