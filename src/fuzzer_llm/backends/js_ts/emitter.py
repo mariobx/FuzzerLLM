@@ -65,7 +65,7 @@ def _import_redeclares_target(norm: str, target_bare: str, header: str) -> bool:
         + r"\b[^}]*\}"
         r"|\bconst\s*\{[^}]*"
         + re.escape(target_bare)
-        + r"\b[^}]*\}\s*=\s*require\(",
+        + r"\b[^}]*\}\s*=\s*require\()",
         re.IGNORECASE,
     )
     stripped = header.lstrip("./")

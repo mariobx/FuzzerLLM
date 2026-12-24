@@ -141,6 +141,7 @@ flowchart TD
 | `M25` | [`M25_emitter_import_normalization.md`](M25_emitter_import_normalization.md) | Normalize bare `extra_imports` across C/C++, Rust, Go, JS/TS emitters (+ Go package fix, Jazzer.js auto-import) | `[x]` |
 | `M26` | [`M26_semantic_oracles_and_context_grounding.md`](M26_semantic_oracles_and_context_grounding.md) | Rust `crate::`/fmt-arg rules, Jazzer.js FDP allowlist+arity, C++ header-dir+ctor grounding, Go real pkg name | `[x]` |
 | `M27` | [`M27_validator_and_header_precision.md`](M27_validator_and_header_precision.md) | Brace-aware Go `seed_arity_match`, Rust `undeclared_unstructured`, C++ repo `rglob` header lookup | `[x]` |
+| `M28` | [`M28_final_emitter_and_model_sweep.md`](M28_final_emitter_and_model_sweep.md) | Python bare `extra_imports` normalization + JS/TS duplicate target/FDP import guard + final multi-model sweep | `[x]` |
 
 ---
 
