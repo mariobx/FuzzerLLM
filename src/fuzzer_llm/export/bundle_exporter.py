@@ -41,8 +41,22 @@ def _write_text_atomic(path: Path, text: str, executable: bool = False) -> None:
 
 
 def _escape_dict_token(tok: str) -> str:
-    escaped = tok.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\t", "\\t")
-    return f'"{escaped}"'
+    out: list[str] = []
+    for ch in tok:
+        code = ord(ch)
+        if ch == "\\":
+            out.append("\\\\")
+        elif ch == '"':
+            out.append('\\"')
+        elif ch == "\n":
+            out.append("\\n")
+        elif ch == "\t":
+            out.append("\\t")
+        elif code < 32 or code >= 127:
+            out.append(f"\\x{code:02X}")
+        else:
+            out.append(ch)
+    return '"' + "".join(out) + '"'
 
 
 def _safe_rel(bundle_dir: Path, rel_path: str) -> Path:
@@ -56,6 +70,37 @@ def _safe_rel(bundle_dir: Path, rel_path: str) -> Path:
     return target
 
 
+_OSS_FUZZ_LANGUAGE_MAP = {
+    "c": "c++",
+    "cpp": "c++",
+    "python": "python",
+    "rust": "rust",
+    "go": "go",
+    "js": "javascript",
+    "ts": "javascript",
+}
+
+
+def _oss_fuzz_project_yaml(language: str) -> str:
+    oss_language = _OSS_FUZZ_LANGUAGE_MAP.get(language, "c++")
+    sanitizers = ["address"] if language == "go" else ["address", "undefined"]
+    lines = [
+        "# Auto-generated OSS-Fuzz project scaffold (non-executing).",
+        f"language: {oss_language}",
+        "sanitizers:",
+    ]
+    lines.extend(f"  - {name}" for name in sanitizers)
+    lines.extend(
+        [
+            "fuzzing_engines:",
+            "  - libfuzzer",
+            "homepage: https://example.com/repo",
+            "main_repo: https://example.com/repo",
+        ]
+    )
+    return "\n".join(lines) + "\n"
+
+
 def export_bundle(
     bundle_dir: Path,
     spec: HarnessSpec,
@@ -67,6 +112,8 @@ def export_bundle(
     triage_payload: dict[str, Any] | None = None,
     repair_history: list[dict[str, Any]] | None = None,
     cost_summary: dict[str, Any] | None = None,
+    quality_score: dict[str, Any] | None = None,
+    oracle_mode: str = "auto",
 ) -> Path:
     """Write a complete portable harness bundle without executing any generated script."""
     root = bundle_dir.resolve()
@@ -76,12 +123,31 @@ def export_bundle(
     for ef in emitted_files:
         _write_text_atomic(_safe_rel(root, ef.rel_path), ef.content, executable=ef.executable)
 
+    seeds_manifest: list[dict[str, Any]] = []
     for idx, seed in enumerate(spec.seed_inputs):
         if seed.content_hex is not None:
             raw = bytes.fromhex(seed.content_hex.strip())
-            _write_bytes_atomic(_safe_rel(root, f"seeds/seed_{idx:03d}.bin"), raw)
+            rel = f"seeds/seed_{idx:03d}.bin"
+            _write_bytes_atomic(_safe_rel(root, rel), raw)
+            seeds_manifest.append(
+                {"file": rel, "name": seed.name, "kind": "bin", "size_bytes": len(raw)}
+            )
         elif seed.content_utf8 is not None:
-            _write_text_atomic(_safe_rel(root, f"seeds/seed_{idx:03d}.txt"), seed.content_utf8)
+            text = seed.content_utf8
+            rel = f"seeds/seed_{idx:03d}.txt"
+            _write_text_atomic(_safe_rel(root, rel), text)
+            seeds_manifest.append(
+                {
+                    "file": rel,
+                    "name": seed.name,
+                    "kind": "txt",
+                    "size_bytes": len(text.encode("utf-8")),
+                }
+            )
+    _write_text_atomic(
+        root / "seeds_manifest.json",
+        json.dumps(seeds_manifest, indent=2) + "\n",
+    )
 
     dict_lines = ["# fuzzerllm dictionary"]
     dict_lines.extend(_escape_dict_token(tok) for tok in spec.dict_tokens)
@@ -104,9 +170,24 @@ def export_bundle(
         root / "reports" / "repair_history.json",
         json.dumps(repair_history or [], indent=2) + "\n",
     )
+    if quality_score is not None:
+        _write_text_atomic(
+            root / "reports" / "quality_score.json",
+            json.dumps(quality_score, indent=2) + "\n",
+        )
+
+    _write_text_atomic(
+        root / "oss_fuzz" / "project.yaml",
+        _oss_fuzz_project_yaml(spec.language),
+    )
 
     target_id = spec.target_id
     slug = _slugify(target_id)
+    quality_score_line = (
+        f" | **Quality Score:** {quality_score['total']}/100"
+        if isinstance(quality_score, dict) and quality_score.get("total") is not None
+        else ""
+    )
     target_report = (
         f"# Target Report: `{target_id}`\n\n"
         f"- **Language:** `{spec.language}`\n"
@@ -116,7 +197,8 @@ def export_bundle(
         f"- **Warnings:** {audit_report.warning_count}\n"
         f"- **Skipped Optional Checks:** {audit_report.skipped_count}\n"
         f"- **Emitted Files:** {len(emitted_files)}\n"
-        f"- **Seeds:** {len(spec.seed_inputs)}\n\n"
+        f"- **Seeds:** {len(spec.seed_inputs)}\n"
+        f"- **Oracle Mode:** `{oracle_mode}`{quality_score_line}\n\n"
         "## External Run Instructions\n\n"
         "Run these scripts yourself inside your own isolated sandbox:\n\n"
         "```bash\n"
@@ -140,6 +222,8 @@ def export_bundle(
         "spec": spec.model_dump(mode="json"),
         "repair_attempts": len(repair_history or []),
         "cost_summary": cost_summary or {},
+        "oracle_mode": oracle_mode,
+        "quality_score": quality_score,
     }
     _write_text_atomic(
         root / "trajectory" / f"{slug}_trajectory.json",
