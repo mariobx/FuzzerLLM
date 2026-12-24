@@ -1,0 +1,65 @@
+from __future__ import annotations
+
+from typing import Literal
+from pydantic import BaseModel
+
+__all__ = [
+    "CheckStatus",
+    "ValidationIssue",
+    "StaticCheckStep",
+    "StaticAuditReport",
+]
+
+CheckStatus = Literal[
+    "passed",
+    "failed",
+    "warning",
+    "skipped_tool_missing",
+]
+
+
+class ValidationIssue(BaseModel):
+    code: str
+    message: str
+    severity: Literal["error", "warning"] = "error"
+    line: int = 0
+    column: int = 0
+
+
+class StaticCheckStep(BaseModel):
+    name: str
+    status: CheckStatus
+    tool_used: str = "builtin"
+    issues: list[ValidationIssue] = Field(default_factory=list)
+    duration_ms: int = 0
+    note: str = ""
+
+
+class StaticAuditReport(BaseModel):
+    language: LanguageId
+    engine: str
+    overall_status: Literal["CLEAN", "HARNESS_DEFECT", "WARNING_ONLY"]
+    steps: list[StaticCheckStep] = Field(default_factory=list)
+    api_calls: list[str] = Field(default_factory=list)
+    calls_target: bool = False
+    has_assertions: bool = False
+    error_count: int = 0
+    warning_count: int = 0
+    skipped_count: int = 0
+
+    def format_diagnostic(self) -> str:
+        lines = []
+        for step in self.steps:
+            if step.status in ("failed", "warning"):
+                lines.append(
+                    f"[{step.name}] status={step.status} tool={step.tool_used}"
+                )
+                for issue in step.issues:
+                    loc = f" line={issue.line} column={issue.column}"
+                    if issue.line or issue.column:
+                        loc = f" line={issue.line} column={issue.column}"
+                    lines.append(f"    issue[{issue.code}] {issue.message}{loc}")
+        summary = " ".join(lines).strip()
+        if not summary:
+            return ""
+        return f"STATIC AUDIT ({self.overall_status}):\n{summary}"
