@@ -142,6 +142,7 @@ def fuzz_command(
         None, "--max-batch-cost-usd", help="Batch-wide USD budget."
     ),
     max_repairs: int = typer.Option(6, "--max-repairs", help="Repair loop attempt cap."),
+    oracle_mode: str = typer.Option("auto", "--oracle-mode", help="Oracle synthesis mode: auto, crash-only, roundtrip, differential."),
     limit: int | None = typer.Option(None, "--limit", "-n", help="Max targets to process."),
     smell: bool = typer.Option(False, "--smell", help="Only smelly targets."),
     smell_threshold: float = typer.Option(65.0, "--smell-threshold", help="Maintainability cutoff."),
@@ -176,6 +177,9 @@ def fuzz_command(
         raise typer.Exit(code=2)
     if all_targets and limit is not None:
         typer.echo("fuzz: --all-targets and --limit are mutually exclusive", err=True)
+        raise typer.Exit(code=2)
+    if oracle_mode not in ("auto", "crash-only", "roundtrip", "differential"):
+        typer.echo("fuzz: invalid --oracle-mode (choose auto, crash-only, roundtrip, differential)", err=True)
         raise typer.Exit(code=2)
 
     # -------------------------------------------------------------- #
@@ -233,6 +237,7 @@ def fuzz_command(
             "all_targets": all_targets,
             "min_score": min_score,
             "ranking_weights": str(ranking_weights) if ranking_weights else None,
+            "oracle_mode": oracle_mode,
         }
         save_run_manifest(run_root_dir, manifest)
         save_last_run_tokens(output_dir, run_root_dir, cli_args=sys.argv[1:])
@@ -282,6 +287,7 @@ def fuzz_command(
                     all_targets=all_targets,
                     ranking_weights_path=ranking_weights,
                     max_repairs=max_repairs,
+                    oracle_mode=oracle_mode,
                     resume_checkpoints=resumed,
                     completed_ids=completed_ids,
                     csv_logger=csv_logger,
