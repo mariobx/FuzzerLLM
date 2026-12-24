@@ -17,10 +17,10 @@ Refactor **AtherisLiteLLM `v0.3.0`** (`src/atheris_llm/`, Python-only with live 
 - **JavaScript / TypeScript** (`Jazzer.js` / `@jazzer.js/core`)
 
 ### Hard Bans (VIOLATION = IMMEDIATE REJECTION)
-1. **ZERO EXECUTION OF TARGET CODE OR GENERATED HARNESSES:**
-   - Do **not** run `-runs=50` dry-runs, `subprocess` fuzzers, `--container-check`, target unit tests, `cargo check` / `cargo build` (which execute `build.rs` and proc-macros), `cmake` configure, `npm install` / `node` on target scripts, or `go test` / `go build` on target repos.
-   - Allowed static checks ONLY: AST / `tree-sitter` parsing, Python `ast.parse` + `py_compile` + `ruff`, `clang -fsyntax-only` / `clang++ -fsyntax-only` (never link, never run, never pass `-fplugin`), `gofmt -e` (parse-only), `node --check` (parse-only), `tsc --noEmit` (if installed).
-   - Output bundles include `build.sh` and `run.sh` for the **user** to run externally in their own isolated sandbox.
+1. **ZERO EXECUTION OF TARGET CODE OR GENERATED HARNESSES BY DEFAULT:**
+   - Default `fuzzerllm fuzz`, `rank`, `audit`, `diff`, `triage`, `oss-fuzz-export`, and `view` must **never** execute target code, `-runs=50` dry-runs, target unit tests, `cargo check` / `cargo build`, `cmake` configure, `npm install` / `node`, or `go test` / `go build` on target repos.
+   - Allowed static checks by default: AST / `tree-sitter` parsing, Python `ast.parse` + `py_compile` + `ruff`, `clang -fsyntax-only` / `clang++ -fsyntax-only`, `gofmt -e`, `node --check`, `tsc --noEmit`.
+   - **Explicit Opt-In Sandboxed Verification (`M121`–`M124`):** Generated harnesses may be smoke-executed **only** when the user explicitly passes `--dangerously-execute-created-code` (`fuzzerllm verify` or opt-in on `fuzzerllm fuzz`), inside the strongest available sandbox (`incus` / `docker` / `podman` → `bwrap --unshare-all --cap-drop ALL --clearenv` with no network and `rlimit` caps → bare `rlimit` subprocess only with explicit `--allow-unsandboxed`). If no sandbox is installed, refuse to execute and print the OS-aware install guide.
 2. **NO `ROI` NAMING:** Never use `ROI`, `roi`, or `ROI_REPORT` in filenames, JSON keys, CLI flags, prompts, or docs. Use plain names: `target_report.md`, `target_ranking.json`, `priority_score`.
 3. **NO SFT / DPO / RLVR / GRPO / TRAINING PIPELINES:** Keep structured JSON trajectories (`static_checks.json`, `repair_history.json`, `<slug>_trajectory.json`) for resume, debugging, visualizer, and external evals. Do **not** generate `sft_train.jsonl`, `dpo_pairs.jsonl`, `<think>` distillations, or training scripts.
 4. **NO LIVE NETWORK FETCHING AT RUNTIME:** All language fuzzer rule packs live offline under `references/kb/<lang>/` and bundle into the wheel at `fuzzer_llm/_bundled_data/kb/<lang>/`.
@@ -186,6 +186,16 @@ flowchart TD
 | `M116`–`M119` | — | Round 11–12 cross-machine 9-language live sweep (`kotlin-semver`, `tinycsv` + 7 core repos) & `corpus_deduper` `None` fix | `[x]` |
 | `M120a` | [`M120a_structure_and_code_quality_cleanup.md`](M120a_structure_and_code_quality_cleanup.md) | Pre-triage `src/fuzzer_llm/` cleanup (`py.typed`, `__version__` sync, strict Ruff `E,F,I,UP,B,SIM`, legacy-vs-canonical docs, `ARCHITECTURE.md`, `pipeline_reporting.py`, `pipeline_helpers.py`) | `[x]` |
 | `M120` | — | Final host triage & 120-milestone capstone gate (`384 passed`, `87%` cov, strict Ruff, JS, `doctor`, wheel, grep audits) | `[x]` |
+| `M121` | [`M121_sandbox_policy_and_detector.md`](M121_sandbox_policy_and_detector.md) | Tiered sandbox policy, detector (`incus`/`docker`/`podman`/`bwrap`/`rlimit`), OS install guide & scrubbed env | `[ ]` |
+| `M122` | [`M122_smoke_runner_and_feedback.md`](M122_smoke_runner_and_feedback.md) | Bounded sandboxed smoke-fuzz runner & libFuzzer/Atheris output parser (`SmokeResult`) | `[ ]` |
+| `M123` | [`M123_runtime_repair_loop.md`](M123_runtime_repair_loop.md) | Runtime failure diagnosis, crash-vs-defect classifier & repair prompt formatter | `[ ]` |
+| `M124` | [`M124_verify_cli_and_danger_flag.md`](M124_verify_cli_and_danger_flag.md) | `fuzzerllm verify` CLI & opt-in `--dangerously-execute-created-code` flag | `[ ]` |
+| `M125` | [`M125_cross_lang_soundness_a.md`](M125_cross_lang_soundness_a.md) | Cross-language static soundness hardening for C/C++ & Rust | `[ ]` |
+| `M126` | [`M126_cross_lang_soundness_b.md`](M126_cross_lang_soundness_b.md) | Cross-language static soundness hardening for Go, JS/TS, Kotlin & Swift | `[ ]` |
+| `M127` | [`M127_provider_cost_tracking.md`](M127_provider_cost_tracking.md) | Accurate Nous/DeepSeek/Haiku/Luna/Kimi pricing fallback & `unpriced_calls` tracking | `[ ]` |
+| `M128` | [`M128_coverage_prompt_mutation.md`](M128_coverage_prompt_mutation.md) | PromptFuzz-inspired coverage-guided prompt mutation & dict harvester | `[ ]` |
+| `M129` | [`M129_wave_a_tests.md`](M129_wave_a_tests.md) | Wave A unit + real `bwrap` sandbox integration tests | `[ ]` |
+| `M130` | [`M130_wave_a_live_gate.md`](M130_wave_a_live_gate.md) | Wave A host triage & live `fuzzerllm verify` gate on real `sqlparse` bundles | `[ ]` |
 
 ---
 
