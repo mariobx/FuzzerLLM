@@ -33,7 +33,7 @@ def init(seed: int | None = None) -> None:
     _rng = random.Random(seed if seed is not None else 0)
 
 
-def fuzz(buf: bytearray, add_buf: bytearray | None, max_size: int = {_max_size}) -> bytearray:
+def fuzz(buf: bytearray, add_buf: bytearray | None, max_size: int = {max_size}) -> bytearray:
     if not TOKENS:
         return buf
     chosen = _rng.choice(TOKENS)
@@ -42,7 +42,7 @@ def fuzz(buf: bytearray, add_buf: bytearray | None, max_size: int = {_max_size})
     else:
         buf.append(chosen.encode()[0])
     if len(buf) > max_size:
-        buf.truncate(max_size)
+        del buf[max_size:]
     return buf
 
 

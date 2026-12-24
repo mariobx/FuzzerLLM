@@ -75,7 +75,7 @@ def _map_language(language: str) -> str:
 
 def _sanitizers(language: str) -> list[str]:
     m = _map_language(language)
-    if language == "go" and m == "jvm":
+    if m in ("go", "jvm"):
         return ["address"]
     return ["address", "undefined"]
 

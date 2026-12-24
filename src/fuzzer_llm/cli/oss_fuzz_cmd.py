@@ -28,13 +28,14 @@ def oss_fuzz_export_command(
     proj_dir = out_dir / "projects" / project_name
     proj_dir.mkdir(parents=True, exist_ok=True)
 
-    project_yaml = render_project_yaml(project_name=project_name, language=language)
+    project_yaml = render_project_yaml(language)
     (proj_dir / "project.yaml").write_text(project_yaml)
 
-    dockerfile = render_dockerfile(language=language)
+    dockerfile = render_dockerfile(language, project_name=project_name)
     (proj_dir / "Dockerfile").write_text(dockerfile)
 
-    build_sh = render_oss_fuzz_build_sh()
+    ext = {"python": "py", "c": "c", "cpp": "cpp", "rust": "rs", "go": "go", "js": "js", "ts": "ts", "kotlin": "kt", "swift": "swift"}.get(language.lower(), "c")
+    build_sh = render_oss_fuzz_build_sh(language, f"harness.{ext}", project_name)
     build_path = proj_dir / "build.sh"
     build_path.write_text(build_sh)
     build_path.chmod(0o755)

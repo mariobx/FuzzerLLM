@@ -52,21 +52,39 @@ def extract_kotlin_symbols(
     imports: list[str] = []
     enclosing: list[str] = []
     depth = 0
+    entry_depth = 0
     call_re = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\(")
+    _ENCLOSING_RE = re.compile(
+        r"^\s*(?:(?:public|private|internal|protected|abstract|final|open)\s+)*"
+        r"(?:class|object|interface)\s+([A-Za-z_][A-Za-z0-9_]*)"
+    )
 
     for i, raw in enumerate(text.splitlines()):
         line = _strip_line(raw)
         if "import " in line:
             imports.append(line.strip())
 
+        # Track enclosing class/object/interface declarations by brace depth.
+        if not _FUN_RE.match(line):
+            if (
+                depth == entry_depth
+                and (em := _ENCLOSING_RE.match(line))
+                and "{" in line
+            ):
+                enclosing.append(em.group(1))
+                entry_depth = depth + 1
+
         m = _FUN_RE.match(line)
         if not m:
             depth += line.count("{") - line.count("}")
+            while enclosing and entry_depth > 0 and depth < entry_depth:
+                enclosing.pop()
+                entry_depth -= 1
             continue
 
-        name, params_str, ret = m.group(1), m.group(2), m.group(3)
+        name, params_str, ret = m.group(1), m.group(2), m.group(3) or ""
         prefix = line[: m.start()].lower()
-        qualname = ".".join(*enclosing, name) if enclosing else name
+        qualname = ".".join([*enclosing, name]) if enclosing else name
 
         params: list[ParameterInfo] = []
         for p in (x for x in params_str.split(",") if x.strip()):

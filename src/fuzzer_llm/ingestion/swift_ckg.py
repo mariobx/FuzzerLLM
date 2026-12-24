@@ -121,7 +121,7 @@ def extract_swift_symbols(
 
         fm = _FUNC_RE.match(raw_line)
         if fm:
-            name, params_str, ret = fm.group(1), fm.group(2), fm.group(3)
+            name, params_str, ret = fm.group(1), fm.group(2), fm.group(3) or ""
             body_lines: list[str] = []
             brace_depth = depth
             end = i
@@ -133,7 +133,8 @@ def extract_swift_symbols(
                     break
             body = "\n".join(body_lines)
             qualname = f"{enclosing}.{name}" if enclosing else name
-            prefix = _PREFIX_RE.match(raw_line).group(1).split()
+            m_prefix = _PREFIX_RE.match(raw_line)
+            prefix = m_prefix.group(1).split() if m_prefix else []
             is_exported = "private" not in prefix and "fileprivate" not in prefix
             comp = body.count("\n") + 1
             node = SymbolNode(

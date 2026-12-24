@@ -14,23 +14,19 @@ def build_grammar_automaton(grammar: ExtractedGrammar) -> dict[str, Any]:
     final_states: list[int] = [1]
     transitions: list[dict[str, Any]] = []
 
-    for production in grammar.productions:
-        symbols = list(production.symbols)
-        if not symbols:
-            continue
-
-        current = 0
-        for index, symbol in enumerate(symbols):
-            if index == len(symbols) - 1:
-                target = 1
-            else:
-                target = len(states) + 1
-                states.append(target)
-
-            transitions.append(
-                {"from": current, "symbol": symbol, "to": target}
-            )
-            current = target
+    for rule in grammar.rules:
+        for symbols in rule.productions:
+            if not symbols:
+                continue
+            current = 0
+            for index, symbol in enumerate(symbols):
+                if index == len(symbols) - 1:
+                    target = 1
+                else:
+                    target = max(states) + 1
+                    states.append(target)
+                transitions.append({"from": current, "symbol": symbol, "to": target})
+                current = target
 
     return {
         "format": "gramatron-lite-v1",

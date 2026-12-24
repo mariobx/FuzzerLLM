@@ -59,9 +59,7 @@ def extract_grammar_from_source(
             add(tok)
 
     terminals = terminals[:max_terminals]
-    rules = [
-        GrammarRule(nonterminal="root", productions=[[t] for t in terminals])
-    ]
+    rules = [GrammarRule(nonterminal="root", productions=[[t] for t in terminals])] if terminals else []
     return ExtractedGrammar(
         language=language, target_id=target_id, terminals=terminals, rules=rules
     )
@@ -70,6 +68,9 @@ def extract_grammar_from_source(
 def render_bnf(grammar: ExtractedGrammar) -> str:
     lines: list[str] = []
     for rule in grammar.rules:
-        parts = [f'"{t.replace(chr(34), chr(92) + chr(34))}"' for t in rule.productions[0]]
-        lines.append(f"{rule.nonterminal} ::= " + " | ".join(parts))
+        alts = []
+        for prod in rule.productions:
+            alts.append(" ".join(f'"{t.replace(chr(34), chr(92) + chr(34))}"' for t in prod))
+        if alts:
+            lines.append(f"<{rule.nonterminal}>::= " + " | ".join(alts))
     return "\n".join(lines)
