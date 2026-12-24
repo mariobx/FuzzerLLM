@@ -20,6 +20,15 @@ def _pascal(target_id: str) -> str:
     return "".join(p[:1].upper() + p[1:] for p in parts) or "Target"
 
 
+def _normalize_go_import(raw: str) -> str | None:
+    s = raw.strip()
+    if not s:
+        return None
+    if '"' in s:
+        return s
+    return f'"{s}"'
+
+
 def render_go_source(spec: HarnessSpec) -> str:
     pascal = _pascal(spec.target_callable)
     pkg = spec.target_import_or_header.split("/")[-1] or "target"
@@ -32,11 +41,21 @@ def render_go_source(spec: HarnessSpec) -> str:
         "import (",
         '\t"testing"',
     ]
-    if spec.target_import_or_header and spec.target_import_or_header != pkg_clean:
-        lines.append(f'\t"{spec.target_import_or_header}"')
+    seen = {'"testing"'}
+    header = spec.target_import_or_header
+    if (
+        header not in ('', '.', './')
+        and not header.startswith('./')
+        and header != pkg_clean
+    ):
+        target_import = _normalize_go_import(header)
+        lines.append(f'\t{target_import}')
+        seen.add(target_import)
     for imp in spec.extra_imports:
-        if imp.strip():
-            lines.append(f"\t{imp.strip()}")
+        norm = _normalize_go_import(imp)
+        if norm and norm not in seen:
+            seen.add(norm)
+            lines.append(f'\t{norm}')
     lines.extend([")", ""])
     if spec.helper_code.strip():
         lines.extend([spec.helper_code.rstrip(), ""])
