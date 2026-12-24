@@ -73,7 +73,8 @@ _LANGUAGE_GUIDANCE: dict[str, str] = {
         "language='rust', engine='cargo-fuzz' (or 'libafl'). Write `harness_body` as the body INSIDE `fuzz_target!(|data: &[u8]| { ... });`. "
         "Do NOT write `#![no_main]` or `fuzz_target!`. Use `Unstructured::new(data)` or return early on `Err(_)`; avoid `.unwrap()` and `unsafe`. "
         "Never use `std::process::Command`, `remove_file`, `remove_dir_all`, `set_var`, or `catch_unwind` swallowing panics. "
-        "`target_import_or_header` must be the crate/module path (e.g. 'semver')."
+        "`target_import_or_header` must be the crate/module path (e.g. 'semver'). "
+        "NEVER use crate:: inside cargo-fuzz targets (they are a separate crate); use <crate_name>::... instead. Always match format placeholders {} / {:?} with arguments or use {var:?}."
     ),
     "go": (
         "language='go', engine='testing-f'. Write `harness_body` as the body INSIDE `f.Fuzz(func(t *testing.T, data []byte) { ... })`. "
@@ -84,13 +85,13 @@ _LANGUAGE_GUIDANCE: dict[str, str] = {
         "language='js', engine='jazzer-js'. Write `harness_body` as the body INSIDE `module.exports.fuzz = function (data) { ... };` where `data` is a Node.js `Buffer`. "
         "Guard `data.length`, use `FuzzedDataProvider` from `@jazzer.js/core` if structured data helps, catch only narrow expected errors (e.g. `SyntaxError`). "
         "Never use `child_process`, `eval`, `new Function`, `fs.unlinkSync`, `fs.rmSync`, `process.exit`, or empty `catch {}`. "
-        "`target_import_or_header` must be the relative require path."
+        "`target_import_or_header` must be the relative require path. For FuzzedDataProvider bounded integers use consumeIntegralInRange(min, max) — consumeIntegral(maxBytes) takes ONLY 1 argument."
     ),
     "ts": (
         "language='ts', engine='jazzer-js'. Write `harness_body` as the body INSIDE `export function fuzz(data: Buffer): void { ... }`. "
         "Guard `data.length`, use `FuzzedDataProvider` from `@jazzer.js/core` if structured data helps, catch only narrow expected errors (e.g. `SyntaxError`, `RangeError`). "
         "Never use `child_process`, `eval`, `new Function`, `fs.unlinkSync`, `fs.rmSync`, `process.exit`, or empty `catch {}`. "
-        "`target_import_or_header` must be the relative import path."
+        "`target_import_or_header` must be the relative import path. For FuzzedDataProvider bounded integers use consumeIntegralInRange(min, max) — consumeIntegral(maxBytes) takes ONLY 1 argument."
     ),
 }
 
@@ -189,6 +190,47 @@ def _default_import_or_header(symbol: SymbolNode, src_dir: Path) -> str:
     return rel.stem
 
 
+def _extract_cpp_class_header_context(symbol: SymbolNode, src_dir: Path, default_header: str) -> str:
+    if symbol.language != "cpp" or "." not in symbol.qualname:
+        return ""
+    class_name = symbol.qualname.split(".")[0]
+    contents: str | None = None
+    for candidate in (
+        src_dir / default_header,
+        Path(symbol.abs_path).with_suffix(".h"),
+        Path(symbol.abs_path).with_suffix(".hpp"),
+    ):
+        try:
+            if candidate.is_file():
+                contents = candidate.read_text(encoding="utf-8")
+                break
+        except OSError:
+            continue
+    if not contents:
+        return ""
+    matched = [line for line in contents.splitlines() if f"class {class_name}" in line or f"{class_name}(" in line]
+    if not matched:
+        return ""
+    body = "\n".join(matched)[:1200]
+    return f"Class {class_name} header declarations:\n{body}"
+
+
+def _strip_outer_entrypoint(language: str, body: str) -> str:
+    if language not in ("c", "cpp"):
+        return body
+    stripped = body.lstrip()
+    if not (
+        stripped.startswith('extern "C" int LLVMFuzzerTestOneInput')
+        or stripped.startswith("int LLVMFuzzerTestOneInput")
+    ):
+        return body
+    if "{" not in body or not body.rstrip().endswith("}"):
+        return body
+    start = body.index("{")
+    end = body.rindex("}")
+    return body[start + 1 : end]
+
+
 def _format_usage_snippets(snippets: list[UsageSnippet], max_chars: int = 1800) -> str:
     if not snippets:
         return "(none found)"
@@ -267,6 +309,7 @@ def _parse_and_validate_spec(
     data.setdefault("target_callable", symbol.qualname)
     if not isinstance(data.get("harness_body"), str) or not data["harness_body"].strip():
         return None, "harness_body must be a non-empty string."
+    data["harness_body"] = _strip_outer_entrypoint(symbol.language, data["harness_body"])
     try:
         spec = HarnessSpec.model_validate(data)
     except ValueError as exc:
@@ -546,6 +589,9 @@ def run_multilang_target(
     kb_hits = kb.search(f"{symbol.language} {engine} {symbol.name} {symbol.signature}", top_k=2)
     kb_context = kb.format_context(kb_hits, max_chars=1800)
     default_header = _default_import_or_header(symbol, src_dir)
+    cpp_header_ctx = _extract_cpp_class_header_context(symbol, src_dir, default_header)
+    if cpp_header_ctx:
+        helper_ctx = f"{helper_ctx}\n\n{cpp_header_ctx}".strip()
 
     GLOBAL_EVENT_BUS.emit("target_started", payload={"target_id": symbol.target_id, "language": symbol.language})
     spec, schema_fix_err, synth_fatal = _synthesize_spec(
