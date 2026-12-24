@@ -33,3 +33,16 @@
 - **Corpus Health (`fuzzerllm corpus-health`):**
   - `cjson`: 4 bundles, **64 seeds (63 unique, 3.29 bits/byte)** — zero warnings
   - `tomli`: 5 bundles, **74 seeds (74 unique, 3.16 bits/byte)** — zero warnings
+
+## Wave J Live Real-OSS Proofs (`auto` Sandbox -> Zero-Network `bwrap`)
+
+- **`sqlparse` (Python post-Wave-I, `3 GOLD (q=100.0) / 2 SILVER / 0 repairs`, `5/5 passed_with_cov`, `0 blind`, `494,944` execs):**
+  - `parse_20`: `cov=421`, `ft=1,476`, `3,629` execs
+  - `parsestream_32`: `cov=417`, `ft=1,380`, `4,652` execs
+  - `format_46`: `cov=211`, `ft=627`, `17,119` execs
+  - `Lexer.get_tokens_106`: `cov=58`, `ft=187`, `25,276` execs
+  - `find_delimited_spans_79`: `cov=24`, `ft=74`, `444,268` execs
+- **`rust-semver` (Rust via `rustc` in `bwrap`, `3 GOLD / 1 REJECTED`, `4/4` syntax-checked clean):**
+  - `Version.parse_422`, `VersionReq.parse_507`, `Comparator.parse_526`, `Identifier.new_unchecked_104`
+- **`fuzzerllm audit-bundles` on `cjson`:** **`clean_bundles: 4/4`** (`fake_def=True lifecycle=True oss_fuzz=True`, `seeds=12–28`, `entropy=2.94–3.51`).
+- **SARIF 2.1.0 Crash Export (`crash_to_sarif.py` on `buggy_packet.c`):** exported 2 results (`error 0f5cb3ba2c86 buggy_packet.c`, `warning a8c8f14b4eaf /work/fuzz_target.c`).

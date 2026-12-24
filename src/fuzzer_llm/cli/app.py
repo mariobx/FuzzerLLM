@@ -11,6 +11,7 @@ from fuzzer_llm.cli.evolve_cmd import register_evolve_cmd
 from fuzzer_llm.cli.fuzz_cmd import fuzz_command
 from fuzzer_llm.cli.lint_cmd import lint_oss_fuzz_command
 from fuzzer_llm.cli.oss_fuzz_cmd import oss_fuzz_export_command
+from fuzzer_llm.cli.pr_prep_cmd import audit_bundle_command, set_oss_fuzz_contact_command
 from fuzzer_llm.cli.rank_cmd import rank_command
 from fuzzer_llm.cli.triage_cmd import triage_command
 from fuzzer_llm.cli.verify_cmd import register_verify_cmd
@@ -32,6 +33,8 @@ app.command("corpus-health")(corpus_health_command)
 app.command("triage")(triage_command)
 app.command("oss-fuzz-export")(oss_fuzz_export_command)
 app.command("lint-oss-fuzz")(lint_oss_fuzz_command)
+app.command("audit-bundles")(audit_bundle_command)
+app.command("set-contact")(set_oss_fuzz_contact_command)
 register_verify_cmd(app)
 register_evolve_cmd(app)
 

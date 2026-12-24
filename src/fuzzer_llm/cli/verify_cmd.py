@@ -116,6 +116,7 @@ def _detect_bundle_language(bundle_dir: Path) -> str:
     if (
         (bundle_dir / "fuzz_target.rs").is_file()
         or any(bundle_dir.glob("fuzz_*.rs"))
+        or any(bundle_dir.glob("fuzz/fuzz_targets/*.rs"))
         or any(bundle_dir.rglob("fuzz_target.rs"))
     ):
         return "rust"
@@ -144,6 +145,7 @@ def _find_bundle_dirs(run_dir: Path) -> list[Path]:
             or any(candidate.glob("harness/fuzz_*.js"))
             or (candidate / "fuzz_target.rs").is_file()
             or any(candidate.glob("fuzz_*.rs"))
+            or any(candidate.glob("fuzz/fuzz_targets/*.rs"))
             or (candidate / "fuzz.dict").is_file()
             or (candidate / "harness.py").is_file()
         ):

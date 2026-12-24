@@ -232,6 +232,10 @@ flowchart TD
 | `M165` | — | `fuzzerllm corpus-health` CLI reporting entropy, uniqueness & G2FUZZ recommendations (`corpus_cmd.py`) | `[x]` |
 | `M166` | — | Unified zero-exec bundle audit combining fake-def, lifecycle, OSS-Fuzz PR & corpus checks (`harness_audit.py`) | `[x]` |
 | `M167` | — | Bulk OSS-Fuzz `project.yaml` contact/CC patcher for PR prep (`oss_fuzz_contact.py`) | `[x]` |
+| `M168` | — | `fuzzerllm audit-bundles` & `fuzzerllm set-contact` CLI subcommands (`pr_prep_cmd.py`) | `[x]` |
+| `M169` | — | Rust `fuzz/fuzz_targets/*.rs` verification detection + live `rust-semver` `4/4` `bwrap` check | `[x]` |
+| `M171` | — | Post-Wave-I `sqlparse` verification (`5/5 passed_with_cov`, `0 blind`, `494,944` execs) | `[x]` |
+| `M172` | — | SARIF 2.1.0 exporter for verified `CrashValidation` findings (`crash_to_sarif.py`) | `[x]` |
 
 ---
 

@@ -70,3 +70,6 @@
   - `harness_audit.py` (`cascade` 11.5s draft + 8.4s fix live-verified against `cjson`) + `test_m166.py` (`cascade`, 7.4s fix pass).
   - `oss_fuzz_contact.py` (`nyx` 46.0s attempt 1 pass) + `test_m167.py` (`nyx`, self-healed to green in 3 attempts).
   - Final gate: `ruff check src tests` clean, **`520 passed in 18.02s`**, `fuzzerllm doctor` all checks passed (9/9 backends, 7/7 offline KBs).
+- **Wave J Local-First Execution (`M168`–`M172`, 2026-12-24, `523 passed`):**
+  - `pr_prep_cmd.py` (`cascade` 17.9s + 3.4s fix), `crash_to_sarif.py` (`nyx` 74.4s + schema fix), `test_m168_m172.py` (`cascade` 4.3s final fix).
+  - Live OSS proofs: `sqlparse` **`5/5 passed_with_cov`, `0 blind`, `494,944` execs**, `rust-semver` **`4/4` `rustc` syntax-checked in `bwrap`**, `cjson` **`clean_bundles: 4/4`**, `buggy_packet.c` SARIF 2.1.0 exported (`error 0f5cb3ba2c86 buggy_packet.c`).
