@@ -24,8 +24,13 @@ class CoverageMutationPlan:
 
 
 def _is_junk_token(token: str) -> bool:
-    """True when every byte of the token is null/0x01/0xFF filler."""
-    return bool(token) and all(ch in _JUNK_BYTES for ch in token)
+    """True when every byte of the token is null/0x01/0xFF filler (raw or octal-escaped)."""
+    if not token:
+        return True
+    if all(ch in _JUNK_BYTES for ch in token):
+        return True
+    stripped = re.sub(r"\\(?:000|001|377)|\\x(?:00|01|ff|FF)", "", token)
+    return not stripped
 
 
 def extract_recommended_dict_tokens(log_text: str, *, max_tokens: int = 24) -> list[str]:

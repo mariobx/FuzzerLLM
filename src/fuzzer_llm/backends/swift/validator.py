@@ -215,8 +215,8 @@ def validate_swift_code(spec: HarnessSpec, emitted_code: str) -> StaticAuditRepo
     stripped, syntax_issues = _strip_code(emitted_code)
     issues.extend(syntax_issues)
 
-    # 2. Stub body check
-    issues.extend(_check_stub_body(stripped))
+    # 2. Stub body check (on raw code so quoted "TODO" literals remain visible)
+    issues.extend(_check_stub_body(emitted_code))
 
     # 3. Forbidden regexes (severity error) on stripped code
     for pattern in FORBIDDEN_REGEXES:
