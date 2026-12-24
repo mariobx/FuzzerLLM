@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import json
 import sys
+from dataclasses import asdict
 from pathlib import Path
 from typing import Annotated
 
 import typer
 
+from fuzzer_llm.verification.runtime_feedback import summarize_smoke_batch
 from fuzzer_llm.verification.sandbox import (
     SandboxPolicy,
     detect_sandboxes,
@@ -143,10 +145,12 @@ def _run_verify(
     print(f"total:           {len(results)}")
 
     if len(results) > 1:
-        _write_json(run_dir / "smoke_summary.json", {"results": results})
+        summary_payload = summarize_smoke_batch(results)
+        summary_payload["results"] = [asdict(r) for r in results]
+        _write_json(run_dir / "smoke_summary.json", summary_payload)
     for result in results:
         bundle_dir = Path(result.bundle_dir)
-        _write_json(bundle_dir / "reports" / "smoke_verify.json", result)
+        _write_json(bundle_dir / "reports" / "smoke_verify.json", asdict(result))
 
     return 0
 
