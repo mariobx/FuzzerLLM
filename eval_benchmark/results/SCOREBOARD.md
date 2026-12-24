@@ -13,3 +13,19 @@
   - `picohttpparser` (`phr_decode_chunked`, real OSS): `assert((size_t)ret <= bufsz)` → **`5B` (`b'\x000\r\ne'`)**, C `__assert_fail` in `/work/fuzz_target.c` now flagged `confidence=low`, `is_likely_false_positive=True`
 - **Evolutionary Coverage Loop + G2FUZZ (`fuzzerllm evolve --g2fuzz-seeds` on real OSS `tomli`):**
   - `parse_basic_str_escape_583`: **15/15 unique G2FUZZ seeds**, gen 1 jumped **`45 → 288 cov` (`81 → 1,111 features`, 6.4× edges / 13.7× features)** in 57s; gen 2 preserved champion.
+
+## Wave F & G Live Real-OSS Proofs (`auto` Sandbox -> Zero-Network `bwrap`)
+
+- **`cjson` (C, 4/4 `passed_with_cov`, `7,101,320` execs, `ready_for_pr: 4/4`, `lifecycle_warnings=0`):**
+  - `cJSON_PrintBuffered_1317`: `cov=644`, `ft=3,916`, `717,324` execs
+  - `cJSON_PrintPreallocated_1348`: `cov=631`, `ft=3,913`, `801,052` execs
+  - `cJSON_ParseWithLengthOpts_1147`: `cov=481`, `ft=3,080`, `624,929` execs (G2FUZZ: 16/16 unique seeds)
+  - `cJSON_CreateRaw_2581`: `cov=38`, `ft=39`, `4,958,015` execs
+- **`inih` (C, 2/4 `passed_with_cov`, `2,035,166` execs):**
+  - `ini_parse_stream_95`: `cov=99`, `ft=673`, `1,198,075` execs
+  - `ini_parse_file_278`: `cov=79`, `ft=508`, `762,454` execs
+  - `ini_parse_285`: `crash_candidate` (`cov=81`, `74,637` execs) → `FalseCrashReducer` flagged `conf=low, fp=True, origin=harness, min=200B`
+- **`json5` (JS via `node` in `bwrap`, 2/4 `passed_with_cov`, 23 seed execs):**
+  - `processLexState_187`: `passed_with_cov` (12 seeds)
+  - `processParseState_895`: `passed_with_cov` (11 seeds)
+  - Remaining 2 require offline `@jazzer.js/core` `FuzzedDataProvider` shim (queued for `M163`).

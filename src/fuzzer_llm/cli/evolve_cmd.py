@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import re
 import sys
 from pathlib import Path
 from typing import Annotated
@@ -15,6 +16,7 @@ from fuzzer_llm.cli.verify_cmd import (
 from fuzzer_llm.system_config import SYSTEM_CONFIG
 from fuzzer_llm.verification.coverage_feedback import build_coverage_mutation_plan
 from fuzzer_llm.verification.evolve_loop import EvolutionResult, evolve_harness
+from fuzzer_llm.verification.fake_def_guard import check_fake_definitions
 from fuzzer_llm.verification.runtime_feedback import (
     diagnose_smoke_result,
     format_runtime_feedback_for_repair,
@@ -30,6 +32,12 @@ from fuzzer_llm.verification.uncovered_lines import (
 _SEED_FORBIDDEN = (
     "os, subprocess, socket, urllib, http, shutil, eval, exec, __import__"
 )
+
+_HARNESS_BY_LANG = {
+    "python": "atheris_harness.py",
+    "c": "fuzz_target.c",
+    "cpp": "fuzz_target.cc",
+}
 
 
 def _call_lm(lm: object, prompt: str) -> str | None:
@@ -55,6 +63,44 @@ def _synthesize_seed_script(lm: object, harness_hint: str = "") -> str | None:
     if raw is None:
         return None
     return _extract_python_code(raw)
+
+
+def _extract_code_block(text: str, language: str) -> str | None:
+    if language == "python":
+        return _extract_python_code(text)
+
+    pattern = r"```(?:c|cpp|cc|c\+\+)?\s*\n(.*?)```"
+    match = re.search(pattern, text, re.DOTALL)
+    if match:
+        block = match.group(1).strip()
+        if block:
+            return block
+
+    stripped = text.strip()
+    if stripped and "LLVMFuzzerTestOneInput" in stripped:
+        return stripped
+    return None
+
+
+def _load_target_name(bdir: Path, lang: str) -> str:
+    candidates = [
+        bdir / "metadata" / "symbol.json",
+        bdir / "reports" / "static_checks.json",
+    ]
+    for path in candidates:
+        if not path.is_file():
+            continue
+        try:
+            data = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if lang == "python":
+            match = re.search(r'"name"\s*:\s*"([^"]+)"', data)
+        else:
+            match = re.search(r'"(?:name|target|function)"\s*:\s*"([^"]+)"', data)
+        if match:
+            return match.group(1)
+    return ""
 
 
 def register_evolve_cmd(app: typer.Typer) -> None:
@@ -129,7 +175,7 @@ def register_evolve_cmd(app: typer.Typer) -> None:
         def _verify_fn(bdir: Path) -> SmokeResult:
             return run_smoke_verification(
                 bdir,
-                language="python",
+                language=_detect_bundle_language(bdir),
                 src_dir=src_dir,
                 python_bin=python_bin,
                 seconds=seconds,
@@ -141,14 +187,19 @@ def register_evolve_cmd(app: typer.Typer) -> None:
             )
 
         def _gap_fn(bdir: Path) -> str:
-            return format_gap_prompt_block(
-                collect_python_coverage_gaps(
-                    bdir,
-                    src_dir,
-                    python_bin=python_bin,
-                    max_seeds=32,
-                    timeout_seconds=max(5, seconds),
+            if _detect_bundle_language(bdir) == "python":
+                return format_gap_prompt_block(
+                    collect_python_coverage_gaps(
+                        bdir,
+                        src_dir,
+                        python_bin=python_bin,
+                        max_seeds=32,
+                        timeout_seconds=max(5, seconds),
+                    )
                 )
+            return (
+                "C/C++ harness: libFuzzer coverage feedback will be used "
+                "instead of Python line coverage."
             )
 
         def _mutate_fn(
@@ -157,34 +208,74 @@ def register_evolve_cmd(app: typer.Typer) -> None:
             diag = diagnose_smoke_result(smoke_res)
             feedback = format_runtime_feedback_for_repair(smoke_res, diag)
             plan = build_coverage_mutation_plan(smoke_res)
-            prompt = (
-                "Improve this atheris fuzz harness to increase coverage.\n\n"
-                "Current harness:\n"
-                f"{current_src}\n\n"
-                f"Runtime feedback:\n{feedback}\n\n"
-                f"Coverage gaps (uncovered lines):\n{gap_hint}\n\n"
-                f"Mutation plan:\n{plan.prompt_block}\n\n"
-                "Requirements:\n"
-                "- Target the uncovered lines above.\n"
-                "- Keep every target import inside "
-                "`with atheris.instrument_imports():`.\n"
-                "- Keep exception handling narrow (catch only what you expect).\n"
-                "- Output ONLY Python code inside a fenced code block."
-            )
+            bundle_path = Path(smoke_res.bundle_dir)
+            lang = _detect_bundle_language(bundle_path)
+            is_python = lang == "python"
+
+            if is_python:
+                prompt = (
+                    "Improve this atheris fuzz harness to increase coverage.\n\n"
+                    "Current harness:\n"
+                    f"{current_src}\n\n"
+                    f"Runtime feedback:\n{feedback}\n\n"
+                    f"Coverage gaps (uncovered lines):\n{gap_hint}\n\n"
+                    f"Mutation plan:\n{plan.prompt_block}\n\n"
+                    "Requirements:\n"
+                    "- Target the uncovered lines above.\n"
+                    "- Keep every target import inside "
+                    "`with atheris.instrument_imports():`.\n"
+                    "- Keep exception handling narrow (catch only what you expect).\n"
+                    "- Output ONLY Python code inside a fenced code block."
+                )
+            else:
+                prompt = (
+                    "Improve this libFuzzer harness to increase coverage.\n\n"
+                    "Current harness:\n"
+                    f"{current_src}\n\n"
+                    f"Runtime feedback:\n{feedback}\n\n"
+                    f"Coverage gaps:\n{gap_hint}\n\n"
+                    f"Mutation plan:\n{plan.prompt_block}\n\n"
+                    "Requirements:\n"
+                    "- Target the uncovered lines above.\n"
+                    "- Keep the LLVMFuzzerTestOneInput entry point intact.\n"
+                    "- Keep exception handling narrow (catch only what you expect).\n"
+                    "- Output ONLY code inside a fenced code block."
+                )
+
             raw = _call_lm(lm, prompt)
             if raw is None:
                 return None
-            return _extract_python_code(raw)
+
+            candidate = _extract_code_block(raw, lang)
+            if candidate is None:
+                return None
+
+            if not is_python and "LLVMFuzzerTestOneInput" not in candidate:
+                return None
+
+            target_name = _load_target_name(bundle_path, lang)
+            if not check_fake_definitions(lang, candidate, target_name).clean:
+                return None
+
+            return candidate
 
         for bundle_dir in bundle_dirs:
             lang = _detect_bundle_language(bundle_dir)
-            if lang != "python":
-                print(f"[skip] {bundle_dir.name} (only python supported)")
+            harness_name = _HARNESS_BY_LANG.get(lang)
+            if harness_name is None:
+                print(
+                    f"[skip] {bundle_dir.name} (unsupported lang={lang})",
+                    file=sys.stderr,
+                )
                 continue
 
             if g2fuzz_seeds:
-                harness_file = bundle_dir / "atheris_harness.py"
-                hint = harness_file.read_text(encoding="utf-8", errors="replace") if harness_file.is_file() else ""
+                harness_file = bundle_dir / harness_name
+                hint = (
+                    harness_file.read_text(encoding="utf-8", errors="replace")
+                    if harness_file.is_file()
+                    else ""
+                )
                 script = _synthesize_seed_script(lm, hint)
                 if script is None:
                     print(
@@ -206,7 +297,7 @@ def register_evolve_cmd(app: typer.Typer) -> None:
 
             res: EvolutionResult = evolve_harness(
                 bundle_dir,
-                harness_filename="atheris_harness.py",
+                harness_filename=harness_name,
                 verify_fn=_verify_fn,
                 mutate_fn=_mutate_fn,
                 gap_fn=_gap_fn,

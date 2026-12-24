@@ -213,6 +213,20 @@ flowchart TD
 | `M145` | [`M145_evolve_and_minimize_cli.md`](M145_evolve_and_minimize_cli.md) | `fuzzerllm evolve [--g2fuzz-seeds]` CLI (`evolve_cmd.py`) + `fuzzerllm verify --minimize-crashes` | `[x]` |
 | `M146` | [`M146_local_model_synth_reliability.md`](M146_local_model_synth_reliability.md) | `lm.history` `reasoning_content` recovery, direct JSON fallback on empty/null DSPy errors & `max_tokens=16384` for reasoning models | `[x]` |
 | `M147` | [`M147_visualizer_runtime_truth.md`](M147_visualizer_runtime_truth.md) | Visualizer runtime-truth KPIs (`cov-pass`, execs, bugs, blind), `crash_validation`, `evolution_history` & `power_pack/` cards | `[x]` |
+| `M148` | [`M148_fake_definition_guard.md`](M148_fake_definition_guard.md) | `HarnessAgent` fake-definition & mock guard across Python/C/C++/Rust/Go/JS/TS (`fake_def_guard.py`) | `[x]` |
+| `M149` | [`M149_runtime_run_comparator.md`](M149_runtime_run_comparator.md) | Runtime-truth run comparator & `fuzzerllm compare` CLI (`run_compare.py`, `compare_cmd.py`) | `[x]` |
+| `M150` | [`M150_js_and_rust_smoke_adapters.md`](M150_js_and_rust_smoke_adapters.md) | Zero-network `bwrap` JS (`node`) & Rust (`rustc`) smoke adapters (`js_rust_smoke.py`) | `[x]` |
+| `M151` | [`M151_evolve_c_cpp_support.md`](M151_evolve_c_cpp_support.md) | C/C++ `libFuzzer+ASan+UBSan` support + `check_fake_definitions` in `fuzzerllm evolve` | `[x]` |
+| `M152` | [`M152_wave_f_oss_sweep.md`](M152_wave_f_oss_sweep.md) | Live OSS sweep (`cjson` 4/4, `inih` 2/4 + FP catch, `json5` 2/4 in `bwrap`) | `[x]` |
+| `M153` | [`M153_sandbox_auto_probe.md`](M153_sandbox_auto_probe.md) | `select_sandbox("auto")` usability probe preferring working `bwrap` over uninitialized containers | `[x]` |
+| `M155` | — | `SynapseFlow` C/C++/Python lifecycle hygiene guard (`init_sequence_guard.py`) | `[x]` |
+| `M156` | — | Strict Google OSS-Fuzz PR reproducibility linter (`oss_fuzz_linter.py`) | `[x]` |
+| `M157` | — | `fuzzerllm lint-oss-fuzz` CLI combining `oss_fuzz_linter` + `init_sequence_guard` (`lint_cmd.py`) | `[x]` |
+| `M158` | — | C/C++ linker stderr diagnostics for missing `-lm`/`-lpthread`/`-lz`/`-ldl` (`c_link_diag.py`) | `[x]` |
+| `M159` | — | Pure-stdlib seed corpus entropy & duplicate scorer (`seed_quality.py`) | `[x]` |
+| `M160` | — | C/C++ library source filter handling `int CJSON_CDECL main(...)` & `/tests/`/`/unity/` (`c_source_filter.py`) | `[x]` |
+| `M161` | — | Reusable C/C++ compile argv & `-lm` retry helper wired into `smoke_runner` + `crash_validator` (`c_compile_helper.py`) | `[x]` |
+| `M162` | — | Traversal-safe JS relative `require()` rewriter wired into `js_rust_smoke` (`js_bundle_resolver.py`) | `[x]` |
 
 ---
 

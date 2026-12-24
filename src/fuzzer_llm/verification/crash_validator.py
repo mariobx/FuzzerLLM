@@ -263,26 +263,47 @@ def minimize_crash_in_bwrap(
             if not harness_src.is_file() or shutil.which(compiler) is None:
                 return None, None
             shutil.copy2(harness_src, work_dir / harness_name)
-            extra_srcs: list[str] = []
-            for src_f in sorted(src_dir.rglob("*.c" if language == "c" else "*.cc")):
-                rel = src_f.relative_to(src_dir).as_posix()
-                low = rel.lower()
-                if any(tok in low for tok in ("/test", "/tests/", "/fuzz", "/bench", "/example", "test_", "bench_", "_test.")):
-                    continue
-                try:
-                    if re.search(r"\bint\s+main\s*\(", src_f.read_text(encoding="utf-8", errors="replace")):
-                        continue
-                except OSError:
-                    continue
-                extra_srcs.append(f"/src/{rel}")
+            from fuzzer_llm.verification.c_compile_helper import (
+                build_c_compile_argv,
+                suggest_retry_flags,
+            )
+
+            compile_argv = build_c_compile_argv(
+                compiler=compiler,
+                harness_arg=f"/work/{harness_name}",
+                out_bin_arg="/work/fuzz_bin",
+                src_dir=src_dir,
+                language=language,
+                in_sandbox=True,
+            )
             compile_cmd = build_bwrap_cmd(
-                [compiler, "-g", "-O1", "-fsanitize=fuzzer,address,undefined", "-I/src", f"/work/{harness_name}", *extra_srcs, "-o", "/work/fuzz_bin"],
+                compile_argv,
                 work_dir=work_dir,
                 read_only_binds=ro_binds,
                 env=env,
                 policy=active_policy,
             )
             cproc = subprocess.run(compile_cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60, check=False)
+            if cproc.returncode != 0:
+                retry_flags = suggest_retry_flags(cproc.stderr or "", [])
+                if retry_flags:
+                    retry_argv = build_c_compile_argv(
+                        compiler=compiler,
+                        harness_arg=f"/work/{harness_name}",
+                        out_bin_arg="/work/fuzz_bin",
+                        src_dir=src_dir,
+                        language=language,
+                        in_sandbox=True,
+                        extra_link_flags=retry_flags,
+                    )
+                    cproc = subprocess.run(
+                        build_bwrap_cmd(retry_argv, work_dir=work_dir, read_only_binds=ro_binds, env=env, policy=active_policy),
+                        stdin=subprocess.DEVNULL,
+                        capture_output=True,
+                        text=True,
+                        timeout=60,
+                        check=False,
+                    )
             if cproc.returncode != 0 or not (work_dir / "fuzz_bin").is_file():
                 return None, None
             argv = [

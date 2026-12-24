@@ -133,6 +133,19 @@ def _info_for(tier: str) -> SandboxInfo:
     raise ValueError(f"Unknown sandbox tier: {tier!r}")
 
 
+def _is_backend_usable(tier: str) -> bool:
+    """Return True when a sandbox backend is actually runnable without extra setup."""
+    if tier == "bwrap":
+        return shutil.which("bwrap") is not None
+    if tier in ("incus", "docker", "podman"):
+        if shutil.which(tier) is None:
+            return False
+        # Container tiers require an explicit configured image to avoid picking
+        # an uninitialized daemon/image over a working local bwrap sandbox.
+        return bool(os.environ.get("FUZZER_LLM_CONTAINER_IMAGE", "").strip())
+    return tier == "rlimit-unsandboxed" and os.name == "posix"
+
+
 def select_sandbox(
     requested: str = "auto",
     *,
@@ -141,7 +154,7 @@ def select_sandbox(
     if requested == "auto":
         for tier in SANDBOX_PRIORITY:
             info = _info_for(tier)
-            if info.available:
+            if info.available and _is_backend_usable(tier):
                 return info
         rlimit_info = _info_for("rlimit-unsandboxed")
         if allow_unsandboxed and rlimit_info.available:

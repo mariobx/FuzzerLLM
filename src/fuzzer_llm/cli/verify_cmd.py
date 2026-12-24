@@ -106,6 +106,19 @@ def _detect_bundle_language(bundle_dir: Path) -> str:
         return "cpp"
     if (bundle_dir / "fuzz_target.c").is_file():
         return "c"
+    if (
+        (bundle_dir / "fuzz_target.js").is_file()
+        or (bundle_dir / "harness" / "fuzz_target.js").is_file()
+        or any(bundle_dir.glob("fuzz_*.js"))
+        or any(bundle_dir.glob("harness/fuzz_*.js"))
+    ):
+        return "js"
+    if (
+        (bundle_dir / "fuzz_target.rs").is_file()
+        or any(bundle_dir.glob("fuzz_*.rs"))
+        or any(bundle_dir.rglob("fuzz_target.rs"))
+    ):
+        return "rust"
     return "python"
 
 
@@ -125,6 +138,12 @@ def _find_bundle_dirs(run_dir: Path) -> list[Path]:
             or (candidate / "fuzz_target.c").is_file()
             or (candidate / "fuzz_target.cc").is_file()
             or (candidate / "fuzz_target.cpp").is_file()
+            or (candidate / "fuzz_target.js").is_file()
+            or (candidate / "harness" / "fuzz_target.js").is_file()
+            or any(candidate.glob("fuzz_*.js"))
+            or any(candidate.glob("harness/fuzz_*.js"))
+            or (candidate / "fuzz_target.rs").is_file()
+            or any(candidate.glob("fuzz_*.rs"))
             or (candidate / "fuzz.dict").is_file()
             or (candidate / "harness.py").is_file()
         ):

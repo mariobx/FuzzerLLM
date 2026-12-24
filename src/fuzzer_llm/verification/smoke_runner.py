@@ -360,43 +360,29 @@ def _run_c_smoke_in_sandbox(
             dict_path = tmp_dir / "fuzz.dict"
             shutil.copy2(bundle_dir / "fuzz.dict", dict_path)
 
+        from fuzzer_llm.verification.c_compile_helper import (
+            build_c_compile_argv,
+            suggest_retry_flags,
+        )
+
         ro_binds: list[tuple[Path, str]] = []
-        extra_srcs: list[str] = []
-        inc_flags: list[str] = []
         if src_dir is not None and src_dir.is_dir():
             ro_binds.append((src_dir.resolve(), "/src"))
-            inc_flags.append("-I/src")
-            for src_f in sorted(src_dir.rglob("*.c" if language == "c" else "*.cc")):
-                rel = src_f.relative_to(src_dir).as_posix()
-                low = rel.lower()
-                if any(tok in low for tok in ("/test", "/tests/", "/fuzz", "/bench", "/example", "/examples/", "test_", "bench_", "_test.")):
-                    continue
-                try:
-                    if re.search(r"\bint\s+main\s*\(", src_f.read_text(encoding="utf-8", errors="replace")):
-                        continue
-                except OSError:
-                    continue
-                extra_srcs.append(f"/src/{rel}")
 
-        bin_path = "/work/fuzz_bin" if sandbox_tier != "rlimit-unsandboxed" else str(tmp_dir / "fuzz_bin")
-        h_arg = f"/work/{harness_name}" if sandbox_tier != "rlimit-unsandboxed" else str(tmp_dir / harness_name)
-        c_arg = "/work/corpus" if sandbox_tier != "rlimit-unsandboxed" else str(corpus_dir)
-        art_arg = "/work/" if sandbox_tier != "rlimit-unsandboxed" else f"{tmp_dir}/"
-        if sandbox_tier == "rlimit-unsandboxed" and src_dir is not None and src_dir.is_dir():
-            inc_flags = [f"-I{src_dir.resolve()}"]
-            extra_srcs = [str(src_dir.resolve() / p.removeprefix("/src/")) for p in extra_srcs]
+        in_sb = sandbox_tier != "rlimit-unsandboxed"
+        bin_path = "/work/fuzz_bin" if in_sb else str(tmp_dir / "fuzz_bin")
+        h_arg = f"/work/{harness_name}" if in_sb else str(tmp_dir / harness_name)
+        c_arg = "/work/corpus" if in_sb else str(corpus_dir)
+        art_arg = "/work/" if in_sb else f"{tmp_dir}/"
 
-        compile_argv = [
-            compiler,
-            "-g",
-            "-O1",
-            "-fsanitize=fuzzer,address,undefined",
-            *inc_flags,
-            h_arg,
-            *extra_srcs,
-            "-o",
-            bin_path,
-        ]
+        compile_argv = build_c_compile_argv(
+            compiler=compiler,
+            harness_arg=h_arg,
+            out_bin_arg=bin_path,
+            src_dir=src_dir if src_dir is not None and src_dir.is_dir() else None,
+            language=language,
+            in_sandbox=in_sb,
+        )
         env = build_scrubbed_env()
         t0 = time.monotonic()
 
@@ -424,6 +410,26 @@ def _run_c_smoke_in_sandbox(
             timeout=60,
             check=False,
         )
+        if cproc.returncode != 0:
+            retry_flags = suggest_retry_flags(_decode_output(cproc.stderr), [])
+            if retry_flags:
+                retry_argv = build_c_compile_argv(
+                    compiler=compiler,
+                    harness_arg=h_arg,
+                    out_bin_arg=bin_path,
+                    src_dir=src_dir if src_dir is not None and src_dir.is_dir() else None,
+                    language=language,
+                    in_sandbox=in_sb,
+                    extra_link_flags=retry_flags,
+                )
+                cproc = subprocess.run(
+                    _wrap(retry_argv),
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    timeout=60,
+                    check=False,
+                )
         if cproc.returncode != 0:
             comb = _decode_output(cproc.stdout) + "\n" + _decode_output(cproc.stderr)
             st, ek, es = _classify_c_smoke_result(cproc.returncode, comb)
@@ -731,6 +737,26 @@ def run_smoke_verification(
             policy=policy,
             use_dict=use_dict,
             max_tail_chars=max_tail_chars,
+        )
+
+    if language in ("js", "javascript"):
+        from fuzzer_llm.verification.js_rust_smoke import run_js_smoke_in_bwrap
+
+        return run_js_smoke_in_bwrap(
+            bundle_dir,
+            src_dir=src_dir,
+            timeout_seconds=max(4, seconds),
+            policy=policy,
+        )
+
+    if language == "rust":
+        from fuzzer_llm.verification.js_rust_smoke import run_rust_smoke_in_bwrap
+
+        return run_rust_smoke_in_bwrap(
+            bundle_dir,
+            src_dir=src_dir,
+            timeout_seconds=max(10, seconds * 2),
+            policy=policy,
         )
 
     return SmokeResult(
