@@ -14,7 +14,7 @@ from pathlib import Path
 
 from pydantic import BaseModel
 
-KB_DIR_NAME = "atheris_kb"
+KB_DIR_NAME = "python"
 
 _WORD_RE = re.compile(r"[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*")
 _CAMEL_LOWER_UPPER_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
@@ -43,10 +43,10 @@ def resolve_default_kb_dir() -> Path:
     """Locate the bundled Atheris KB by walking up from this file."""
     here = Path(__file__).resolve()
     for parent in here.parents:
-        candidate = parent / "references" / KB_DIR_NAME
+        candidate = parent / "references" / "kb" / KB_DIR_NAME
         if candidate.is_dir():
             return candidate
-    return here.parent.parent / "_bundled_data" / KB_DIR_NAME
+    return here.parent.parent / "_bundled_data" / "kb" / KB_DIR_NAME
 
 
 def _split_camel(word: str) -> list[str]:

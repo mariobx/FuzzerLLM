@@ -16,69 +16,64 @@ from fuzzer_llm.intermediate_representation.harness_ast_validator import (
 from fuzzer_llm.intermediate_representation.harness_spec import AtherisHarnessSpec
 from fuzzer_llm.target_ingestion.dspy_target_router import TargetTriageDecision
 from fuzzer_llm.target_ingestion.target_discovery import TargetCandidate
-from fuzzer_llm.verification_engine.fuzz_runner import FuzzRunResult
-from fuzzer_llm.verification_engine.preflight_gate import PreflightResult
 from fuzzer_llm.verification_engine.repair_loop import RepairLoopResult
 
 
 def grade_quality_tier(
-    preflight: PreflightResult,
-    fuzz_result: FuzzRunResult | None,
     spec: AtherisHarnessSpec,
     ast_validation: ASTValidationResult,
+    repair_result: RepairLoopResult | None = None,
+    *,
+    static_status: str | None = None,
 ) -> tuple[str, list[str]]:
     """Deterministic quality-tier grading for a verified fuzz candidate."""
     reasons: list[str] = []
 
+    if static_status is not None:
+        status = static_status
+    elif repair_result is not None:
+        status = repair_result.final_status
+    else:
+        status = "CLEAN" if ast_validation.is_valid else "UNVERIFIED"
+
     # REJECTED rules.
-    if not preflight.passed and preflight.classification == "HARNESS_DEFECT":
-        reasons.append("preflight failed with HARNESS_DEFECT classification")
     if not ast_validation.is_valid:
         reasons.append("AST validation failed")
-    if fuzz_result is not None and fuzz_result.has_harness_bug:
-        reasons.append("bounded fuzz replay found a harness bug")
+    if not ast_validation.calls_target:
+        reasons.append("harness does not call the target function")
+    if status == "HARNESS_DEFECT":
+        reasons.append("static status is HARNESS_DEFECT")
     if reasons:
         return "REJECTED", reasons
 
     # GOLD rules.
     if (
-        (preflight.passed or preflight.classification == "TARGET_BUG")
-        and fuzz_result is not None
-        and (fuzz_result.completed or fuzz_result.has_target_bug)
+        status == "CLEAN"
+        and len(spec.seed_inputs) >= 1
         and (
-            fuzz_result.cov_edges > 0
-            or preflight.cov_edges > 0
-            or fuzz_result.has_target_bug
+            ast_validation.has_assertions
+            or len(spec.invariants) >= 1
+            or len(ast_validation.fdp_calls) >= 1
         )
-        and len(ast_validation.fdp_calls) >= 1
-        and (
-            len(spec.invariants) >= 1
-            or fuzz_result.has_target_bug
-            or preflight.classification == "TARGET_BUG"
-        )
+        and (repair_result is None or len(repair_result.attempts) <= 1)
     ):
-        reasons.append("preflight clean or target-bug classification")
-        reasons.append("bounded fuzz completed or found a target bug")
-        reasons.append("coverage or target bug evidence present")
-        reasons.append("at least one FDP call validated")
-        reasons.append("invariants or target-bug evidence present")
+        reasons.append("AST valid and calls target")
+        reasons.append("static status CLEAN")
+        reasons.append("at least one seed input")
+        reasons.append("assertions, invariants, or FDP calls present")
+        reasons.append("repair attempts within budget")
         return "GOLD", reasons
 
     # SILVER rules.
-    if (
-        preflight.passed
-        and fuzz_result is not None
-        and fuzz_result.runs > 0
-        and (fuzz_result.cov_edges > 0 or preflight.cov_edges > 0)
-        and len(ast_validation.fdp_calls) >= 1
-    ):
-        reasons.append("preflight passed")
-        reasons.append("bounded fuzz made progress with coverage")
-        reasons.append("at least one FDP call validated")
+    if status == "CLEAN":
+        reasons.append("AST valid and calls target")
+        reasons.append("static status CLEAN")
         return "SILVER", reasons
 
     # BRONZE fallback.
-    reasons.append("did not meet GOLD or SILVER criteria (no coverage or fuzz progress)")
+    reasons.append(
+        f"valid harness with status {status!r} did not meet GOLD or SILVER criteria"
+    )
     return "BRONZE", reasons
 
 
@@ -109,7 +104,6 @@ def write_trajectory_bundle(
     spec: AtherisHarnessSpec,
     ast_validation: ASTValidationResult,
     repair_result: RepairLoopResult | None,
-    fuzz_result: FuzzRunResult | None,
     cost_summary: dict[str, Any],
     duration_s: float,
 ) -> Path:
@@ -117,26 +111,32 @@ def write_trajectory_bundle(
     metadata_dir = target_dir / "metadata"
     metadata_dir.mkdir(parents=True, exist_ok=True)
 
-    # Preflight evidence comes from the repair loop when present; without it we
-    # grade against a non-passing placeholder so the tier degrades to BRONZE.
-    preflight = (
-        repair_result.final_preflight
-        if repair_result is not None
-        else PreflightResult(passed=False, classification="CLEAN", exit_code=-1)
+    if repair_result is not None:
+        static_status = repair_result.final_status
+        repair_attempts = len(repair_result.attempts)
+        cycles_detected = repair_result.cycles_detected
+    else:
+        static_status = "CLEAN" if ast_validation.is_valid else "UNVERIFIED"
+        repair_attempts = 0
+        cycles_detected = 0
+
+    tier, reasons = grade_quality_tier(
+        spec, ast_validation, repair_result, static_status=static_status
     )
-    tier, reasons = grade_quality_tier(preflight, fuzz_result, spec, ast_validation)
 
     payload: dict[str, Any] = {
         "target_id": candidate.target_id,
         "slug": candidate.slug,
         "quality_tier": tier,
         "tier_reasons": reasons,
+        "static_status": static_status,
+        "repair_attempts": repair_attempts,
+        "cycles_detected": cycles_detected,
         "candidate": candidate.model_dump(mode="json"),
         "triage": _dump(triage),
         "spec": _dump(spec),
         "ast_validation": _dump(ast_validation),
         "repair_result": _dump(repair_result),
-        "fuzz_result": _dump(fuzz_result),
         "cost_summary": cost_summary,
         "duration_seconds": duration_s,
     }

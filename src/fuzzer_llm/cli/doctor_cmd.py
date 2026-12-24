@@ -33,7 +33,12 @@ def _check_atheris() -> dict[str, Any]:
 
         from fuzzer_llm.intermediate_representation.harness_ast_validator import VALID_FDP_METHODS
     except ImportError as exc:
-        return {"name": "atheris", "ok": False, "detail": f"import failed: {exc}"}
+        return {
+            "name": "atheris",
+            "ok": False,
+            "optional": True,
+            "detail": f"not installed (optional): {exc}",
+        }
 
     live = {name for name in dir(atheris.FuzzedDataProvider) if not name.startswith("_")}
     expected = set(VALID_FDP_METHODS)
@@ -44,7 +49,7 @@ def _check_atheris() -> dict[str, Any]:
         missing = sorted(expected - live)
         extra = sorted(live - expected)
         detail += f"; missing={missing} extra={extra}"
-    return {"name": "atheris", "ok": ok, "detail": detail}
+    return {"name": "atheris", "ok": ok, "optional": True, "detail": detail}
 
 
 def _check_optional_imports() -> dict[str, Any]:
@@ -133,7 +138,8 @@ def run_doctor_checks(*, ping_endpoint: bool = False, api_base: str | None = Non
         _check_prompt_files(),
         _check_endpoint(ping_endpoint, api_base),
     ]
-    return {"ok": all(check["ok"] for check in checks), "checks": checks}
+    ok_checks = [c for c in checks if not c.get("optional")]
+    return {"ok": all(check["ok"] for check in ok_checks), "checks": checks}
 
 
 def doctor_command(
@@ -147,7 +153,10 @@ def doctor_command(
     """Print environment health checks; exit non-zero when any check fails."""
     report = run_doctor_checks(ping_endpoint=ping_endpoint, api_base=api_base)
     for check in report["checks"]:
-        flag = "[OK]" if check["ok"] else "[FAIL]"
+        if check.get("optional") and not check["ok"]:
+            flag = "[INFO]"
+        else:
+            flag = "[OK]" if check["ok"] else "[FAIL]"
         typer.echo(f"{flag} {check['name']}: {check['detail']}")
     if not report["ok"]:
         typer.echo("doctor: some checks failed")

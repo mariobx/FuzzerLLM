@@ -108,7 +108,6 @@ def fuzz_command(
     max_batch_cost_usd: float | None = typer.Option(
         None, "--max-batch-cost-usd", help="Batch-wide USD budget."
     ),
-    fuzz_seconds: int = typer.Option(15, "--fuzz-seconds", help="Stage 6 fuzz duration."),
     max_repairs: int = typer.Option(6, "--max-repairs", help="Repair loop attempt cap."),
     preflight_runs: int = typer.Option(50, "--preflight-runs", help="Preflight run count."),
     limit: int | None = typer.Option(None, "--limit", "-n", help="Max targets to process."),
@@ -128,7 +127,7 @@ def fuzz_command(
         False, "--direct-ananke", help="Bypass Nyx proxy for ananke/ models."
     ),
 ) -> None:
-    """Generate, repair, and fuzz Atheris harnesses for discovered targets."""
+    """Generate, repair, and fuzz FuzzerLLM harnesses for discovered targets."""
     configure_pipeline_logging(level=logging.DEBUG if debug else logging.INFO)
 
     if (src_dir is None) == (url is None):
@@ -239,7 +238,6 @@ def fuzz_command(
                     candidate,
                     run_root_dir,
                     stage_configs,
-                    fuzz_seconds=fuzz_seconds,
                     max_repairs=max_repairs,
                     use_llm_triage=not heuristic_triage,
                     resume_checkpoints=resumed,

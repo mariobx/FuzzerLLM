@@ -35,10 +35,6 @@ from fuzzer_llm.target_ingestion.dspy_target_router import (
     triage_target,
 )
 from fuzzer_llm.target_ingestion.target_discovery import TargetCandidate
-from fuzzer_llm.verification_engine.fuzz_runner import (
-    FuzzRunResult,
-    run_bounded_fuzz,
-)
 from fuzzer_llm.verification_engine.repair_loop import (
     RepairLoopResult,
     run_self_healing_repair_loop,
@@ -62,12 +58,11 @@ class TargetExecutionSummary(BaseModel):
     status: Literal["completed", "filtered", "failed"]
     quality_tier: str = ""
     strategy: str = ""
-    preflight_classification: str = ""
     repair_attempts: int = 0
-    cov_edges: int = 0
-    fuzz_runs: int = 0
-    has_target_bug: bool = False
-    has_harness_bug: bool = False
+    static_status: str = ""
+    static_checks_passed: int = 0
+    static_checks_failed: int = 0
+    static_checks_skipped: int = 0
     cost_usd: float = 0.0
     duration_seconds: float = 0.0
     reason: str = ""
@@ -117,12 +112,11 @@ def _csv_row(
         "status": status,
         "quality_tier": summary.quality_tier,
         "strategy": summary.strategy,
-        "preflight_classification": summary.preflight_classification,
         "repair_attempts": summary.repair_attempts,
-        "cov_edges": summary.cov_edges,
-        "fuzz_runs": summary.fuzz_runs,
-        "has_target_bug": summary.has_target_bug,
-        "has_harness_bug": summary.has_harness_bug,
+        "static_status": summary.static_status,
+        "static_checks_passed": summary.static_checks_passed,
+        "static_checks_failed": summary.static_checks_failed,
+        "static_checks_skipped": summary.static_checks_skipped,
         "prompt_tokens": cost_summary.get("prompt_tokens", 0),
         "completion_tokens": cost_summary.get("completion_tokens", 0),
         "total_tokens": cost_summary.get("total_tokens", 0),
@@ -137,11 +131,9 @@ def run_target_pipeline(
     run_root_dir: Path,
     stage_configs: dict[str, StageLLMConfig],
     *,
-    fuzz_seconds: int = 15,
     max_repairs: int = 6,
     use_llm_triage: bool = True,
     resume_checkpoints: bool = True,
-    preflight_runs: int = 50,
     preflight_timeout: int = 20,
     max_target_cost_usd: float | None = None,
     csv_logger: RunMetricsCSVLogger | None = None,
@@ -303,7 +295,6 @@ def run_target_pipeline(
             stage_configs["repair"],
             kb=kb,
             max_attempts=max_repairs,
-            preflight_runs=preflight_runs,
             preflight_timeout=preflight_timeout,
             cost_tracker=GLOBAL_COST_TRACKER,
             lm_override=repair_lm,
@@ -315,50 +306,17 @@ def run_target_pipeline(
             "3-5",
             {
                 "attempts": len(repair_result.attempts),
-                "classification": repair_result.final_preflight.classification,
-                "passed": repair_result.final_preflight.passed,
             },
         )
 
-        # Stage 6: bounded fuzzing (only for passing/target-bug harnesses).
-        fuzz_result: FuzzRunResult | None = None
-        preflight = repair_result.final_preflight
-        if preflight.passed or preflight.classification == "TARGET_BUG":
-            emit("bounded_fuzz_started", "6", {"max_total_time": fuzz_seconds})
-            harness_path = harness_dir / "atheris_harness.py"
-            dict_path = harness_dir / "fuzz.dict"
-            fuzz_result = run_bounded_fuzz(
-                harness_path,
-                Path(candidate.source_root),
-                Path(candidate.file_path),
-                crashes_dir,
-                seed_dir=harness_dir / "seeds",
-                max_total_time=fuzz_seconds,
-                dict_path=dict_path if dict_path.exists() else None,
-                python_executable=python_executable,
-            )
-            emit(
-                "bounded_fuzz_completed",
-                "6",
-                {
-                    "completed": fuzz_result.completed,
-                    "runs": fuzz_result.runs,
-                    "cov_edges": fuzz_result.cov_edges,
-                    "has_target_bug": fuzz_result.has_target_bug,
-                    "has_harness_bug": fuzz_result.has_harness_bug,
-                },
-            )
-        else:
-            emit(
-                "bounded_fuzz_skipped",
-                "6",
-                {"classification": preflight.classification, "reason": "preflight not passed"},
-            )
-
-        # Stage 6 export: trajectory bundle, tier grading, index + CSV rows.
+        # Trajectory bundle, tier grading, index + CSV rows.
         duration = time.monotonic() - started
         final_spec = repair_result.final_spec
         ast_validation = validate_harness_spec(final_spec)
+        static_status = "passed" if ast_validation.is_valid else "failed"
+        static_checks_passed = 1 if ast_validation.is_valid else 0
+        static_checks_failed = 0 if ast_validation.is_valid else len(ast_validation.issues) or 1
+        static_checks_skipped = 0
         cost_summary = GLOBAL_COST_TRACKER.get_target_summary()
         trajectory_path = write_trajectory_bundle(
             target_dir,
@@ -367,12 +325,11 @@ def run_target_pipeline(
             final_spec,
             ast_validation,
             repair_result,
-            fuzz_result,
             cost_summary,
             duration,
         )
         quality_tier, tier_reasons = grade_quality_tier(
-            preflight, fuzz_result, final_spec, ast_validation
+            final_spec, ast_validation, repair_result, static_status=static_status
         )
         emit(
             "trajectory_exported",
@@ -390,12 +347,11 @@ def run_target_pipeline(
             status="completed",
             quality_tier=quality_tier,
             strategy=triage.recommended_strategy,
-            preflight_classification=preflight.classification,
             repair_attempts=len(repair_result.attempts),
-            cov_edges=(fuzz_result.cov_edges if fuzz_result is not None else preflight.cov_edges),
-            fuzz_runs=(fuzz_result.runs if fuzz_result is not None else 0),
-            has_target_bug=bool(fuzz_result is not None and fuzz_result.has_target_bug),
-            has_harness_bug=bool(fuzz_result is not None and fuzz_result.has_harness_bug),
+            static_status=static_status,
+            static_checks_passed=static_checks_passed,
+            static_checks_failed=static_checks_failed,
+            static_checks_skipped=static_checks_skipped,
             cost_usd=float(cost_summary.get("cost_usd", 0.0)),
             duration_seconds=duration,
             reason="; ".join(tier_reasons),
@@ -407,7 +363,6 @@ def run_target_pipeline(
             "file_path": candidate.file_path,
             "quality_tier": quality_tier,
             "strategy": triage.recommended_strategy,
-            "preflight_classification": preflight.classification,
             "repair_attempts": len(repair_result.attempts),
             "trajectory_path": str(trajectory_path),
         }
@@ -418,12 +373,11 @@ def run_target_pipeline(
                 "slug": candidate.slug,
                 "status": "completed",
                 "quality_tier": quality_tier,
-                "preflight_classification": preflight.classification,
                 "repair_attempts": len(repair_result.attempts),
-                "cov_edges": summary.cov_edges,
-                "fuzz_runs": summary.fuzz_runs,
-                "has_target_bug": summary.has_target_bug,
-                "has_harness_bug": summary.has_harness_bug,
+                "static_status": summary.static_status,
+                "static_checks_passed": summary.static_checks_passed,
+                "static_checks_failed": summary.static_checks_failed,
+                "static_checks_skipped": summary.static_checks_skipped,
                 "cost_usd": summary.cost_usd,
                 "duration_seconds": duration,
             }

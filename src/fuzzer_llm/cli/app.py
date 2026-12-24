@@ -7,7 +7,7 @@ from fuzzer_llm.cli.fuzz_cmd import fuzz_command
 from fuzzer_llm.cli.view_cmd import view_command
 
 app = typer.Typer(
-    name="atherislitellm",
+    name="fuzzerllm",
     help="DSPy-powered, execution-verified Python fuzzing harness generator.",
 )
 

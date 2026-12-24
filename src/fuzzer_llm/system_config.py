@@ -25,7 +25,7 @@ class StageLLMConfig(BaseModel):
     asked_model: str
     api_base: str | None = None
     api_key: str | None = None
-    max_tokens: int = 4096
+    max_tokens: int = 6144
     timeout: int = 300
     temperature: float = 0.1
     is_local: bool = False
@@ -46,22 +46,23 @@ class SystemEnvironmentConfig(BaseSettings):
     openai_api_key: str | None = None
     anthropic_api_key: str | None = None
     gemini_api_key: str | None = None
+    atheris_llm_model: str | None = None
     fuzzer_llm_model: str | None = None
 
     def resolve_runtime_paths(self) -> dict[str, Path]:
-        """Locate prompts/ and references/atheris_kb/ relative to the source tree."""
+        """Locate prompts/ and references/kb/ relative to the source tree."""
         here = Path(__file__).resolve()
         prompts_dir: Path | None = None
         kb_dir: Path | None = None
         for parent in here.parents:
             if prompts_dir is None and (parent / "prompts").is_dir():
                 prompts_dir = parent / "prompts"
-            if kb_dir is None and (parent / "references" / "atheris_kb").is_dir():
-                kb_dir = parent / "references" / "atheris_kb"
+            if kb_dir is None and (parent / "references" / "kb").is_dir():
+                kb_dir = parent / "references" / "kb"
         if prompts_dir is None:
             prompts_dir = here.parent / "_bundled_data" / "prompts"
         if kb_dir is None:
-            kb_dir = here.parent / "_bundled_data" / "atheris_kb"
+            kb_dir = here.parent / "_bundled_data" / "kb"
         return {"prompts_dir": prompts_dir, "kb_dir": kb_dir}
 
     def resolve_stage_llm_config(
@@ -76,7 +77,7 @@ class SystemEnvironmentConfig(BaseSettings):
         direct_ananke: bool = False,
     ) -> StageLLMConfig:
         """Resolve a provider-prefixed model string into a StageLLMConfig."""
-        asked_model = model or global_model or self.fuzzer_llm_model
+        asked_model = model or global_model or self.fuzzer_llm_model or self.atheris_llm_model
         if not asked_model:
             raise ValueError(
                 f"No model configured for stage {stage!r}; pass model= or set fuzzer_llm_model"
@@ -140,7 +141,7 @@ class SystemEnvironmentConfig(BaseSettings):
             asked_model=asked_model,
             api_base=api_base,
             api_key=api_key,
-            max_tokens=max_tokens if max_tokens is not None else 4096,
+            max_tokens=max_tokens if max_tokens is not None else 6144,
             timeout=timeout if timeout is not None else STAGE_DEFAULT_TIMEOUTS.get(stage, 300),
             temperature=(
                 temperature
