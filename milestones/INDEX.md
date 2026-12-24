@@ -190,7 +190,7 @@ flowchart TD
 | `M122` | [`M122_smoke_runner_and_feedback.md`](M122_smoke_runner_and_feedback.md) | Bounded sandboxed smoke-fuzz runner & libFuzzer/Atheris output parser (`SmokeResult`) | `[x]` |
 | `M123` | [`M123_runtime_repair_loop.md`](M123_runtime_repair_loop.md) | Runtime failure diagnosis, crash-vs-defect classifier & repair prompt formatter | `[x]` |
 | `M124` | [`M124_verify_cli_and_danger_flag.md`](M124_verify_cli_and_danger_flag.md) | `fuzzerllm verify` CLI & opt-in `--dangerously-execute-created-code` flag | `[x]` |
-| `M125` | [`M125_cross_lang_soundness_a.md`](M125_cross_lang_soundness_a.md) | Cross-language static soundness hardening for C/C++ & Rust | `[ ]` |
+| `M125` | [`M125_cross_lang_soundness_a.md`](M125_cross_lang_soundness_a.md) | Cross-language static soundness hardening for C/C++ & Rust | `[x]` |
 | `M126` | [`M126_cross_lang_soundness_b.md`](M126_cross_lang_soundness_b.md) | Cross-language static soundness hardening for Go, JS/TS, Kotlin & Swift | `[ ]` |
 | `M127` | [`M127_provider_cost_tracking.md`](M127_provider_cost_tracking.md) | Accurate Nous/DeepSeek/Haiku/Luna/Kimi pricing fallback & `unpriced_calls` tracking | `[x]` |
 | `M128` | [`M128_coverage_prompt_mutation.md`](M128_coverage_prompt_mutation.md) | PromptFuzz-inspired coverage-guided prompt mutation & dict harvester | `[x]` |
