@@ -10,6 +10,31 @@ logger = logging.getLogger(__name__)
 
 LOCAL_MODEL_PREFIXES = ("local/", "openai-compat/", "ollama/", "ollama_chat/")
 
+DEFAULT_MODEL_PRICES_PER_MTOK: dict[str, tuple[float, float]] = {
+    "claude-haiku-5.5": (0.10, 0.50),
+    "gpt-6-luna": (0.10, 0.50),
+    "deepseek-v4.1-flash-1214": (0.08, 0.30),
+    "deepseek-v4.1-flash": (0.08, 0.30),
+    "kimi-k2.5": (0.60, 2.50),
+    "kimi-k2": (0.60, 2.50),
+}
+
+
+def estimate_model_cost(
+    model_name: str,
+    prompt_tokens: int,
+    completion_tokens: int,
+    *,
+    price_overrides: dict[str, tuple[float, float]] | None = None,
+) -> tuple[float, bool]:
+    """Estimate cost using overrides or default rates via longest-key substring matching."""
+    model_name_lower = model_name.lower()
+    for table in (price_overrides or {}, DEFAULT_MODEL_PRICES_PER_MTOK):
+        for key, (in_rate, out_rate) in sorted(table.items(), key=lambda x: len(x[0]), reverse=True):
+            if key.lower() in model_name_lower:
+                return (prompt_tokens * in_rate + completion_tokens * out_rate) / 1_000_000.0, True
+    return 0.0, False
+
 
 class CostBudgetExceededError(RuntimeError):
     """Raised when recorded spend strictly exceeds a configured cost limit."""
@@ -52,6 +77,7 @@ def _new_totals() -> dict[str, Any]:
         "completion_tokens": 0,
         "total_tokens": 0,
         "cost_usd": 0.0,
+        "unpriced_calls": 0,
         "by_stage": {},
     }
 
@@ -63,6 +89,7 @@ def _new_stage_entry() -> dict[str, Any]:
         "completion_tokens": 0,
         "total_tokens": 0,
         "cost_usd": 0.0,
+        "unpriced_calls": 0,
     }
 
 
@@ -73,6 +100,7 @@ def _accumulate(
     prompt_tokens: int,
     completion_tokens: int,
     cost_usd: float,
+    unpriced_calls: int = 0,
 ) -> None:
     """Add one call's tokens/cost into a totals dict and its per-stage breakdown."""
     totals["calls"] += 1
@@ -80,6 +108,7 @@ def _accumulate(
     totals["completion_tokens"] += completion_tokens
     totals["total_tokens"] += prompt_tokens + completion_tokens
     totals["cost_usd"] = float(totals["cost_usd"]) + cost_usd
+    totals["unpriced_calls"] += unpriced_calls
     by_stage: dict[str, Any] = totals["by_stage"]
     entry: dict[str, Any] = by_stage.setdefault(stage, _new_stage_entry())
     entry["calls"] += 1
@@ -87,6 +116,7 @@ def _accumulate(
     entry["completion_tokens"] += completion_tokens
     entry["total_tokens"] += prompt_tokens + completion_tokens
     entry["cost_usd"] = float(entry["cost_usd"]) + cost_usd
+    entry["unpriced_calls"] += unpriced_calls
 
 
 class PipelineCostTracker:
@@ -96,10 +126,12 @@ class PipelineCostTracker:
         self,
         max_target_cost_usd: float | None = None,
         max_batch_cost_usd: float | None = None,
+        price_overrides: dict[str, tuple[float, float]] | None = None,
     ) -> None:
         self._lock = threading.Lock()
         self._max_target_cost_usd = max_target_cost_usd
         self._max_batch_cost_usd = max_batch_cost_usd
+        self._price_overrides = price_overrides or {}
         self._target_id: str | None = None
         self._target: dict[str, Any] = _new_totals()
         self._batch: dict[str, Any] = _new_totals()
@@ -142,6 +174,22 @@ class PipelineCostTracker:
             logger.debug("litellm.completion_cost failed; defaulting to 0.0: %s", exc)
             return 0.0
 
+    @staticmethod
+    def estimate_model_cost(
+        model_name: str,
+        prompt_tokens: int,
+        completion_tokens: int,
+        *,
+        price_overrides: dict[str, tuple[float, float]] | None = None,
+    ) -> tuple[float, bool]:
+        """Delegate to module-level estimate_model_cost for convenience."""
+        return estimate_model_cost(
+            model_name,
+            prompt_tokens,
+            completion_tokens,
+            price_overrides=price_overrides,
+        )
+
     def record_llm_call(
         self,
         response: Any,
@@ -173,10 +221,30 @@ class PipelineCostTracker:
 
         if _is_local_model(model_name, api_base=resolved_api_base, is_local=is_local):
             computed_cost = 0.0
+            is_unpriced = False
         elif cost_usd is not None:
             computed_cost = float(cost_usd)
+            is_unpriced = False
         else:
             computed_cost = self._litellm_completion_cost(response)
+            if computed_cost > 0.0:
+                is_unpriced = False
+            else:
+                estimated_cost, matched = self.estimate_model_cost(
+                    model_name,
+                    prompt_tokens,
+                    completion_tokens,
+                    price_overrides=self._price_overrides,
+                )
+                if matched:
+                    computed_cost = estimated_cost
+                    is_unpriced = False
+                elif (prompt_tokens + completion_tokens) > 0:
+                    computed_cost = 0.0
+                    is_unpriced = True
+                else:
+                    computed_cost = 0.0
+                    is_unpriced = False
 
         stage_key = stage or "unknown"
         with self._lock:
@@ -189,6 +257,7 @@ class PipelineCostTracker:
                 "completion_tokens": completion_tokens,
                 "total_tokens": prompt_tokens + completion_tokens,
                 "cost_usd": computed_cost,
+                "is_unpriced_cloud": is_unpriced,
             }
             _accumulate(
                 self._target,
@@ -196,6 +265,7 @@ class PipelineCostTracker:
                 prompt_tokens=prompt_tokens,
                 completion_tokens=completion_tokens,
                 cost_usd=computed_cost,
+                unpriced_calls=1 if is_unpriced else 0,
             )
             _accumulate(
                 self._batch,
@@ -203,6 +273,7 @@ class PipelineCostTracker:
                 prompt_tokens=prompt_tokens,
                 completion_tokens=completion_tokens,
                 cost_usd=computed_cost,
+                unpriced_calls=1 if is_unpriced else 0,
             )
             self._check_budget_locked()
         return entry
@@ -240,6 +311,7 @@ class PipelineCostTracker:
                 "completion_tokens": self._target["completion_tokens"],
                 "total_tokens": self._target["total_tokens"],
                 "cost_usd": self._target["cost_usd"],
+                "unpriced_calls": self._target["unpriced_calls"],
                 "by_stage": {k: dict(v) for k, v in self._target["by_stage"].items()},
             }
 
@@ -252,6 +324,7 @@ class PipelineCostTracker:
                 "completion_tokens": self._batch["completion_tokens"],
                 "total_tokens": self._batch["total_tokens"],
                 "cost_usd": self._batch["cost_usd"],
+                "unpriced_calls": self._batch["unpriced_calls"],
                 "targets_seen": self._targets_seen,
                 "by_stage": {k: dict(v) for k, v in self._batch["by_stage"].items()},
             }
