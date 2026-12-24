@@ -164,9 +164,21 @@ def classify_python_smoke_result(
 
     if exit_code not in (0, None):
         if "Uncaught Python exception" in combined_output:
-            for line in lines:
+            exc_line = ""
+            for idx, line in enumerate(lines):
                 if "Uncaught Python exception" in line:
-                    return "crash_candidate", "exception", line.strip()
+                    for nxt in lines[idx + 1 : idx + 6]:
+                        stripped = nxt.strip()
+                        if stripped and not stripped.startswith("Traceback"):
+                            exc_line = stripped
+                            break
+                    if not exc_line:
+                        exc_line = line.strip()
+                    break
+            exc_kind = exc_line.split(":", 1)[0].strip() if ":" in exc_line else "exception"
+            if not exc_kind.isidentifier():
+                exc_kind = "exception"
+            return "crash_candidate", exc_kind, exc_line
         for line in reversed(lines):
             if line.strip():
                 return "runtime_error", f"exit_{exit_code}", line.strip()

@@ -152,7 +152,11 @@ def test_parse_and_classify_libfuzzer_output() -> None:
     assert classify_python_smoke_result(1, "SyntaxError: bad")[0] == "compile_error"
     assert classify_python_smoke_result(1, "NameError: name 'x' is not defined")[0] == "runtime_error"
     assert classify_python_smoke_result(77, "AssertionError: boom")[0] == "oracle_failure"
-    assert classify_python_smoke_result(77, "=== Uncaught Python exception: ===\nZeroDivisionError")[0] == "crash_candidate"
+    assert classify_python_smoke_result(77, "=== Uncaught Python exception: ===\nZeroDivisionError: float modulo") == (
+        "crash_candidate",
+        "ZeroDivisionError",
+        "ZeroDivisionError: float modulo",
+    )
     blind_log = "WARNING: no interesting inputs were found so far.\nstat::new_units_added: 0\n"
     assert classify_python_smoke_result(0, blind_log)[0] == "passed_blind"
     assert classify_python_smoke_result(0, "stat::new_units_added: 5\ncov: 20")[0] == "passed_with_cov"
@@ -176,8 +180,13 @@ def test_runtime_feedback_and_batch_summary() -> None:
     )
     assert d_orc_early.bucket == "oracle_too_strict" and d_orc_early.needs_repair
 
-    d_crash = diagnose_smoke_result(_smoke("crash_candidate", error_kind="exception", execs=900))
+    d_crash = diagnose_smoke_result(_smoke("crash_candidate", error_kind="IndexError", execs=130))
     assert d_crash.bucket == "target_bug_candidate" and not d_crash.needs_repair
+
+    d_domain = diagnose_smoke_result(
+        _smoke("crash_candidate", error_kind="ExprEvalError", error_summary="empty expression", execs=1)
+    )
+    assert d_domain.bucket == "harness_defect" and d_domain.needs_repair
 
     block = format_runtime_feedback_for_repair(_smoke("dict_error", error_kind="ParseDictionaryFile"), d_dict)
     assert len(block) <= 1500 and "dict_error" in block

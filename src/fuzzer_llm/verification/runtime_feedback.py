@@ -203,7 +203,42 @@ def _diagnose_resource_limit(result: SmokeResult) -> RuntimeDiagnosis:
     )
 
 
+_REAL_BUG_ERROR_KINDS = frozenset(
+    {
+        "IndexError",
+        "KeyError",
+        "ZeroDivisionError",
+        "RecursionError",
+        "OverflowError",
+        "AssertionError",
+        "MemoryError",
+        "RuntimeError",
+        "ValueError",
+        "TypeError",
+        "AttributeError",
+    }
+)
+
+
 def _diagnose_crash_candidate(result: SmokeResult) -> RuntimeDiagnosis:
+    kind = result.error_kind or ""
+    if (
+        result.execs <= _SIGNATURE_EARLY_EXECS
+        and kind.endswith("Error")
+        and kind not in _REAL_BUG_ERROR_KINDS
+    ):
+        return RuntimeDiagnosis(
+            bucket="harness_defect",
+            needs_repair=True,
+            summary=(
+                f"Missed expected domain exception ({kind}) at startup "
+                f"({result.execs} execs): {_clip(result.error_summary, 160)}"
+            ),
+            hints=[
+                f"Catch documented domain exception `{kind}` inside `TestOneInput` "
+                "if it is part of the target's normal error contract.",
+            ],
+        )
     hints = []
     if result.crash_artifact:
         hints.append(f"Crash artifact: {result.crash_artifact}.")
@@ -211,7 +246,7 @@ def _diagnose_crash_candidate(result: SmokeResult) -> RuntimeDiagnosis:
         bucket="target_bug_candidate",
         needs_repair=False,
         summary=(
-            f"Crash candidate ({result.error_kind or 'unknown'}) after "
+            f"Crash candidate ({kind or 'unknown'}) after "
             f"{result.execs} execs; route to human triage."
         ),
         hints=hints,
