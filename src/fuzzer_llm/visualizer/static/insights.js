@@ -212,6 +212,46 @@
     var statusCard = makeKpiCard("Status", statusText, ex.sseConnected ? "SSE connected" : "Static view", statusClass);
     strip.appendChild(statusCard);
 
+    var sm = ex.smokeSummary && typeof ex.smokeSummary === "object" ? ex.smokeSummary : null;
+    if (sm && (Number(sm.total || 0) > 0 || (Array.isArray(sm.results) && sm.results.length > 0))) {
+      var smResults = Array.isArray(sm.results) ? sm.results : [];
+      var smTotal = Number(sm.total || smResults.length || 0);
+      var covPass = sm.passed_with_cov !== undefined
+        ? Number(sm.passed_with_cov)
+        : smResults.filter(function (r) { return r && r.status === "passed_with_cov"; }).length;
+      var blindCnt = sm.passed_blind !== undefined
+        ? Number(sm.passed_blind)
+        : smResults.filter(function (r) { return r && r.status === "passed_blind"; }).length;
+      var crashCnt = sm.crash_candidates !== undefined
+        ? Number(sm.crash_candidates)
+        : smResults.filter(function (r) { return r && r.status === "crash_candidate"; }).length;
+      var totalExecs = sm.total_execs !== undefined
+        ? Number(sm.total_execs)
+        : smResults.reduce(function (acc, r) { return acc + Number((r && r.execs) || 0); }, 0);
+      var execStr = totalExecs >= 1000000
+        ? (totalExecs / 1000000).toFixed(2) + "M"
+        : (totalExecs >= 1000 ? (totalExecs / 1000).toFixed(1) + "K" : String(totalExecs));
+      strip.appendChild(makeKpiCard(
+        "cov-pass",
+        covPass + "/" + smTotal,
+        "vs " + gold + " static GOLD",
+        covPass > 0 ? "kpi-ok" : "kpi-warn"
+      ));
+      strip.appendChild(makeKpiCard("Execs", execStr, "bwrap smoke"));
+      strip.appendChild(makeKpiCard(
+        "Bug Hits",
+        String(crashCnt),
+        crashCnt > 0 ? "crash candidate(s)" : "none",
+        crashCnt > 0 ? "kpi-warn" : ""
+      ));
+      strip.appendChild(makeKpiCard(
+        "Blind",
+        String(blindCnt),
+        blindCnt > 0 ? "needs cov fix" : "clean",
+        blindCnt > 0 ? "kpi-warn" : "kpi-ok"
+      ));
+    }
+
     container.appendChild(strip);
   }
 

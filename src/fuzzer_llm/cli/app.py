@@ -5,6 +5,7 @@ import typer
 from fuzzer_llm.cli.audit_cmd import audit_command
 from fuzzer_llm.cli.diff_cmd import diff_command
 from fuzzer_llm.cli.doctor_cmd import doctor_command
+from fuzzer_llm.cli.evolve_cmd import register_evolve_cmd
 from fuzzer_llm.cli.fuzz_cmd import fuzz_command
 from fuzzer_llm.cli.oss_fuzz_cmd import oss_fuzz_export_command
 from fuzzer_llm.cli.rank_cmd import rank_command
@@ -26,6 +27,7 @@ app.command("diff")(diff_command)
 app.command("triage")(triage_command)
 app.command("oss-fuzz-export")(oss_fuzz_export_command)
 register_verify_cmd(app)
+register_evolve_cmd(app)
 
 
 def main() -> None:

@@ -554,6 +554,28 @@
       });
       container.appendChild(card);
     });
+
+    var powerPack = data.power_pack && typeof data.power_pack === "object" ? data.power_pack : null;
+    if (powerPack) {
+      var ppNames = Object.keys(powerPack).sort();
+      if (ppNames.length) {
+        var ppPanel = el("div", "panel");
+        ppPanel.appendChild(el("h2", "", "Power Pack Scaffolds (" + ppNames.length + ")"));
+        var ppBody = el("div", "panel-body");
+        ppNames.forEach(function (name) {
+          var card = el("div", "code-card");
+          renderCode(card, String(powerPack[name] || ""), {
+            language: name,
+            title: "power_pack/" + name,
+            emptyMessage: "(empty)",
+            wrapped: !!wrapped,
+          });
+          ppBody.appendChild(card);
+        });
+        ppPanel.appendChild(ppBody);
+        container.appendChild(ppPanel);
+      }
+    }
   }
 
   function renderKeyValueRows(node, pairs, rowClass, keyClass, valClass, emptyMsg) {
@@ -717,25 +739,86 @@
     var fuzz = (data && (data.fuzz_stats || data.fuzzing)) || {};
     var sc = (data && data.static_checks) || {};
     var traj = (data && data.trajectory) || {};
+    var sv = (data && data.smoke_verify) || {};
+    var host = panelBody("fuzz-stats");
     renderKeyValueRows(
-      panelBody("fuzz-stats"),
+      host,
       [
         ["static_status", (data && data.summary && data.summary.static_status) || sc.overall_status || fuzz.static_status],
         ["error_count", sc.error_count !== undefined ? sc.error_count : traj.error_count],
         ["warning_count", sc.warning_count !== undefined ? sc.warning_count : traj.warning_count],
         ["skipped_count", sc.skipped_count !== undefined ? sc.skipped_count : traj.skipped_count],
+        ["smoke_status", sv.status],
+        ["smoke_execs", sv.execs],
+        ["cov_edges", sv.cov_edges !== undefined ? sv.cov_edges : (fuzz.cov_edges !== undefined ? fuzz.cov_edges : (data && data.summary && data.summary.cov_edges))],
         ["runs", fuzz.runs],
-        ["cov_edges", fuzz.cov_edges !== undefined ? fuzz.cov_edges : (data && data.summary && data.summary.cov_edges)],
         ["corpus_size", fuzz.corpus_size],
       ],
       "fuzz-row", "fuzz-key", "fuzz-val", "Static-only mode (no target execution)."
     );
+    var evo = data && data.evolution_history;
+    if (host && evo && Array.isArray(evo.history) && evo.history.length) {
+      var evoTitle = el("div", "code-card-title",
+        "Evolution (" + safeNum(evo.initial_cov, 0) + " → " + safeNum(evo.final_cov, 0) + " cov)");
+      evoTitle.style.marginTop = "10px";
+      evoTitle.style.marginBottom = "4px";
+      host.appendChild(evoTitle);
+      var table = el("table", "data-table");
+      var thead = el("thead");
+      var hrow = el("tr");
+      ["Gen", "Status", "Cov", "Features", "Execs", "Reason"].forEach(function (h) {
+        hrow.appendChild(el("th", "", h));
+      });
+      thead.appendChild(hrow);
+      table.appendChild(thead);
+      var tbody = el("tbody");
+      evo.history.forEach(function (g) {
+        var tr = el("tr");
+        tr.appendChild(el("td", "mono-dim", String(g.generation)));
+        tr.appendChild(el("td", g.accepted ? "status-clean" : "mono-dim", (g.accepted ? "✓ " : "") + String(g.status || "")));
+        tr.appendChild(el("td", "mono-dim", String(safeNum(g.cov_edges, 0))));
+        tr.appendChild(el("td", "mono-dim", String(safeNum(g.features, 0))));
+        tr.appendChild(el("td", "mono-dim", String(safeNum(g.execs, 0))));
+        tr.appendChild(el("td", "", String(g.reason || "")));
+        tbody.appendChild(tr);
+      });
+      table.appendChild(tbody);
+      host.appendChild(table);
+    }
   }
 
   function renderCrashes(data) {
     var container = panelBody("crash-tbody");
     if (!container) return;
     clear(container);
+    var cv = data && data.crash_validation;
+    if (cv && typeof cv === "object") {
+      var items = Array.isArray(cv) ? cv : (Array.isArray(cv.validations) ? cv.validations : [cv]);
+      items.forEach(function (item) {
+        if (!item || typeof item !== "object") return;
+        var card = el("div", "snippet-card");
+        var head = el("div", "snippet-meta brand-group");
+        var conf = String(item.confidence || "unknown").toLowerCase();
+        var confCls = conf === "high" ? "chip-ok" : (conf === "low" ? "chip-bad" : "chip-warn");
+        head.appendChild(el("span", "verdict-chip " + confCls, "confidence: " + conf));
+        if (item.is_likely_false_positive) {
+          head.appendChild(el("span", "verdict-chip chip-warn", "likely FP"));
+        }
+        if (item.origin) head.appendChild(el("span", "verdict-chip chip-muted", "origin: " + item.origin));
+        if (item.minimized_size_bytes) {
+          head.appendChild(el("span", "verdict-chip chip-muted", "PoC: " + item.minimized_size_bytes + " B"));
+        }
+        card.appendChild(head);
+        var loc = [item.error_kind, item.top_frame_location].filter(Boolean).join(" @ ");
+        if (loc) card.appendChild(el("div", "mono-dim", loc));
+        if (Array.isArray(item.reasons) && item.reasons.length) {
+          var ul = el("ul", "reason-list");
+          item.reasons.forEach(function (r) { ul.appendChild(el("li", "reason-item", String(r))); });
+          card.appendChild(ul);
+        }
+        container.appendChild(card);
+      });
+    }
     var crashes = (data && (data.crashes || data.crash_artifacts)) || [];
     if (!Array.isArray(crashes) || !crashes.length) {
       var triage = data && data.triage_report;
@@ -746,7 +829,9 @@
         });
         return;
       }
-      container.appendChild(el("div", "muted", "No crash artifacts (static-only run)."));
+      if (!cv) {
+        container.appendChild(el("div", "muted", "No crash artifacts (static-only run)."));
+      }
       return;
     }
     crashes.forEach(function (crash) {

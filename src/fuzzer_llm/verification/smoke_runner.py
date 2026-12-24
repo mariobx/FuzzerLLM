@@ -247,6 +247,21 @@ def _decode_output(val: str | bytes | None) -> str:
     return val
 
 
+def _persist_crash_artifact(tmp_dir: Path, bundle_dir: Path, raw_artifact: str) -> str:
+    """Copy a sandbox crash artifact out of tmp_dir into bundle_dir/crashes/ before cleanup."""
+    if not raw_artifact:
+        return ""
+    name = Path(raw_artifact).name
+    src = tmp_dir / name
+    if not src.is_file():
+        return raw_artifact
+    dest_dir = bundle_dir / "crashes"
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    dest = dest_dir / name
+    shutil.copy2(src, dest)
+    return str(dest)
+
+
 def _find_site_packages(python_bin: str) -> Path | None:
     try:
         result = subprocess.run(
@@ -455,6 +470,7 @@ def _run_c_smoke_in_sandbox(
         comb = out + "\n" + err
         parsed = parse_libfuzzer_output(comb)
         st, ek, es = _classify_c_smoke_result(exit_code, comb, timed_out=timed_out)
+        persisted_crash = _persist_crash_artifact(tmp_dir, bundle_dir, str(parsed["crash_artifact"]))
         return SmokeResult(
             status=st,
             language=language,
@@ -472,7 +488,7 @@ def _run_c_smoke_in_sandbox(
             blind_warning=bool(parsed["blind_warning"]),
             error_kind=ek,
             error_summary=es,
-            crash_artifact=str(parsed["crash_artifact"]),
+            crash_artifact=persisted_crash,
             stdout_tail=out[-max_tail_chars:],
             stderr_tail=err[-max_tail_chars:],
         )
@@ -670,7 +686,7 @@ def run_smoke_verification(
             slowest_unit_sec = float(parsed["slowest_unit_sec"])
             peak_rss_mb = int(parsed["peak_rss_mb"])
             blind_warning = bool(parsed["blind_warning"])
-            crash_artifact = str(parsed["crash_artifact"])
+            crash_artifact = _persist_crash_artifact(tmp_dir, bundle_dir, str(parsed["crash_artifact"]))
 
             stdout_tail = stdout[-max_tail_chars:]
             stderr_tail = stderr[-max_tail_chars:]

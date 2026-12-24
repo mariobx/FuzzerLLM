@@ -28,6 +28,7 @@
     ranking: [],
     compliance: { projects: {}, compliant_count: 0, total: 0 },
     summary: {},
+    smokeSummary: {},
     activeLang: "all",
     activeTier: "all",
     searchQuery: "",
@@ -220,6 +221,7 @@
       window.FuzzerInsights.renderRunSummaryBanner(summaryEl, state.summary, {
         tabs: state.tabs,
         compliance: state.compliance,
+        smokeSummary: state.smokeSummary,
         sseConnected: state.sseConnected,
         isLive: state.liveEvents.length > 0 && state.sseConnected,
       });
@@ -371,9 +373,13 @@
   }
 
   function fetchInsightsData() {
-    return Promise.all([api.fetchCompliance(), api.fetchSummary()]).then(function (pair) {
-      state.compliance = pair[0] || { projects: {}, compliant_count: 0, total: 0 };
-      state.summary = pair[1] || {};
+    var smokePromise = typeof api.fetchSmokeSummary === "function"
+      ? api.fetchSmokeSummary()
+      : Promise.resolve({});
+    return Promise.all([api.fetchCompliance(), api.fetchSummary(), smokePromise]).then(function (triple) {
+      state.compliance = triple[0] || { projects: {}, compliant_count: 0, total: 0 };
+      state.summary = triple[1] || {};
+      state.smokeSummary = triple[2] || {};
       refreshSummaryBanner();
     });
   }

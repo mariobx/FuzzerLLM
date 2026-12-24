@@ -11,6 +11,12 @@ from typing import Annotated
 import typer
 
 from fuzzer_llm.system_config import SYSTEM_CONFIG
+from fuzzer_llm.verification.crash_validator import (
+    CrashValidation,
+    deduplicate_validations,
+    minimize_crash_in_bwrap,
+    validate_crash_result,
+)
 from fuzzer_llm.verification.runtime_feedback import (
     RuntimeDiagnosis,
     format_runtime_feedback_for_repair,
@@ -181,6 +187,7 @@ def _run_verify(
     repair_model: str | None = None,
     api_base: str | None = None,
     max_repairs: int = 2,
+    minimize_crashes: bool = False,
 ) -> int:
     bundle_dirs = _find_bundle_dirs(run_dir)
     if not bundle_dirs:
@@ -192,7 +199,10 @@ def _run_verify(
 
     repair_cb = None
     if repair:
-        chosen_model = repair_model or SYSTEM_CONFIG.default_model
+        chosen_model = repair_model or SYSTEM_CONFIG.fuzzer_llm_model or SYSTEM_CONFIG.atheris_llm_model
+        if not chosen_model:
+            print("Error: --repair-model or FUZZER_LLM_MODEL is required with --repair.", file=sys.stderr)
+            return 2
         repair_cb = _make_llm_repair_fn(model=chosen_model, api_base=api_base)
 
     def _verify_one(bdir: Path) -> SmokeResult:
@@ -258,9 +268,62 @@ def _run_verify(
         summary_payload = summarize_smoke_batch(results)
         summary_payload["results"] = [asdict(r) for r in results]
         _write_json(run_dir / "smoke_summary.json", summary_payload)
+    validations: list[CrashValidation] = []
     for result in results:
         bundle_dir = Path(result.bundle_dir)
         _write_json(bundle_dir / "reports" / "smoke_verify.json", asdict(result))
+        if minimize_crashes and result.status == "crash_candidate":
+            val = validate_crash_result(result)
+            min_bytes: bytes | None = None
+            min_path: Path | None = None
+            crash_path = Path(result.crash_artifact) if result.crash_artifact else None
+            if (
+                src_dir is not None
+                and crash_path is not None
+                and crash_path.is_file()
+            ):
+                min_bytes, min_path = minimize_crash_in_bwrap(
+                    bundle_dir,
+                    crash_path.read_bytes(),
+                    language=result.language,
+                    src_dir=src_dir,
+                    python_bin=python_bin,
+                    max_total_time=max(5, seconds),
+                    policy=SandboxPolicy(
+                        timeout_seconds=float(max(10, seconds + 5)),
+                        max_memory_mb=max_mem_mb,
+                    ),
+                )
+            if min_bytes is not None and min_path is not None:
+                val = CrashValidation(
+                    bundle_dir=val.bundle_dir,
+                    signature_hash=val.signature_hash,
+                    error_kind=val.error_kind,
+                    top_frame_location=val.top_frame_location,
+                    origin=val.origin,
+                    confidence=val.confidence,
+                    is_likely_false_positive=val.is_likely_false_positive,
+                    reasons=val.reasons,
+                    minimized_artifact=str(min_path),
+                    minimized_size_bytes=len(min_bytes),
+                )
+            validations.append(val)
+            _write_json(bundle_dir / "reports" / "crash_validation.json", asdict(val))
+            print(
+                f"       [crash-val] conf={val.confidence} fp={val.is_likely_false_positive} "
+                f"origin={val.origin} sig={val.signature_hash}"
+                + (f" min={val.minimized_size_bytes}B" if val.minimized_size_bytes else "")
+            )
+    if minimize_crashes and validations:
+        deduped = deduplicate_validations(validations)
+        _write_json(
+            run_dir / "crash_validation.json",
+            {
+                "raw_count": len(validations),
+                "unique_count": len(deduped),
+                "validations": [asdict(v) for v in deduped],
+            },
+        )
 
     return 0
 
@@ -349,6 +412,13 @@ def register_verify_cmd(app: typer.Typer) -> None:
             int,
             typer.Option("--max-repairs", min=1, max=5, help="Max runtime repair attempts per bundle."),
         ] = 2,
+        minimize_crashes: Annotated[
+            bool,
+            typer.Option(
+                "--minimize-crashes",
+                help="Validate, deduplicate, and minimize crash artifacts in bwrap.",
+            ),
+        ] = False,
     ) -> None:
         if show_sandboxes:
             _print_sandbox_list()
@@ -394,6 +464,7 @@ def register_verify_cmd(app: typer.Typer) -> None:
                 repair_model=repair_model,
                 api_base=api_base,
                 max_repairs=max_repairs,
+                minimize_crashes=minimize_crashes,
             )
         )
     return None

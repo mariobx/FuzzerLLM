@@ -12,6 +12,16 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 STAGE_DEFAULT_TIMEOUTS: dict[str, int] = {"router": 300, "synthesize": 600, "repair": 600}
 STAGE_DEFAULT_TEMPERATURES: dict[str, float] = {"router": 0.0, "synthesize": 0.1, "repair": 0.1}
+_REASONING_MODEL_TOKENS = ("deepseek", "kimi", "r1", "o1", "o3", "o4", "thinking", "reasoner")
+
+
+def _default_max_tokens(asked_model: str, disable_thinking: bool) -> int:
+    """Give reasoning models extra token headroom so thinking never truncates JSON."""
+    if not disable_thinking:
+        low = asked_model.lower()
+        if any(tok in low for tok in _REASONING_MODEL_TOKENS):
+            return 16384
+    return 6144
 
 DEFAULT_LOCAL_API_BASE = "http://127.0.0.1:11434/v1"
 DEFAULT_LOCAL_API_KEY = "not-needed"
@@ -178,13 +188,20 @@ class SystemEnvironmentConfig(BaseSettings):
             resolved_key = api_key
             is_local = False
 
+        effective_disable_thinking = (
+            self.fuzzer_llm_disable_thinking if disable_thinking is None else disable_thinking
+        )
         return StageLLMConfig(
             stage=stage,
             model=routed_model,
             asked_model=asked_model,
             api_base=resolved_base,
             api_key=resolved_key,
-            max_tokens=max_tokens if max_tokens is not None else 6144,
+            max_tokens=(
+                max_tokens
+                if max_tokens is not None
+                else _default_max_tokens(asked_model, effective_disable_thinking)
+            ),
             timeout=timeout if timeout is not None else STAGE_DEFAULT_TIMEOUTS.get(stage, 300),
             temperature=(
                 float(temperature)
@@ -192,7 +209,7 @@ class SystemEnvironmentConfig(BaseSettings):
                 else STAGE_DEFAULT_TEMPERATURES.get(stage, 0.1)
             ),
             is_local=is_local,
-            disable_thinking=(self.fuzzer_llm_disable_thinking if disable_thinking is None else disable_thinking),
+            disable_thinking=effective_disable_thinking,
             reasoning_effort=reasoning_effort,
         )
 

@@ -206,6 +206,13 @@ flowchart TD
 | `M138` | [`M138_verify_repair_cli.md`](M138_verify_repair_cli.md) | Wire closed-loop smoke repair into `fuzzerllm verify --repair` | `[x]` |
 | `M139` | [`M139_visualizer_verify_and_compare.md`](M139_visualizer_verify_and_compare.md) | Surface `smoke_verify`, `power_pack/` & `/api/smoke-summary` in visualizer | `[x]` |
 | `M140` | [`M140_real_cve_c_benchmark.md`](M140_real_cve_c_benchmark.md) | Standalone C memory-safety benchmark target (`buggy_packet.c/.h`) | `[x]` |
+| `M141` | [`M141_crash_minimizer_and_validator.md`](M141_crash_minimizer_and_validator.md) | `FalseCrashReducer` crash validator, deduper, C/Python harness-assert FP guard & `bwrap` minimizer (`crash_validator.py`) | `[x]` |
+| `M142` | [`M142_uncovered_branch_analyzer.md`](M142_uncovered_branch_analyzer.md) | PromeFuzz-style stdlib `sys.settrace` uncovered-line analyzer inside `bwrap` (`uncovered_lines.py`) | `[x]` |
+| `M143` | [`M143_g2fuzz_seed_generator.md`](M143_g2fuzz_seed_generator.md) | G2FUZZ AST-checked pure-stdlib seed generator executed inside zero-network `bwrap` (`seed_synth.py`) | `[x]` |
+| `M144` | [`M144_evolutionary_harness_loop.md`](M144_evolutionary_harness_loop.md) | Champion-preserving evolutionary coverage loop writing `reports/evolution_history.json` (`evolve_loop.py`) | `[x]` |
+| `M145` | [`M145_evolve_and_minimize_cli.md`](M145_evolve_and_minimize_cli.md) | `fuzzerllm evolve [--g2fuzz-seeds]` CLI (`evolve_cmd.py`) + `fuzzerllm verify --minimize-crashes` | `[x]` |
+| `M146` | [`M146_local_model_synth_reliability.md`](M146_local_model_synth_reliability.md) | `lm.history` `reasoning_content` recovery, direct JSON fallback on empty/null DSPy errors & `max_tokens=16384` for reasoning models | `[x]` |
+| `M147` | [`M147_visualizer_runtime_truth.md`](M147_visualizer_runtime_truth.md) | Visualizer runtime-truth KPIs (`cov-pass`, execs, bugs, blind), `crash_validation`, `evolution_history` & `power_pack/` cards | `[x]` |
 
 ---
 

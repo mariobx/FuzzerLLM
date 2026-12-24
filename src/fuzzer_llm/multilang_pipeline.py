@@ -269,6 +269,39 @@ def _parse_and_validate_spec(
     return spec, None
 
 
+def _extract_history_text(lm: Any) -> str:
+    """Recover raw completion text or reasoning_content from lm.history[-1]."""
+    history = getattr(lm, "history", None)
+    if not history:
+        return ""
+    last = history[-1]
+    if not isinstance(last, dict):
+        return ""
+    resp = last.get("response")
+    if resp is not None:
+        choices = getattr(resp, "choices", None)
+        if choices is None and isinstance(resp, dict):
+            choices = resp.get("choices")
+        if choices:
+            first = choices[0]
+            msg = getattr(first, "message", None)
+            if msg is None and isinstance(first, dict):
+                msg = first.get("message")
+            if msg is not None:
+                for attr in ("content", "reasoning_content"):
+                    val = getattr(msg, attr, None)
+                    if val is None and isinstance(msg, dict):
+                        val = msg.get(attr)
+                    if isinstance(val, str) and val.strip():
+                        return val
+    outputs = last.get("outputs")
+    if isinstance(outputs, list) and outputs:
+        first_out = outputs[0]
+        if isinstance(first_out, str) and first_out.strip():
+            return first_out
+    return ""
+
+
 def _call_lm_raw(lm: Any, predictor: Any, **kwargs: Any) -> str:
     """Invoke a DSPy predictor, recovering raw text if JSONAdapter/ChatAdapter fails."""
     import dspy
@@ -276,25 +309,48 @@ def _call_lm_raw(lm: Any, predictor: Any, **kwargs: Any) -> str:
     try:
         with dspy.context(lm=lm):
             pred = predictor(**kwargs)
-        return str(getattr(pred, "spec_json", "") or "")
+        text = str(getattr(pred, "spec_json", "") or "")
+        if text.strip():
+            return text
+        return _extract_history_text(lm)
     except Exception as exc:
         raw_text = getattr(exc, "lm_response", None)
         if isinstance(raw_text, str) and raw_text.strip():
             logger.debug("Recovered raw LM response from %s", type(exc).__name__)
             return raw_text
-        # Inspect lm.history[-1] if DSPy threw on empty/malformed adapter parse.
-        history = getattr(lm, "history", None)
-        if history:
-            last = history[-1]
-            resp = last.get("response") if isinstance(last, dict) else None
-            if resp is not None:
-                choices = getattr(resp, "choices", None)
-                if choices:
-                    msg = getattr(choices[0], "message", None)
-                    content = getattr(msg, "content", None) if msg else None
-                    if isinstance(content, str) and content.strip():
-                        return content
+        recovered = _extract_history_text(lm)
+        if recovered:
+            return recovered
         raise
+
+
+def _direct_json_fallback(
+    lm: Any,
+    symbol: SymbolNode,
+    engine: str,
+    instructions_text: str,
+    src_block: str,
+    *,
+    cost_tracker: PipelineCostTracker | None = None,
+) -> str:
+    """Bypass DSPy JSONAdapter double-wrapping with one compact direct LM call."""
+    prompt = (
+        f"Return ONLY one valid JSON object matching HarnessSpec v2.0 for {symbol.language}/{engine} "
+        f"target `{symbol.qualname}` (no markdown fences, no commentary).\n"
+        "The `harness_body` field MUST be a non-empty string calling the target callable.\n\n"
+        f"{instructions_text[:3000]}\n\n"
+        f"Target:\n{src_block[:3000]}\n"
+    )
+    hist_before = len(getattr(lm, "history", None) or [])
+    raw = lm(prompt)
+    _record_usage(cost_tracker, lm, "synthesize", history_len_before=hist_before)
+    if isinstance(raw, list) and raw:
+        text = str(raw[0] or "")
+        if text.strip():
+            return text
+    if isinstance(raw, str) and raw.strip():
+        return raw
+    return _extract_history_text(lm)
 
 
 def _build_schema_hint(backend: LanguageBackend, engine: str, default_header: str, symbol: SymbolNode) -> str:
@@ -371,6 +427,8 @@ def _synthesize_spec(
     predictor = dspy.Predict(MultiLangSynthSig)
 
     hist_before = len(getattr(lm, "history", None) or [])
+    raw_out = ""
+    call_err: str | None = None
     try:
         raw_out = _call_lm_raw(
             lm,
@@ -382,10 +440,29 @@ def _synthesize_spec(
             kb_rules=kb_context[:1800],
             stage_instructions=instructions_text,
         )
+    except CostBudgetExceededError:
+        raise
     except Exception as exc:  # noqa: BLE001
-        return None, str(exc), f"LM call failed: {exc}"
+        call_err = str(exc)
     else:
         _record_usage(cost_tracker, lm, "synthesize", history_len_before=hist_before)
+
+    if call_err is not None or not raw_out.strip():
+        # Bypass DSPy JSONAdapter directly on empty/null/adapter failures.
+        try:
+            raw_out = _direct_json_fallback(
+                lm,
+                symbol,
+                engine,
+                instructions_text,
+                src_block,
+                cost_tracker=cost_tracker,
+            )
+            call_err = None
+        except CostBudgetExceededError:
+            raise
+        except Exception as fb_exc:  # noqa: BLE001
+            return None, call_err or str(fb_exc), f"LM call failed: {call_err or fb_exc}"
 
     spec, err = _parse_and_validate_spec(raw_out, symbol, engine, default_header)
     if spec is not None:
@@ -409,7 +486,26 @@ def _synthesize_spec(
     fixed_spec, fix_err = _parse_and_validate_spec(fix_out, symbol, engine, default_header)
     if fixed_spec is not None:
         return fixed_spec, err, None
-    return None, err, f"Synthesis failed after schema correction: {fix_err}"
+
+    # One compact direct-JSON fallback bypassing DSPy JSONAdapter double-wrapping.
+    # Especially helps local models and flaky :tee endpoints on empty/truncated outputs.
+    try:
+        direct_out = _direct_json_fallback(
+            lm,
+            symbol,
+            engine,
+            instructions_text,
+            src_block,
+            cost_tracker=cost_tracker,
+        )
+    except CostBudgetExceededError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        return None, err, f"Synthesis failed after schema correction: {fix_err} (direct fallback: {exc})"
+    direct_spec, direct_err = _parse_and_validate_spec(direct_out, symbol, engine, default_header)
+    if direct_spec is not None:
+        return direct_spec, err, None
+    return None, err, f"Synthesis failed after schema correction: {fix_err}; direct fallback: {direct_err}"
 
 
 def _repair_spec(

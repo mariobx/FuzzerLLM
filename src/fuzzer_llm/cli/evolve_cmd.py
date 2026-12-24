@@ -1,0 +1,220 @@
+from __future__ import annotations
+
+import contextlib
+import sys
+from pathlib import Path
+from typing import Annotated
+
+import typer
+
+from fuzzer_llm.cli.verify_cmd import (
+    _detect_bundle_language,
+    _extract_python_code,
+    _find_bundle_dirs,
+)
+from fuzzer_llm.system_config import SYSTEM_CONFIG
+from fuzzer_llm.verification.coverage_feedback import build_coverage_mutation_plan
+from fuzzer_llm.verification.evolve_loop import EvolutionResult, evolve_harness
+from fuzzer_llm.verification.runtime_feedback import (
+    diagnose_smoke_result,
+    format_runtime_feedback_for_repair,
+)
+from fuzzer_llm.verification.sandbox import SandboxPolicy
+from fuzzer_llm.verification.seed_synth import run_seed_generator_in_bwrap
+from fuzzer_llm.verification.smoke_runner import SmokeResult, run_smoke_verification
+from fuzzer_llm.verification.uncovered_lines import (
+    collect_python_coverage_gaps,
+    format_gap_prompt_block,
+)
+
+_SEED_FORBIDDEN = (
+    "os, subprocess, socket, urllib, http, shutil, eval, exec, __import__"
+)
+
+
+def _call_lm(lm: object, prompt: str) -> str | None:
+    with contextlib.suppress(Exception):
+        raw = lm(prompt)  # type: ignore[operator]
+        if isinstance(raw, list):
+            return str(raw[0]) if raw else None
+        return str(raw)
+    return None
+
+
+def _synthesize_seed_script(lm: object, harness_hint: str = "") -> str | None:
+    prompt = (
+        "Write a single pure-stdlib Python module defining "
+        "generate_seeds(out_dir) that writes up to 16 diverse valid and edge-case seed files into "
+        "Path(out_dir) (using pathlib.Path(out_dir) / 's_01.bin').\n"
+        f"Hard rules: only stdlib imports; never use {_SEED_FORBIDDEN}; "
+        "no network, no subprocesses, no filesystem writes outside out_dir.\n"
+        "Output ONLY Python code inside a fenced code block."
+        + (f"\n\nTarget harness context:\n{harness_hint[:1500]}" if harness_hint else "")
+    )
+    raw = _call_lm(lm, prompt)
+    if raw is None:
+        return None
+    return _extract_python_code(raw)
+
+
+def register_evolve_cmd(app: typer.Typer) -> None:
+    @app.command("evolve")
+    def evolve_cmd(
+        run_dir: Annotated[
+            Path, typer.Argument(exists=True, file_okay=False, resolve_path=True)
+        ],
+        dangerously_execute_created_code: Annotated[
+            bool,
+            typer.Option(
+                "--dangerously-execute-created-code/--no-execute",
+                help="Allow executing LLM-created harness code.",
+            ),
+        ] = False,
+        src_dir: Annotated[
+            Path | None,
+            typer.Option(
+                "--src-dir",
+                exists=True,
+                file_okay=False,
+                resolve_path=True,
+                help="Target source tree (coverage gaps & read-only /src mount).",
+            ),
+        ] = None,
+        generations: Annotated[int, typer.Option("--generations", min=1, max=10)] = 3,
+        seconds: Annotated[int, typer.Option("--seconds", min=1, max=120)] = 5,
+        limit: Annotated[int, typer.Option("--limit", min=0)] = 0,
+        sandbox: Annotated[str, typer.Option("--sandbox")] = "bwrap",
+        model: Annotated[str | None, typer.Option("--model")] = None,
+        api_base: Annotated[str | None, typer.Option("--api-base")] = None,
+        g2fuzz_seeds: Annotated[bool, typer.Option("--g2fuzz-seeds")] = False,
+        python_bin: Annotated[str | None, typer.Option("--python-bin")] = None,
+        max_mem_mb: Annotated[int, typer.Option("--max-mem-mb", min=1)] = 512,
+    ) -> None:
+        if not dangerously_execute_created_code:
+            print(
+                "[evolve] refusing to run: LLM-created code execution is "
+                "disabled. Re-run with --dangerously-execute-created-code to "
+                "acknowledge the risk.",
+                file=sys.stderr,
+            )
+            raise typer.Exit(code=2)
+        if not run_dir.is_dir():
+            print(f"[evolve] run_dir not found: {run_dir}", file=sys.stderr)
+            raise typer.Exit(code=2)
+        if src_dir is None:
+            print(
+                "[evolve] --src-dir is required (coverage gaps & RO /src mount).",
+                file=sys.stderr,
+            )
+            raise typer.Exit(code=2)
+
+        bundle_dirs = _find_bundle_dirs(run_dir)
+        if limit > 0:
+            bundle_dirs = bundle_dirs[:limit]
+        if not bundle_dirs:
+            print(f"[evolve] no bundles found under {run_dir}", file=sys.stderr)
+            return
+
+        cfg = SYSTEM_CONFIG.resolve_stage_llm_config(
+            "repair",
+            model=model
+            or SYSTEM_CONFIG.fuzzer_llm_model
+            or SYSTEM_CONFIG.atheris_llm_model,
+            api_base=api_base,
+            max_tokens=4096,
+            temperature=0.2,
+        )
+        lm = SYSTEM_CONFIG.build_dspy_lm(cfg)
+
+        def _verify_fn(bdir: Path) -> SmokeResult:
+            return run_smoke_verification(
+                bdir,
+                language="python",
+                src_dir=src_dir,
+                python_bin=python_bin,
+                seconds=seconds,
+                sandbox_mode=sandbox,
+                policy=SandboxPolicy(
+                    timeout_seconds=float(seconds), max_memory_mb=max_mem_mb
+                ),
+                use_dict=True,
+            )
+
+        def _gap_fn(bdir: Path) -> str:
+            return format_gap_prompt_block(
+                collect_python_coverage_gaps(
+                    bdir,
+                    src_dir,
+                    python_bin=python_bin,
+                    max_seeds=32,
+                    timeout_seconds=max(5, seconds),
+                )
+            )
+
+        def _mutate_fn(
+            current_src: str, smoke_res: SmokeResult, gap_hint: str
+        ) -> str | None:
+            diag = diagnose_smoke_result(smoke_res)
+            feedback = format_runtime_feedback_for_repair(smoke_res, diag)
+            plan = build_coverage_mutation_plan(smoke_res)
+            prompt = (
+                "Improve this atheris fuzz harness to increase coverage.\n\n"
+                "Current harness:\n"
+                f"{current_src}\n\n"
+                f"Runtime feedback:\n{feedback}\n\n"
+                f"Coverage gaps (uncovered lines):\n{gap_hint}\n\n"
+                f"Mutation plan:\n{plan.prompt_block}\n\n"
+                "Requirements:\n"
+                "- Target the uncovered lines above.\n"
+                "- Keep every target import inside "
+                "`with atheris.instrument_imports():`.\n"
+                "- Keep exception handling narrow (catch only what you expect).\n"
+                "- Output ONLY Python code inside a fenced code block."
+            )
+            raw = _call_lm(lm, prompt)
+            if raw is None:
+                return None
+            return _extract_python_code(raw)
+
+        for bundle_dir in bundle_dirs:
+            lang = _detect_bundle_language(bundle_dir)
+            if lang != "python":
+                print(f"[skip] {bundle_dir.name} (only python supported)")
+                continue
+
+            if g2fuzz_seeds:
+                harness_file = bundle_dir / "atheris_harness.py"
+                hint = harness_file.read_text(encoding="utf-8", errors="replace") if harness_file.is_file() else ""
+                script = _synthesize_seed_script(lm, hint)
+                if script is None:
+                    print(
+                        f"[g2fuzz] {bundle_dir.name}: no script extracted; skipped"
+                    )
+                else:
+                    seed_res = run_seed_generator_in_bwrap(
+                        script,
+                        bundle_dir / "seeds",
+                        max_seeds=16,
+                        timeout_seconds=10,
+                    )
+                    print(
+                        f"[g2fuzz] {bundle_dir.name}: ok={seed_res.ok} "
+                        f"written={seed_res.seeds_written} "
+                        f"rejected={len(seed_res.rejected_reasons)}"
+                        + (f" err={seed_res.error}" if seed_res.error else "")
+                    )
+
+            res: EvolutionResult = evolve_harness(
+                bundle_dir,
+                harness_filename="atheris_harness.py",
+                verify_fn=_verify_fn,
+                mutate_fn=_mutate_fn,
+                gap_fn=_gap_fn,
+                generations=generations,
+            )
+            print(
+                f"[evolved] {bundle_dir.name}: {res.initial_cov} -> "
+                f"{res.final_cov} cov "
+                f"(accepted={res.accepted_count}/{res.generations_run}, "
+                f"improved={res.improved})"
+            )

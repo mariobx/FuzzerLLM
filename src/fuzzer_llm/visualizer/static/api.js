@@ -48,6 +48,12 @@
     });
   }
 
+  function fetchSmokeSummary() {
+    return fetchJson("api/smoke-summary").catch(function () {
+      return {};
+    });
+  }
+
   function connectSSE(onEvent, onStatus) {
     var emitEvent = typeof onEvent === "function" ? onEvent : function () {};
     var emitStatus = typeof onStatus === "function" ? onStatus : function () {};
@@ -147,6 +153,7 @@
     fetchFiltered: fetchFiltered,
     fetchCompliance: fetchCompliance,
     fetchSummary: fetchSummary,
+    fetchSmokeSummary: fetchSmokeSummary,
     connectSSE: connectSSE,
     connectEventStream: connectEventStream,
   };

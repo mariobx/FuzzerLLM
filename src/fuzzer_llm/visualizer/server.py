@@ -451,6 +451,8 @@ async def _api_tab(request: web.Request) -> web.Response:
         f"{slug}/crashes/triage_report.json", "crashes/triage_report.json"
     )
     smoke_verify_path = _resolve_first(f"{slug}/reports/smoke_verify.json")
+    crash_validation_path = _resolve_first(f"{slug}/reports/crash_validation.json")
+    evolution_history_path = _resolve_first(f"{slug}/reports/evolution_history.json")
     events_path = _resolve_first(f"{slug}/metadata/events.jsonl", "metadata/events.jsonl")
 
     loop = asyncio.get_running_loop()
@@ -474,6 +476,12 @@ async def _api_tab(request: web.Request) -> web.Response:
     )
     static_checks = _read_json_file(static_checks_path) if static_checks_path else None
     smoke_verify = _read_json_file(smoke_verify_path) if smoke_verify_path else None
+    crash_validation = (
+        _read_json_file(crash_validation_path) if crash_validation_path else None
+    )
+    evolution_history = (
+        _read_json_file(evolution_history_path) if evolution_history_path else None
+    )
     power_pack_files: dict[str, str] = {}
     if slug:
         pp_dir = _safe_resolve_inside(run_root_resolved, f"{slug}/power_pack")
@@ -573,6 +581,8 @@ async def _api_tab(request: web.Request) -> web.Response:
             "seed_previews": seed_previews,
             "static_checks": static_checks,
             "smoke_verify": smoke_verify,
+            "crash_validation": crash_validation,
+            "evolution_history": evolution_history,
             "power_pack": power_pack_files,
             "quality_score": quality_score,
             "cost_summary": cost_summary,
