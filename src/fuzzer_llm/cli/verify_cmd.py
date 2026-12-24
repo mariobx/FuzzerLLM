@@ -10,7 +10,7 @@ from typing import Annotated
 
 import typer
 
-from fuzzer_llm.system_config import SYSTEM_CONFIG, StageLLMConfig
+from fuzzer_llm.system_config import SYSTEM_CONFIG
 from fuzzer_llm.verification.runtime_feedback import (
     RuntimeDiagnosis,
     format_runtime_feedback_for_repair,
@@ -43,7 +43,8 @@ def _extract_python_code(text: str) -> str | None:
 
 
 def _make_llm_repair_fn(*, model: str, api_base: str | None) -> object:
-    cfg = StageLLMConfig(
+    cfg = SYSTEM_CONFIG.resolve_stage_llm_config(
+        "repair",
         model=model,
         api_base=api_base,
         max_tokens=4096,
