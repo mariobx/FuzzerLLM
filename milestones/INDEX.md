@@ -230,6 +230,8 @@ flowchart TD
 | `M163` | — | Offline `@jazzer.js/core` `FuzzedDataProvider` shim in `bwrap` (`jazzer_js_shim.py`; took `json5` to `3/4`) | `[x]` |
 | `M164` | — | Run-level seed corpus entropy & duplicate aggregator (`corpus_summary.py`) | `[x]` |
 | `M165` | — | `fuzzerllm corpus-health` CLI reporting entropy, uniqueness & G2FUZZ recommendations (`corpus_cmd.py`) | `[x]` |
+| `M166` | — | Unified zero-exec bundle audit combining fake-def, lifecycle, OSS-Fuzz PR & corpus checks (`harness_audit.py`) | `[x]` |
+| `M167` | — | Bulk OSS-Fuzz `project.yaml` contact/CC patcher for PR prep (`oss_fuzz_contact.py`) | `[x]` |
 
 ---
 

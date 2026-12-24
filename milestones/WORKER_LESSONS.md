@@ -66,3 +66,7 @@
   - `jazzer_js_shim.py` (`cascade` 22.8s draft + 5.9s fix for signed 32-bit `<<` and `[0,1)` probability float): wired into `js_rust_smoke.py`, took real OSS **`json5` from `2/4 → 3/4 passed_with_cov`** inside zero-network `bwrap` and caught a real `TypeError: parseArgs is not a function` import defect on the 4th harness!
   - `corpus_summary.py` (`nyx` 40.4s draft + 43.4s `metrics.unique_count` fix) + `corpus_cmd.py` (`nyx` 19.7s draft + `ruff --fix`): live `fuzzerllm corpus-health` confirmed `cjson` (`64` seeds, `63` unique, `3.29` bits/byte) and `tomli` (`74` seeds, `74` unique, `3.16` bits/byte).
   - `test_m163_m164.py` (`cascade`, 5.8s fix pass): verified Node.js runtime shim behavior & corpus flagging.
+- **Wave I Local-First Execution (`M166`–`M167`, 2026-12-24, `520 passed`):**
+  - `harness_audit.py` (`cascade` 11.5s draft + 8.4s fix live-verified against `cjson`) + `test_m166.py` (`cascade`, 7.4s fix pass).
+  - `oss_fuzz_contact.py` (`nyx` 46.0s attempt 1 pass) + `test_m167.py` (`nyx`, self-healed to green in 3 attempts).
+  - Final gate: `ruff check src tests` clean, **`520 passed in 18.02s`**, `fuzzerllm doctor` all checks passed (9/9 backends, 7/7 offline KBs).
