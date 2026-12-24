@@ -131,7 +131,7 @@ def _resolve_api_base_root(api_base: str | None) -> str:
         return api_base.rstrip("/")
     from fuzzer_llm.system_config import SYSTEM_CONFIG
 
-    base = str(SYSTEM_CONFIG.nyx_api_base).rstrip("/").removesuffix("/v1")
+    base = str(SYSTEM_CONFIG.fuzzer_llm_api_base).rstrip("/").removesuffix("/v1")
     return base.rstrip("/")
 
 

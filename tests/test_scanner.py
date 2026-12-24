@@ -18,7 +18,7 @@ def test_discover_all_seven_languages() -> None:
 
 def test_language_filter_and_test_detection() -> None:
     py_files = discover_source_files(FIXTURES, languages=["python"])
-    assert {f.rel_path for f in py_files} == {"parser.py", "test_parser.py"}
+    assert {f.rel_path for f in py_files} == {"parser.py", "protocol_session.py", "test_parser.py"}
     by_path = {f.rel_path: f.is_test_file for f in py_files}
     assert by_path["parser.py"] is False
     assert by_path["test_parser.py"] is True

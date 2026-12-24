@@ -1,6 +1,6 @@
 """Offline pytest suite for M1: config routing, cost tracking, prompts, CSV metrics.
 
-Covers SystemEnvironmentConfig provider routing (incl. direct_ananke), stage-config
+Covers SystemEnvironmentConfig provider routing (incl. --api-base overrides), stage-config
 precedence, get_llm_kwargs / build_dspy_lm construction, parse_llm_json, load_prompt
 hot-reload + fallback, PipelineCostTracker budgets, RunMetricsCSVLogger persistence,
 and prompts/*.md sanity checks. No test performs network I/O.
@@ -66,41 +66,44 @@ def cfg() -> SystemEnvironmentConfig:
 
 
 class TestSystemEnvironmentConfigRouting:
-    def test_nyx_prefix_routes_via_nyx_api_base(self, cfg):
-        out = cfg.resolve_stage_llm_config("router", model="nyx/gemma-4-12B-agentic-v2")
-        assert out.model == "openai/gemma-4-12B-agentic-v2"
-        assert out.asked_model == "nyx/gemma-4-12B-agentic-v2"
-        assert out.api_base == cfg.nyx_api_base
-        assert out.api_key == cfg.nyx_api_key
+    def test_local_prefix_routes_via_fuzzer_llm_api_base(self, cfg):
+        out = cfg.resolve_stage_llm_config("router", model="local/test-model")
+        assert out.model == "openai/test-model"
+        assert out.asked_model == "local/test-model"
+        assert out.api_base == cfg.fuzzer_llm_api_base
+        assert out.api_key == cfg.fuzzer_llm_api_key
         assert out.is_local is True
 
-    def test_ananke_prefix_defaults_to_nyx_base(self, cfg):
-        out = cfg.resolve_stage_llm_config("router", model="ananke/qwen4")
-        assert out.model == "openai/ananke/qwen4"
-        assert out.api_base == cfg.nyx_api_base
-        assert out.is_local is True
-
-    def test_ananke_direct_ananke_routes_to_ananke_base(self):
+    def test_openai_compat_prefix_respects_api_base_override(self):
         c = SystemEnvironmentConfig(
-            ananke_api_base="http://10.109.123.1:11435/v1",
-            ananke_api_key="ananke-test-val",
+            local_api_base="http://127.0.0.1:8080/v1",
+            local_api_key="local-test-val",
         )
-        out = c.resolve_stage_llm_config("router", model="ananke/qwen4", direct_ananke=True)
-        assert out.model == "openai/qwen4"
-        assert out.api_base == "http://10.109.123.1:11435/v1"
-        assert out.api_key == "ananke-test-val"
+        out = c.resolve_stage_llm_config("router", model="openai-compat/qwen-coder")
+        assert out.model == "openai/qwen-coder"
+        assert out.api_base == "http://127.0.0.1:8080/v1"
+        assert out.api_key == "local-test-val"
         assert out.is_local is True
 
-    def test_ananke_direct_falls_back_to_nyx_api_key(self):
-        c = SystemEnvironmentConfig(ananke_api_base="http://10.109.123.1:11435/v1")
-        out = c.resolve_stage_llm_config("router", model="ananke/qwen4", direct_ananke=True)
-        assert out.api_key == c.nyx_api_key
+    def test_explicit_api_base_routes_custom_namespace(self, cfg):
+        out = cfg.resolve_stage_llm_config(
+            "router", model="vllm/my-model", api_base="http://127.0.0.1:9000/v1"
+        )
+        assert out.model == "openai/vllm/my-model"
+        assert out.api_base == "http://127.0.0.1:9000/v1"
+        assert out.is_local is True
 
-    def test_ananke_without_direct_flag_uses_nyx_base(self):
-        c = SystemEnvironmentConfig(ananke_api_base="http://10.109.123.1:11435/v1")
-        out = c.resolve_stage_llm_config("router", model="ananke/qwen4", direct_ananke=False)
-        assert out.model == "openai/ananke/qwen4"
-        assert out.api_base == c.nyx_api_base
+    def test_explicit_api_base_falls_back_to_default_local_key(self, cfg):
+        out = cfg.resolve_stage_llm_config(
+            "router", model="local/my-model", api_base="http://127.0.0.1:9000/v1"
+        )
+        assert out.api_key == cfg.fuzzer_llm_api_key
+
+    def test_remote_openai_compat_url_marks_not_local(self, cfg):
+        out = cfg.resolve_stage_llm_config(
+            "router", model="openai-compat/model", api_base="https://api.example.com/v1"
+        )
+        assert out.is_local is False
 
     def test_ollama_prefix(self, cfg):
         out = cfg.resolve_stage_llm_config("router", model="ollama/llama3")
@@ -152,14 +155,14 @@ class TestStageConfigPrecedence:
         assert out.model == "openai/stage-wins"
 
     def test_global_model_wins_over_env(self):
-        c = SystemEnvironmentConfig(fuzzer_llm_model="nyx/from-env")
+        c = SystemEnvironmentConfig(fuzzer_llm_model="local/from-env")
         out = c.resolve_stage_llm_config("synthesize", global_model="openai/global-wins")
         assert out.asked_model == "openai/global-wins"
 
     def test_env_model_used_when_nothing_else(self):
-        c = SystemEnvironmentConfig(fuzzer_llm_model="nyx/from-env")
+        c = SystemEnvironmentConfig(fuzzer_llm_model="local/from-env")
         out = c.resolve_stage_llm_config("synthesize")
-        assert out.asked_model == "nyx/from-env"
+        assert out.asked_model == "local/from-env"
         assert out.model == "openai/from-env"
 
     def test_raises_when_no_model_configured(self):
@@ -169,16 +172,16 @@ class TestStageConfigPrecedence:
     def test_stage_defaults_and_overrides(self, cfg):
         out = cfg.resolve_stage_llm_config(
             "router",
-            model="nyx/x",
+            model="local/x",
             max_tokens=123,
             timeout=42,
             temperature=0.9,
         )
         assert (out.max_tokens, out.timeout, out.temperature) == (123, 42, 0.9)
-        defaults = cfg.resolve_stage_llm_config("router", model="nyx/x")
+        defaults = cfg.resolve_stage_llm_config("router", model="local/x")
         assert defaults.timeout == 300
         assert defaults.temperature == 0.0
-        synth = cfg.resolve_stage_llm_config("synthesize", model="nyx/x")
+        synth = cfg.resolve_stage_llm_config("synthesize", model="local/x")
         assert (synth.timeout, synth.temperature) == (600, 0.1)
 
 
@@ -189,11 +192,11 @@ class TestStageConfigPrecedence:
 
 class TestGetLlmKwargs:
     def test_local_config_has_no_response_format(self, cfg):
-        out = cfg.resolve_stage_llm_config("router", model="nyx/gemma-4-12B-agentic-v2")
+        out = cfg.resolve_stage_llm_config("router", model="local/test-model")
         kwargs = cfg.get_llm_kwargs(out)
         assert "response_format" not in kwargs
-        assert kwargs["model"] == "openai/gemma-4-12B-agentic-v2"
-        assert kwargs["api_base"] == cfg.nyx_api_base
+        assert kwargs["model"] == "openai/test-model"
+        assert kwargs["api_base"] == cfg.fuzzer_llm_api_base
         assert kwargs["max_tokens"] == 6144
 
     def test_remote_config_without_keys_omits_them(self):
@@ -214,7 +217,7 @@ class TestGetLlmKwargs:
 
 class TestBuildDspyLm:
     def test_builds_dspy_lm_with_cache_disabled(self, cfg):
-        out = cfg.resolve_stage_llm_config("router", model="nyx/gemma-4-12B-agentic-v2")
+        out = cfg.resolve_stage_llm_config("router", model="local/test-model")
         lm = cfg.build_dspy_lm(out)
         assert isinstance(lm, dspy.LM)
         assert lm.cache is False
@@ -304,7 +307,7 @@ class TestLoadPrompt:
 class TestPipelineCostTracker:
     @pytest.mark.parametrize(
         "prefix",
-        ["nyx/", "ananke/", "ollama/", "ollama_chat/", "openai/ananke/"],
+        ["local/", "openai-compat/", "ollama/", "ollama_chat/"],
     )
     def test_local_models_cost_zero_even_with_explicit_cost(self, prefix):
         tracker = PipelineCostTracker()

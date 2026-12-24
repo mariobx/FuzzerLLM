@@ -337,7 +337,8 @@ def test_cli_help_lists_expected_flags() -> None:
         "--port",
         "--resume",
         "--keep-alive",
-        "--direct-ananke",
+        "--api-base",
+        "--api-key",
     ):
         assert flag in output, f"missing flag {flag} in fuzz --help output"
 

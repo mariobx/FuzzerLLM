@@ -125,16 +125,18 @@ flowchart TD
 
 | ID | File | Scope | Status |
 |---|---|---|---|
-| `M12` | [`M12_archive_rename_static_core.md`](M12_archive_rename_static_core.md) | Rename to `fuzzerllm`/`src/fuzzer_llm/`, make `atheris` optional, bump `max_tokens=6144`, strip all target execution | `[x]` |
-| `M13` | [`M13_multilang_ckg_and_target_ranking.md`](M13_multilang_ckg_and_target_ranking.md) | Multi-language `tree-sitter` CKG + caller/test usage mining + 0-token hard-rejecter + `priority_score` ranker + `--all-targets` | `[x]` |
-| `M14` | [`M14_ir_backends_static_engine_and_bundles.md`](M14_ir_backends_static_engine_and_bundles.md) | `HarnessSpec` IR, `LanguageBackend` registry, per-lang offline KB loader, static-only repair loop, portable bundle exporter | `[x]` |
-| `M15` | [`M15_python_static_backend.md`](M15_python_static_backend.md) | Python/Atheris static-only backend (11 AST rules, 21 FDP methods, deduped imports, `build.sh`/`run.sh`) | `[x]` |
-| `M16` | [`M16_c_cpp_backend.md`](M16_c_cpp_backend.md) | C/C++ backend (`libFuzzer`/`AFL++`, ASan/UBSan, 16 verified LLVM `FuzzedDataProvider` methods, `clang -fsyntax-only`) | `[x]` |
-| `M17` | [`M17_rust_backend.md`](M17_rust_backend.md) | Rust backend (`cargo-fuzz`/`arbitrary` + `LibAFL` scaffold, pure `tree-sitter-rust` static checks, zero `build.rs` exec) | `[x]` |
-| `M18` | [`M18_go_backend.md`](M18_go_backend.md) | Go backend (`testing.F` primitive allowlist, `tree-sitter-go` + optional `gofmt -e`, zero `go test` exec) | `[x]` |
-| `M19` | [`M19_js_ts_backend.md`](M19_js_ts_backend.md) | JS/TS backend (`Jazzer.js`, `tree-sitter-javascript`/`typescript` + optional `node --check`/`tsc --noEmit`) | `[x]` |
-| `M20` | [`M20_visualizer_cli_docs_and_release.md`](M20_visualizer_cli_docs_and_release.md) | Multi-lang visualizer (`app.js` split <400 LOC), CLI polish, `README.md`, warning cleanup, PyPI `fuzzerllm` + deprecation redirect | `[x]` |
+| `M12` | [`archive/M12_archive_rename_static_core.md`](archive/M12_archive_rename_static_core.md) | Rename to `fuzzerllm`/`src/fuzzer_llm/`, make `atheris` optional, bump `max_tokens=6144`, strip all target execution | `[x]` |
+| `M13` | [`archive/M13_multilang_ckg_and_target_ranking.md`](archive/M13_multilang_ckg_and_target_ranking.md) | Multi-language `tree-sitter` CKG + caller/test usage mining + 0-token hard-rejecter + `priority_score` ranker + `--all-targets` | `[x]` |
+| `M14` | [`archive/M14_ir_backends_static_engine_and_bundles.md`](archive/M14_ir_backends_static_engine_and_bundles.md) | `HarnessSpec` IR, `LanguageBackend` registry, per-lang offline KB loader, static-only repair loop, portable bundle exporter | `[x]` |
+| `M15` | [`archive/M15_python_static_backend.md`](archive/M15_python_static_backend.md) | Python/Atheris static-only backend (11 AST rules, 21 FDP methods, deduped imports, `build.sh`/`run.sh`) | `[x]` |
+| `M16` | [`archive/M16_c_cpp_backend.md`](archive/M16_c_cpp_backend.md) | C/C++ backend (`libFuzzer`/`AFL++`, ASan/UBSan, 16 verified LLVM `FuzzedDataProvider` methods, `clang -fsyntax-only`) | `[x]` |
+| `M17` | [`archive/M17_rust_backend.md`](archive/M17_rust_backend.md) | Rust backend (`cargo-fuzz`/`arbitrary` + `LibAFL` scaffold, pure `tree-sitter-rust` static checks, zero `build.rs` exec) | `[x]` |
+| `M18` | [`archive/M18_go_backend.md`](archive/M18_go_backend.md) | Go backend (`testing.F` primitive allowlist, `tree-sitter-go` + optional `gofmt -e`, zero `go test` exec) | `[x]` |
+| `M19` | [`archive/M19_js_ts_backend.md`](archive/M19_js_ts_backend.md) | JS/TS backend (`Jazzer.js`, `tree-sitter-javascript`/`typescript` + optional `node --check`/`tsc --noEmit`) | `[x]` |
+| `M20` | [`archive/M20_visualizer_cli_docs_and_release.md`](archive/M20_visualizer_cli_docs_and_release.md) | Multi-lang visualizer (`app.js` split <400 LOC), CLI polish, `README.md`, warning cleanup, PyPI `fuzzerllm` + deprecation redirect | `[x]` |
 | `M21` | [`M21_external_eval_benchmark.md`](M21_external_eval_benchmark.md) | **Optional** standalone user-run benchmark in `eval_benchmark/` (not imported by `fuzzer_llm`) | `[ ]` |
+| `M22` | [`M22_end_to_end_multilang_pipeline.md`](M22_end_to_end_multilang_pipeline.md) | Wire `fuzzerllm fuzz` end-to-end across all 7 langs + local-LLM hardening loop across 10 real OSS repos | `[~]` |
+| `M23` | [`M23_machine_agnostic_provider_config.md`](M23_machine_agnostic_provider_config.md) | Strip all hardcoded personal hosts/IPs/keys (`ananke`, `nyx`, `local-ai-dash`); add `--api-base`/`--api-key` | `[x]` |
 
 ---
 

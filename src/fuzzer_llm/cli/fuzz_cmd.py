@@ -20,6 +20,8 @@ from fuzzer_llm.cli.resume import (
 from fuzzer_llm.cost_tracker import GLOBAL_COST_TRACKER, CostBudgetExceededError
 from fuzzer_llm.logging_config import RunMetricsCSVLogger, configure_pipeline_logging
 from fuzzer_llm.main_pipeline_orchestrator import run_target_pipeline
+from fuzzer_llm.main_pipeline_orchestrator import run_target_pipeline as _DEFAULT_LEGACY_ORCHESTRATOR
+from fuzzer_llm.multilang_pipeline import run_multilang_batch
 from fuzzer_llm.system_config import SYSTEM_CONFIG, StageLLMConfig
 from fuzzer_llm.target_ingestion.target_discovery import discover_targets, resolve_source_repo
 from fuzzer_llm.verification_engine.trajectory_exporter import update_run_metadata_index
@@ -45,7 +47,8 @@ def _resolve_stage_configs(
     repair_model: str | None,
     max_tokens: int | None,
     timeout: int | None,
-    direct_ananke: bool,
+    api_base: str | None,
+    api_key: str | None,
     heuristic_triage: bool,
 ) -> dict[str, StageLLMConfig]:
     """Resolve per-stage LLM configs; raise typer.Exit(2) on a missing model."""
@@ -60,9 +63,10 @@ def _resolve_stage_configs(
             configs[stage] = SYSTEM_CONFIG.resolve_stage_llm_config(
                 stage,
                 model=stage_model,
+                api_base=api_base,
+                api_key=api_key,
                 max_tokens=max_tokens,
                 timeout=timeout,
-                direct_ananke=direct_ananke,
             )
         except ValueError as exc:
             typer.echo(f"fuzz: {exc}", err=True)
@@ -147,8 +151,11 @@ def fuzz_command(
     port: int = typer.Option(8095, "--port", help="Visualizer port."),
     keep_alive: bool = typer.Option(False, "--keep-alive", help="Keep visualizer running at exit."),
     debug: bool = typer.Option(False, "--debug", help="Verbose DEBUG logging."),
-    direct_ananke: bool = typer.Option(
-        False, "--direct-ananke", help="Bypass Nyx proxy for ananke/ models."
+    api_base: str | None = typer.Option(
+        None, "--api-base", help="OpenAI-compatible endpoint base URL (overrides FUZZER_LLM_API_BASE)."
+    ),
+    api_key: str | None = typer.Option(
+        None, "--api-key", help="API key for --api-base (overrides FUZZER_LLM_API_KEY)."
     ),
 ) -> None:
     """Generate, repair, and fuzz FuzzerLLM harnesses for discovered targets."""
@@ -173,7 +180,8 @@ def fuzz_command(
         repair_model=repair_model,
         max_tokens=max_tokens,
         timeout=timeout,
-        direct_ananke=direct_ananke,
+        api_base=api_base,
+        api_key=api_key,
         heuristic_triage=heuristic_triage,
     )
     # Stage configs carry all routing; per-stage LM objects are built lazily
@@ -243,37 +251,27 @@ def fuzz_command(
         # Stage 1a: resolve source + discover targets.
         # ---------------------------------------------------------- #
         repo_dir = resolve_source_repo(src_dir, url)
-        candidates, filtered_records = discover_targets(
-            repo_dir,
-            max_targets=limit,
-            test_threshold=test_threshold,
-            smell_only=smell,
-            smell_threshold=smell_threshold,
-            include_private=include_private,
-        )
-        _record_stage_1a_filtered(run_root_dir, csv_logger, filtered_records)
-        typer.echo(f"discovered {len(candidates)} candidate target(s), "
-                   f"{len(filtered_records)} filtered at Stage 1a")
-
         completed_ids: set[str] = set()
         if resumed:
             completed_ids = get_completed_target_ids(run_root_dir / "pipeline_runs.csv")
             if completed_ids:
                 typer.echo(f"resume: skipping {len(completed_ids)} already-completed target(s)")
 
-        for index, candidate in enumerate(candidates, start=1):
-            if candidate.target_id in completed_ids:
-                continue
-            typer.echo(f"[{index}/{len(candidates)}] {candidate.slug} ({candidate.target_id})")
+        if run_target_pipeline is _DEFAULT_LEGACY_ORCHESTRATOR:
             try:
-                summary = run_target_pipeline(
-                    candidate,
+                summaries = run_multilang_batch(
+                    repo_dir,
                     run_root_dir,
                     stage_configs,
+                    languages=lang,
+                    engine_override=engine,
+                    min_score=min_score,
+                    limit=limit,
+                    all_targets=all_targets,
+                    ranking_weights_path=ranking_weights,
                     max_repairs=max_repairs,
-                    use_llm_triage=not heuristic_triage,
                     resume_checkpoints=resumed,
-                    max_target_cost_usd=max_cost_usd,
+                    completed_ids=completed_ids,
                     csv_logger=csv_logger,
                     lm_overrides=lm_overrides,
                 )
@@ -281,10 +279,50 @@ def fuzz_command(
                 logger.warning("cost budget exceeded; stopping run early: %s", exc)
                 typer.echo(f"cost budget exceeded: {exc}", err=True)
                 raise typer.Exit(code=1) from exc
-            typer.echo(
-                f"  -> {summary.status} tier={summary.quality_tier or '-'} "
-                f"cost=${summary.cost_usd:.4f}"
+            for idx, s in enumerate(summaries, start=1):
+                typer.echo(
+                    f"[{idx}/{len(summaries)}] {s.slug} ({s.language}/{s.engine}) "
+                    f"-> {s.status} tier={s.quality_tier} static={s.static_status} "
+                    f"err={s.error_count} warn={s.warning_count} repairs={s.repair_attempts} "
+                    f"({s.elapsed_seconds:.1f}s)"
+                )
+        else:
+            candidates, filtered_records = discover_targets(
+                repo_dir,
+                max_targets=limit,
+                test_threshold=test_threshold,
+                smell_only=smell,
+                smell_threshold=smell_threshold,
+                include_private=include_private,
             )
+            _record_stage_1a_filtered(run_root_dir, csv_logger, filtered_records)
+            typer.echo(f"discovered {len(candidates)} candidate target(s), "
+                       f"{len(filtered_records)} filtered at Stage 1a")
+
+            for index, candidate in enumerate(candidates, start=1):
+                if candidate.target_id in completed_ids:
+                    continue
+                typer.echo(f"[{index}/{len(candidates)}] {candidate.slug} ({candidate.target_id})")
+                try:
+                    summary = run_target_pipeline(
+                        candidate,
+                        run_root_dir,
+                        stage_configs,
+                        max_repairs=max_repairs,
+                        use_llm_triage=not heuristic_triage,
+                        resume_checkpoints=resumed,
+                        max_target_cost_usd=max_cost_usd,
+                        csv_logger=csv_logger,
+                        lm_overrides=lm_overrides,
+                    )
+                except CostBudgetExceededError as exc:
+                    logger.warning("cost budget exceeded; stopping run early: %s", exc)
+                    typer.echo(f"cost budget exceeded: {exc}", err=True)
+                    raise typer.Exit(code=1) from exc
+                typer.echo(
+                    f"  -> {summary.status} tier={summary.quality_tier or '-'} "
+                    f"cost=${summary.cost_usd:.4f}"
+                )
 
         if keep_alive and viz_stop_handle is not None:
             typer.echo("visualizer left running (--keep-alive)")

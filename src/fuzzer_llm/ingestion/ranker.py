@@ -79,9 +79,10 @@ class RankingWeights(BaseModel):
     parser_crypto_codec: float = 25.0
     unsafe_or_memory_ops: float = 15.0
     complexity: float = 15.0
-    exported_public_api: float = 10.0
+    exported_public_api: float = 20.0
     has_test_or_caller_usage: float = 10.0
     io_network_penalty: float = -15.0
+    private_internal_penalty: float = -15.0
 
 
 class RankedTarget(BaseModel):
@@ -148,6 +149,7 @@ def score_symbol(
         "exported_public_api": 0.0,
         "has_test_or_caller_usage": 0.0,
         "io_network_penalty": 0.0,
+        "private_internal_penalty": 0.0,
     }
     total = 0.0
 
@@ -180,10 +182,13 @@ def score_symbol(
     breakdown["complexity"] = round(complexity_score, 4)
     total += complexity_score
 
-    # 5. Exported public API.
+    # 5. Exported public API vs internal static/private helper.
     if getattr(symbol, "is_exported", False) is True:
         breakdown["exported_public_api"] = weights.exported_public_api
         total += weights.exported_public_api
+    else:
+        breakdown["private_internal_penalty"] = weights.private_internal_penalty
+        total += weights.private_internal_penalty
 
     # 6. Test / caller usage.
     if len(usage_snippets) > 0:

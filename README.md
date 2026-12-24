@@ -60,7 +60,7 @@ Writes `target_ranking.json` and `target_report.md` ranked by `priority_score`.
 
 ### 3. Generate Static-Verified Harness Bundles
 ```bash
-fuzzerllm fuzz --src-dir ./my-repo --output-dir ./output --model nyx/your-model --lang python,c,cpp --all-targets --heuristic-triage
+fuzzerllm fuzz --src-dir ./my-repo --output-dir ./output --model local/your-model --api-base http://127.0.0.1:11434/v1 --lang python,c,cpp --all-targets --heuristic-triage
 ```
 
 Key flags:

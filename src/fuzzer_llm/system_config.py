@@ -1,9 +1,10 @@
-"""System configuration: provider endpoints, per-stage LLM routing, DSPy LM construction."""
+"""System configuration: machine-agnostic provider routing and DSPy LM construction."""
 
 from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from pydantic import BaseModel
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -11,10 +12,20 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 STAGE_DEFAULT_TIMEOUTS: dict[str, int] = {"router": 300, "synthesize": 600, "repair": 600}
 STAGE_DEFAULT_TEMPERATURES: dict[str, float] = {"router": 0.0, "synthesize": 0.1, "repair": 0.1}
 
-DEFAULT_NYX_API_BASE = "http://10.109.122.1:11435/v1"
-DEFAULT_NYX_API_KEY = "local-ai-dash"
+DEFAULT_LOCAL_API_BASE = "http://127.0.0.1:11434/v1"
+DEFAULT_LOCAL_API_KEY = "not-needed"
 DEFAULT_OLLAMA_API_BASE = "http://localhost:11434"
 DEFAULT_NOUS_API_BASE = "https://inference-api.nousresearch.com/v1"
+DEFAULT_KIMI_API_BASE = "https://api.kimi.ai/coding/v1"
+
+_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "0.0.0.0"})
+
+
+def _is_local_url(url: str | None) -> bool:
+    if not url:
+        return False
+    host = (urlparse(url).hostname or "").lower()
+    return host in _LOOPBACK_HOSTS or host.startswith(("10.", "192.168.", "100."))
 
 
 class StageLLMConfig(BaseModel):
@@ -36,13 +47,15 @@ class SystemEnvironmentConfig(BaseSettings):
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
-    nyx_api_base: str = DEFAULT_NYX_API_BASE
-    nyx_api_key: str = DEFAULT_NYX_API_KEY
-    ananke_api_base: str | None = None
-    ananke_api_key: str | None = None
+    fuzzer_llm_api_base: str = DEFAULT_LOCAL_API_BASE
+    fuzzer_llm_api_key: str = DEFAULT_LOCAL_API_KEY
+    local_api_base: str | None = None
+    local_api_key: str | None = None
     ollama_api_base: str = DEFAULT_OLLAMA_API_BASE
     nous_api_base: str = DEFAULT_NOUS_API_BASE
     nous_api_key: str | None = None
+    kimi_api_base: str = DEFAULT_KIMI_API_BASE
+    kimi_api_key: str | None = None
     openai_api_key: str | None = None
     anthropic_api_key: str | None = None
     gemini_api_key: str | None = None
@@ -71,80 +84,97 @@ class SystemEnvironmentConfig(BaseSettings):
         *,
         model: str | None = None,
         global_model: str | None = None,
+        api_base: str | None = None,
+        api_key: str | None = None,
         max_tokens: int | None = None,
         timeout: int | None = None,
         temperature: float | None = None,
-        direct_ananke: bool = False,
     ) -> StageLLMConfig:
-        """Resolve a provider-prefixed model string into a StageLLMConfig."""
+        """Resolve a provider-prefixed model string into a StageLLMConfig.
+
+        Supported prefixes:
+          - ``local/<model>``: OpenAI-compatible server at ``--api-base`` / ``LOCAL_API_BASE`` / ``FUZZER_LLM_API_BASE``
+          - ``openai-compat/<model>``: OpenAI-compatible endpoint (local or remote based on URL)
+          - ``ollama/<model>``: Ollama chat endpoint
+          - ``nous/<model>``, ``kimi/<model>``, ``openai/<model>``, ``anthropic/<model>``, ``gemini/<model>``
+          - Any custom ``<namespace>/<model>``: routed as ``openai/<asked_model>`` when ``api_base`` is explicitly provided
+        """
         asked_model = model or global_model or self.fuzzer_llm_model or self.atheris_llm_model
         if not asked_model:
             raise ValueError(
-                f"No model configured for stage {stage!r}; pass model= or set fuzzer_llm_model"
+                f"No model configured for stage {stage!r}; pass model= or set FUZZER_LLM_MODEL"
             )
 
-        prefix, _, bare_model = asked_model.partition("/")
+        prefix, sep, bare_model = asked_model.partition("/")
+        default_local_base = api_base or self.local_api_base or self.fuzzer_llm_api_base
+        default_local_key = api_key or self.local_api_key or self.fuzzer_llm_api_key
+
         routed_model = asked_model
-        api_base: str | None = None
-        api_key: str | None = None
+        resolved_base: str | None = api_base
+        resolved_key: str | None = api_key
         is_local = False
 
-        if prefix == "nyx":
+        if prefix == "local" and sep:
             routed_model = f"openai/{bare_model}"
-            api_base = self.nyx_api_base
-            api_key = self.nyx_api_key
+            resolved_base = default_local_base
+            resolved_key = default_local_key
             is_local = True
-        elif prefix == "ananke":
-            if direct_ananke and self.ananke_api_base:
-                routed_model = f"openai/{bare_model}"
-                api_base = self.ananke_api_base
-                api_key = self.ananke_api_key or self.nyx_api_key
-            else:
-                routed_model = f"openai/ananke/{bare_model}"
-                api_base = self.nyx_api_base
-                api_key = self.nyx_api_key
-            is_local = True
-        elif prefix == "ollama":
+        elif prefix == "openai-compat" and sep:
+            routed_model = f"openai/{bare_model}"
+            resolved_base = default_local_base
+            resolved_key = default_local_key
+            is_local = _is_local_url(resolved_base)
+        elif prefix == "ollama" and sep:
             routed_model = f"ollama_chat/{bare_model}"
-            api_base = self.ollama_api_base
-            api_key = None
+            resolved_base = api_base or self.ollama_api_base
+            resolved_key = None
             is_local = True
-        elif prefix == "nous":
+        elif prefix == "nous" and sep:
             routed_model = f"openai/{bare_model}"
-            api_base = self.nous_api_base
-            api_key = self.nous_api_key
+            resolved_base = api_base or self.nous_api_base
+            resolved_key = api_key or self.nous_api_key
             is_local = False
-        elif prefix == "openai":
+        elif prefix == "kimi" and sep:
             routed_model = f"openai/{bare_model}"
-            api_base = None
-            api_key = self.openai_api_key
+            resolved_base = api_base or self.kimi_api_base
+            resolved_key = api_key or self.kimi_api_key
             is_local = False
-        elif prefix == "anthropic":
+        elif prefix == "openai" and sep:
+            routed_model = f"openai/{bare_model}"
+            resolved_base = api_base
+            resolved_key = api_key or self.openai_api_key
+            is_local = _is_local_url(resolved_base)
+        elif prefix == "anthropic" and sep:
             routed_model = f"anthropic/{bare_model}"
-            api_base = None
-            api_key = self.anthropic_api_key
+            resolved_base = api_base
+            resolved_key = api_key or self.anthropic_api_key
             is_local = False
-        elif prefix == "gemini":
+        elif prefix == "gemini" and sep:
             routed_model = f"gemini/{bare_model}"
-            api_base = None
-            api_key = self.gemini_api_key
+            resolved_base = api_base
+            resolved_key = api_key or self.gemini_api_key
             is_local = False
+        elif api_base:
+            routed_model = f"openai/{asked_model}"
+            resolved_base = api_base
+            resolved_key = default_local_key
+            is_local = _is_local_url(resolved_base)
         else:
             routed_model = asked_model
-            api_base = None
-            api_key = None
+            resolved_base = None
+            resolved_key = api_key
             is_local = False
 
         return StageLLMConfig(
             stage=stage,
             model=routed_model,
             asked_model=asked_model,
-            api_base=api_base,
-            api_key=api_key,
+            api_base=resolved_base,
+            api_key=resolved_key,
             max_tokens=max_tokens if max_tokens is not None else 6144,
             timeout=timeout if timeout is not None else STAGE_DEFAULT_TIMEOUTS.get(stage, 300),
             temperature=(
-                temperature
+                float(temperature)
                 if temperature is not None
                 else STAGE_DEFAULT_TEMPERATURES.get(stage, 0.1)
             ),

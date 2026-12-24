@@ -95,8 +95,11 @@ def is_test_path(rel_posix: str) -> bool:
     name = rel_posix.rsplit("/", 1)[-1]
     segments = rel_posix.split("/")
 
-    # Path segments that denote test/example trees.
-    if any(seg in {"tests", "test", "__tests__", "spec", "benches", "examples"} for seg in segments):
+    # Path segments that denote test/example/doc trees.
+    if any(
+        seg in {"tests", "test", "__tests__", "spec", "benches", "examples", "example", "docs", "doc"}
+        for seg in segments
+    ):
         return True
 
     # test_*.py, *_test.py, *_test.go

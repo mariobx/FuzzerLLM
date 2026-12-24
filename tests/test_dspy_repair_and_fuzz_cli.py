@@ -75,8 +75,8 @@ def make_triage() -> TargetTriageDecision:
 def make_llm_cfg() -> StageLLMConfig:
     return StageLLMConfig(
         stage="repair",
-        model="nyx/test",
-        asked_model="nyx/test",
+        model="local/test",
+        asked_model="local/test",
         temperature=0.1,
     )
 
@@ -155,7 +155,7 @@ def _write_src(tmp_path: Path) -> Path:
 def test_repair_happy_path_records_cost(monkeypatch):
     monkeypatch.setattr("dspy.Predict", _predict_factory([VALID_SPEC_JSON]))
     lm_override = SimpleNamespace(
-        model="nyx/test",
+        model="local/test",
         history=[{"usage": {"prompt_tokens": 12, "completion_tokens": 5}}],
     )
     tracker = PipelineCostTracker()
@@ -280,7 +280,7 @@ def test_cli_fuzz_happy_path(tmp_path, monkeypatch):
             "--output-dir",
             str(out),
             "--model",
-            "nyx/test-model",
+            "local/test-model",
             "--heuristic-triage",
             "--no-visualize",
             "--limit",
@@ -338,7 +338,7 @@ def test_cli_fuzz_resume(tmp_path, monkeypatch):
             "-r",
             str(run_dir),
             "--model",
-            "nyx/test-model",
+            "local/test-model",
             "--heuristic-triage",
             "--no-visualize",
         ],
@@ -366,7 +366,7 @@ def test_cli_fuzz_cost_budget_exit1(tmp_path, monkeypatch):
             "--output-dir",
             str(out),
             "--model",
-            "nyx/test-model",
+            "local/test-model",
             "--heuristic-triage",
             "--no-visualize",
         ],
@@ -391,7 +391,7 @@ def test_cli_fuzz_resume_missing_dir_exit2(tmp_path, monkeypatch):
             "-r",
             str(tmp_path / "nope"),
             "--model",
-            "nyx/test-model",
+            "local/test-model",
             "--heuristic-triage",
             "--no-visualize",
         ],

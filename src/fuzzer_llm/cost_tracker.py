@@ -8,7 +8,7 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-LOCAL_MODEL_PREFIXES = ("nyx/", "ananke/", "ollama/", "ollama_chat/", "openai/ananke/")
+LOCAL_MODEL_PREFIXES = ("local/", "openai-compat/", "ollama/", "ollama_chat/")
 
 
 class CostBudgetExceededError(RuntimeError):
@@ -16,7 +16,7 @@ class CostBudgetExceededError(RuntimeError):
 
 
 def _is_local_model(model_name: str) -> bool:
-    """Local providers (NYX, Ananke, Ollama) never incur billed cost."""
+    """Local providers (local, openai-compat, Ollama) never incur billed cost."""
     return model_name.startswith(LOCAL_MODEL_PREFIXES)
 
 
