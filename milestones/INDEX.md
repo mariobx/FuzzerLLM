@@ -188,8 +188,8 @@ flowchart TD
 | `M120` | — | Final host triage & 120-milestone capstone gate (`384 passed`, `87%` cov, strict Ruff, JS, `doctor`, wheel, grep audits) | `[x]` |
 | `M121` | [`M121_sandbox_policy_and_detector.md`](M121_sandbox_policy_and_detector.md) | Tiered sandbox policy, detector (`incus`/`docker`/`podman`/`bwrap`/`rlimit`), OS install guide & scrubbed env | `[x]` |
 | `M122` | [`M122_smoke_runner_and_feedback.md`](M122_smoke_runner_and_feedback.md) | Bounded sandboxed smoke-fuzz runner & libFuzzer/Atheris output parser (`SmokeResult`) | `[x]` |
-| `M123` | [`M123_runtime_repair_loop.md`](M123_runtime_repair_loop.md) | Runtime failure diagnosis, crash-vs-defect classifier & repair prompt formatter | `[ ]` |
-| `M124` | [`M124_verify_cli_and_danger_flag.md`](M124_verify_cli_and_danger_flag.md) | `fuzzerllm verify` CLI & opt-in `--dangerously-execute-created-code` flag | `[ ]` |
+| `M123` | [`M123_runtime_repair_loop.md`](M123_runtime_repair_loop.md) | Runtime failure diagnosis, crash-vs-defect classifier & repair prompt formatter | `[x]` |
+| `M124` | [`M124_verify_cli_and_danger_flag.md`](M124_verify_cli_and_danger_flag.md) | `fuzzerllm verify` CLI & opt-in `--dangerously-execute-created-code` flag | `[x]` |
 | `M125` | [`M125_cross_lang_soundness_a.md`](M125_cross_lang_soundness_a.md) | Cross-language static soundness hardening for C/C++ & Rust | `[ ]` |
 | `M126` | [`M126_cross_lang_soundness_b.md`](M126_cross_lang_soundness_b.md) | Cross-language static soundness hardening for Go, JS/TS, Kotlin & Swift | `[ ]` |
 | `M127` | [`M127_provider_cost_tracking.md`](M127_provider_cost_tracking.md) | Accurate Nous/DeepSeek/Haiku/Luna/Kimi pricing fallback & `unpriced_calls` tracking | `[x]` |
