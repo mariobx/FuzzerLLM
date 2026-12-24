@@ -1,4 +1,4 @@
-"""Typer CLI entrypoint for AtherisLiteLLM (M9 wiring)."""
+"""Typer CLI entrypoint for FuzzerLLM."""
 
 import typer
 

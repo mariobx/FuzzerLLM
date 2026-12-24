@@ -3,35 +3,33 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Atheris LLM Visualizer</title>
+  <title>FuzzerLLM Visualizer</title>
   <link rel="stylesheet" href="static/styles.css">
+  <script src="static/api.js" defer></script>
+  <script src="static/renderers.js" defer></script>
   <script src="static/app.js" defer></script>
 </head>
 <body>
   <header id="app-header">
-    <h1>Atheris LLM Visualizer</h1>
-    <div id="run-summary" aria-live="polite">No run loaded</div>
+    <h1>FuzzerLLM Visualizer</h1>
+    <div id="run-summary" aria-live="polite">Static-only multi-language harness run</div>
     <div id="sse-status" role="status">disconnected</div>
     <button id="btn-toggle-filtered" type="button" aria-expanded="false">
       Filtered candidates
     </button>
   </header>
 
-  <nav id="tab-bar" role="tablist" aria-label="Views">
-    <button role="tab" aria-selected="true" data-tab="targets">Targets</button>
-    <button role="tab" aria-selected="false" data-tab="runs">Runs</button>
-    <button role="tab" aria-selected="false" data-tab="config">Config</button>
-  </nav>
+  <section id="lang-filter-bar" aria-label="Language filters"></section>
+  <nav id="tab-bar" role="tablist" aria-label="Targets"></nav>
 
   <main>
     <section id="stage-strip" aria-label="Pipeline stages">
-      <div class="stage" data-stage="1a">1a — Select</div>
-      <div class="stage" data-stage="1b">1b — Expand</div>
-      <div class="stage" data-stage="2">2 — Score</div>
-      <div class="stage" data-stage="3">3 — Harness</div>
+      <div class="stage" data-stage="1a">1a — Scan &amp; Filter</div>
+      <div class="stage" data-stage="1b">1b — Rank &amp; Route</div>
+      <div class="stage" data-stage="2">2 — Synthesize</div>
+      <div class="stage" data-stage="3">3 — Static Checks</div>
       <div class="stage" data-stage="4">4 — Repair</div>
-      <div class="stage" data-stage="5">5 — Fuzz</div>
-      <div class="stage" data-stage="6">6 — Report</div>
+      <div class="stage" data-stage="5">5 — Export Bundle</div>
     </section>
 
     <section id="target-panels">
@@ -41,38 +39,43 @@
       </article>
       <article id="tier-reasons" class="panel">
         <h2>Tier reasons</h2>
-        <ul class="panel-body"></ul>
+        <div class="panel-body"></div>
       </article>
       <article id="cost-summary" class="panel">
         <h2>Cost summary</h2>
         <div class="panel-body"></div>
       </article>
-      <article id="repair-prev" class="panel">
-        <h2>Repair (previous)</h2>
+      <article id="static-checks-matrix" class="panel">
+        <h2>Static check matrix</h2>
         <div class="panel-body"></div>
       </article>
-      <article id="repair-next" class="panel">
-        <h2>Repair (next)</h2>
+      <article id="usage-snippets" class="panel">
+        <h2>Caller / test usage snippets</h2>
         <div class="panel-body"></div>
       </article>
-      <article id="repair-indicator" class="panel">
-        <h2>Repair indicator</h2>
-        <div class="panel-body"></div>
+      <article class="panel">
+        <h2>Repair loop</h2>
+        <div class="repair-controls">
+          <button id="repair-prev" type="button">Prev</button>
+          <span id="repair-indicator"></span>
+          <button id="repair-next" type="button">Next</button>
+        </div>
+        <div id="repair-details" class="panel-body"></div>
       </article>
-      <article id="repair-details" class="panel">
-        <h2>Repair details</h2>
+      <article id="harness-code" class="panel panel-wide">
+        <h2>Generated bundle</h2>
         <div class="panel-body"></div>
-      </article>
-      <article id="harness-code" class="panel">
-        <h2>Harness code</h2>
-        <pre class="panel-body"></pre>
       </article>
       <article id="fuzz-stats" class="panel">
-        <h2>Fuzz stats</h2>
+        <h2>Static status</h2>
         <div class="panel-body"></div>
       </article>
       <article id="crash-tbody" class="panel">
-        <h2>Crashes</h2>
+        <h2>Crash artifacts</h2>
+        <div class="panel-body"></div>
+      </article>
+      <article id="ranking-table" class="panel panel-wide">
+        <h2>Target ranking</h2>
         <div class="panel-body"></div>
       </article>
     </section>
@@ -88,6 +91,6 @@
     <ul id="filtered-list"></ul>
   </aside>
 
-  <footer id="app-footer">atheris_llm visualizer</footer>
+  <footer id="app-footer">FuzzerLLM visualizer — zero target execution</footer>
 </body>
 </html>

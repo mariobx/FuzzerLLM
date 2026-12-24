@@ -94,9 +94,34 @@ def fuzz_command(
         None,
         "--resume",
         "-r",
-        is_flag=False,
-        flag_value="last",
-        help="Resume a prior run: bare flag = last run, or pass 'N' / a run directory.",
+        help="Resume a prior run: pass 'last', 'N', or a run directory.",
+    ),
+    lang: list[str] | None = typer.Option(  # noqa: B008
+        None,
+        "--lang",
+        help="Languages to include (repeatable or comma-separated: python,c,cpp,rust,go,js,ts).",
+    ),
+    engine: str | None = typer.Option(
+        None,
+        "--engine",
+        help="Optional engine override (libfuzzer, aflpp, cargo-fuzz, libafl, testing-f, jazzer-js, atheris).",
+    ),
+    all_targets: bool = typer.Option(
+        False,
+        "--all-targets",
+        help="Generate harnesses for all targets surviving hard-rejection and --min-score.",
+    ),
+    min_score: float = typer.Option(
+        0.0,
+        "--min-score",
+        min=0.0,
+        max=100.0,
+        help="Minimum priority_score threshold (0.0..100.0).",
+    ),
+    ranking_weights: Path | None = typer.Option(  # noqa: B008
+        None,
+        "--ranking-weights",
+        help="Optional YAML/JSON file overriding RankingWeights.",
     ),
     model: str | None = typer.Option(None, "--model", "-m", help="Global provider-prefixed model."),
     router_model: str | None = typer.Option(None, "--router-model", help="Stage 1b router model."),
@@ -131,6 +156,9 @@ def fuzz_command(
 
     if (src_dir is None) == (url is None):
         typer.echo("fuzz: pass exactly one of --src-dir or --url", err=True)
+        raise typer.Exit(code=2)
+    if all_targets and limit is not None:
+        typer.echo("fuzz: --all-targets and --limit are mutually exclusive", err=True)
         raise typer.Exit(code=2)
 
     # -------------------------------------------------------------- #
@@ -180,6 +208,11 @@ def fuzz_command(
             "synth_model": synth_model,
             "repair_model": repair_model,
             "heuristic_triage": heuristic_triage,
+            "lang": lang,
+            "engine": engine,
+            "all_targets": all_targets,
+            "min_score": min_score,
+            "ranking_weights": str(ranking_weights) if ranking_weights else None,
         }
         save_run_manifest(run_root_dir, manifest)
         save_last_run_tokens(output_dir, run_root_dir, cli_args=sys.argv[1:])

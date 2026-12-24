@@ -3,11 +3,16 @@
 from __future__ import annotations
 
 import json
+import shutil
 import sys
 import urllib.request
 from typing import Any
 
 import typer
+
+_EXPECTED_KB_SUBDIRS = ("python", "c_cpp", "rust", "go", "js_ts")
+_EXPECTED_BACKENDS = ("c", "cpp", "go", "js", "python", "rust", "ts")
+_OPTIONAL_TOOLS = ("ruff", "mypy", "clang", "clang++", "gofmt", "node", "tsc")
 
 _PROMPT_FILENAMES = (
     "01_target_triage.md",
@@ -54,7 +59,7 @@ def _check_atheris() -> dict[str, Any]:
 
 def _check_optional_imports() -> dict[str, Any]:
     results = []
-    for module_name in ("dspy", "litellm"):
+    for module_name in ("dspy", "litellm", "pydantic", "tree_sitter"):
         try:
             __import__(module_name)
             results.append({"name": f"import:{module_name}", "ok": True, "detail": "importable"})
@@ -67,22 +72,42 @@ def _check_optional_imports() -> dict[str, Any]:
 
 def _check_knowledge_base() -> dict[str, Any]:
     try:
-        from fuzzer_llm.kb.atheris_kb import AtherisKnowledgeBase
+        from fuzzer_llm.kb.kb_loader import load_language_kb
     except ImportError as exc:
         return {"name": "knowledge_base", "ok": False, "detail": f"import failed: {exc}"}
 
+    counts: dict[str, int] = {}
+    for sub in _EXPECTED_KB_SUBDIRS:
+        try:
+            counts[sub] = len(load_language_kb(sub).documents)
+        except Exception as exc:  # noqa: BLE001
+            return {"name": "knowledge_base", "ok": False, "detail": f"{sub} unreadable: {exc}"}
+    ok = all(n >= 1 for n in counts.values()) and counts.get("python", 0) >= 11
+    detail = "offline KB subdirs (5/5): " + ", ".join(f"{k}={v}" for k, v in counts.items())
+    return {"name": "knowledge_base", "ok": ok, "detail": detail}
+
+
+def _check_backends() -> dict[str, Any]:
     try:
-        kb = AtherisKnowledgeBase()
-        core = len([d for d in kb.documents if d.category == "01_core_rules"])
-        examples = len([d for d in kb.documents if d.category == "02_examples"])
-    except (AttributeError, TypeError) as exc:
-        return {"name": "knowledge_base", "ok": False, "detail": f"offline KB unreadable: {exc}"}
-    ok = core >= 5 and examples >= 6
+        from fuzzer_llm.backends import load_all_backends
+
+        registered = load_all_backends()
+    except Exception as exc:  # noqa: BLE001
+        return {"name": "backends", "ok": False, "detail": f"backend load failed: {exc}"}
+    missing = [b for b in _EXPECTED_BACKENDS if b not in registered]
     return {
-        "name": "knowledge_base",
-        "ok": ok,
-        "detail": f"offline KB docs: 01_core_rules={core} (need >=5), 02_examples={examples} (need >=6)",
+        "name": "backends",
+        "ok": not missing,
+        "detail": f"{len(registered)}/7 registered: {', '.join(registered)}"
+        + (f"; missing={missing}" if missing else ""),
     }
+
+
+def _check_optional_tools() -> dict[str, Any]:
+    found = [t for t in _OPTIONAL_TOOLS if shutil.which(t)]
+    missing = [t for t in _OPTIONAL_TOOLS if t not in found]
+    detail = f"found=[{', '.join(found)}]; optional_missing=[{', '.join(missing)}]"
+    return {"name": "optional_tools", "ok": bool(found), "optional": True, "detail": detail}
 
 
 def _check_prompt_files() -> dict[str, Any]:
@@ -135,7 +160,9 @@ def run_doctor_checks(*, ping_endpoint: bool = False, api_base: str | None = Non
         _check_atheris(),
         _check_optional_imports(),
         _check_knowledge_base(),
+        _check_backends(),
         _check_prompt_files(),
+        _check_optional_tools(),
         _check_endpoint(ping_endpoint, api_base),
     ]
     ok_checks = [c for c in checks if not c.get("optional")]

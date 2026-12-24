@@ -1,4 +1,4 @@
-/* Atheris LLM Visualizer — dark monochrome technical theme */
+/* FuzzerLLM Visualizer — dark monochrome technical theme */
 :root {
   --bg: #0d0f12; --bg-panel: #14171c; --bg-panel-2: #1a1e25;
   --border: #2a2f38; --border-hi: #3d4450;
@@ -97,6 +97,20 @@ main { padding: 1rem; }
   padding: 0.75rem 1rem; text-align: center; color: var(--fg-faint);
   font-family: var(--mono); font-size: 0.7rem; border-top: 1px solid var(--border);
 }
+#lang-filter-bar { display: flex; gap: 0.35rem; flex-wrap: wrap; padding: 0.5rem 1rem 0; }
+.lang-pill { font-family: var(--mono); font-size: 0.75rem; padding: 0.2rem 0.6rem; }
+.lang-pill.active, .code-tab-btn.active { border-color: var(--accent); color: var(--accent); }
+.lang-tag { font-family: var(--mono); font-size: 0.65rem; color: var(--fg-dim); margin: 0 0.25rem; }
+.code-tab-bar, .repair-controls { display: flex; align-items: center; gap: 0.35rem; flex-wrap: wrap; }
+.copy-btn { margin-left: auto; font-size: 0.75rem; }
+.panel-wide { grid-column: 1 / -1; }
+.data-table { width: 100%; border-collapse: collapse; font-family: var(--mono); font-size: 0.75rem; }
+.data-table th, .data-table td { border-bottom: 1px solid var(--border); padding: 0.3rem 0.5rem; text-align: left; }
+.data-table th.sortable { cursor: pointer; color: var(--accent); }
+.status-passed { color: #67c23a; }
+.status-failed { color: var(--tier-rejected); }
+.status-warning { color: var(--tier-gold); }
+.status-skipped_tool_missing { color: var(--fg-dim); }
 @media (max-width: 640px) {
   #app-header { flex-direction: column; align-items: flex-start; }
   #target-panels { grid-template-columns: 1fr; }

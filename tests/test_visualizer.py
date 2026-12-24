@@ -187,3 +187,44 @@ def test_static_dotdot_escape_is_403_or_404(tmp_path: Path) -> None:
     run_dir = _build_run_dir(tmp_path)
     status, _body = _get(run_dir, "/static/../server.py")
     assert status in (403, 404)
+
+
+def test_api_ranking_and_multilang_bundle_fields(tmp_path: Path) -> None:
+    run_dir = _build_run_dir(tmp_path)
+    status, body = _get(run_dir, "/api/ranking")
+    assert status == 200
+    assert json.loads(body) == {"targets": [], "total": 0}
+
+    (run_dir / "target_ranking.json").write_text(
+        json.dumps([{"target_id": "c:a.c:f:1", "language": "c", "priority_score": 88.5}]),
+        encoding="utf-8",
+    )
+    status, body = _get(run_dir, "/api/ranking")
+    assert status == 200
+    ranking = json.loads(body)
+    assert ranking["total"] == 1
+    assert ranking["targets"][0]["priority_score"] == 88.5
+
+    (run_dir / SLUG / "harness" / "build.sh").write_text("#!/bin/sh\necho build\n", encoding="utf-8")
+    (run_dir / SLUG / "harness" / "run.sh").write_text("#!/bin/sh\necho run\n", encoding="utf-8")
+    status, body = _get(run_dir, "/api/tab/1")
+    assert status == 200
+    tab = json.loads(body)
+    assert "echo build" in tab["build_sh"]
+    assert "echo run" in tab["run_sh"]
+
+
+def test_cli_fuzz_all_targets_and_limit_mutually_exclusive(tmp_path: Path) -> None:
+    from typer.testing import CliRunner
+
+    from fuzzer_llm.cli.app import app
+
+    src = tmp_path / "src"
+    src.mkdir()
+    result = CliRunner().invoke(
+        app,
+        ["fuzz", "--src-dir", str(src), "--all-targets", "--limit", "2"],
+        env={"COLUMNS": "200", "NO_COLOR": "1"},
+    )
+    assert result.exit_code == 2
+    assert "mutually exclusive" in result.output

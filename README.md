@@ -1,117 +1,103 @@
-# AtherisLiteLLM v0.3.0
+# FuzzerLLM
 
-DSPy-powered, execution-verified, self-healing fuzzing harness generator for Python.
+**DSPy-powered, multi-language, static-verified fuzzing harness generator.**
 
-## Overview
+FuzzerLLM scans source repositories using `tree-sitter`, ranks fuzz-worthy targets deterministically (`priority_score`, 0 LLM tokens), synthesizes language-appropriate fuzz harnesses with DSPy, verifies every harness strictly through **static analysis** (zero target code execution), repairs static defects in a cycle-guarded loop, and exports portable bundles (`fuzz_target.*`, `build.sh`, `run.sh`, seed corpus, dictionary, and JSON reports) for you to compile and fuzz inside your own isolated sandbox.
 
-`src/atheris_llm/` generates Atheris-based fuzzing harnesses for Python targets through a 6-stage pipeline:
+---
 
-1. **Introspect** — parse target modules, extract API surfaces, signatures, and dependency context.
-2. **Plan** — DSPy programs decide harness structure, entry points, and input strategies.
-3. **Generate** — emit concrete Atheris harnesses (`__AtherisFuzzOneInput` style) with seed corpus scaffolding.
-4. **Verify** — execute generated harnesses in a sandbox to confirm they compile, import cleanly, and run.
-5. **Fuzz** — drive verified harnesses with Atheris for a bounded duration (`--fuzz-seconds`).
-6. **Self-heal** — on compile/runtime failures, feed execution traces back to the LLM and retry up to `--max-repairs` times, re-verifying after each repair.
+## Security Model: Zero Target Execution
 
-Every harness is graded deterministically into a quality tier, and all LLM calls route through LiteLLM. Nothing is trained or fine-tuned at any stage.
+FuzzerLLM **never** executes target code or generated harnesses during scanning, synthesis, verification, or export:
+- No `subprocess` fuzzer runs, no `cargo check` / `cargo build` (preventing `build.rs` and proc-macro execution), no `go test` / `go build`, no `npm install` / `node <harness>`, and no `cmake` execution.
+- Verification uses static parsers and syntax-only checkers exclusively: Python `ast.parse` / `py_compile` / `ruff`, `tree-sitter` grammars across all 7 languages, optional `clang -fsyntax-only` / `clang++ -fsyntax-only` (never linked), optional `gofmt -e`, optional `node --check`, and optional `tsc --noEmit`.
+- Missing optional external compilers or linters degrade cleanly to `skipped_tool_missing` rather than failing generation.
 
-## Non-goals
+---
 
-- No SFT, DPO, `<thinking>` token generation, RLVR, or any training pipelines.
-- No live scraping of `raw.githubusercontent.com` (or any remote repo) at runtime.
-- No `pip install` hacks, subprocess installs, or environment mutation inside generated harnesses. Generated harnesses import only the target package and Atheris.
+## Supported Languages & Backends
+
+| Language | Default Engine | Optional Engine | Static Checks | Offline KB |
+|---|---|---|---|---|
+| **Python** | `atheris` (static-only) | — | AST (11 rules, 21 FDP methods), `py_compile`, optional `ruff` | `references/kb/python/` |
+| **C / C++** | `libfuzzer` | `aflpp` | `tree-sitter-c`/`cpp` (10 rules, 16 LLVM FDP methods), optional `clang`/`clang++ -fsyntax-only` | `references/kb/c_cpp/` |
+| **Rust** | `cargo-fuzz` + `arbitrary` | `libafl` (scaffold) | `tree-sitter-rust` + `tomllib` (zero `cargo`/`rustc` exec) | `references/kb/rust/` |
+| **Go** | `testing-f` | — | `tree-sitter-go`, optional `gofmt -e` | `references/kb/go/` |
+| **JavaScript / TypeScript** | `jazzer-js` | — | `tree-sitter-javascript`/`typescript`, optional `node --check` / `tsc --noEmit` | `references/kb/js_ts/` |
+
+All offline KB packs and prompt templates are bundled inside the wheel under `fuzzer_llm/_bundled_data/` — no network fetching occurs at runtime.
+
+---
 
 ## Installation
 
-Requires Python >=3.11, <3.14 (`requires-python = ">=3.11, <3.14"`).
+```bash
+uv pip install -e ".[dev]"
+```
+
+Optional Python Atheris support (for local `doctor` inspection only; core `fuzzerllm` does not require it):
 
 ```bash
-uv venv --python 3.12 .venv
-uv pip install --python .venv/bin/python -e ".[dev]"
+uv pip install -e ".[atheris]"
 ```
 
-## CLI
+Requires Python `>=3.11, <3.14`.
 
-### `atherislitellm fuzz`
+---
 
-Generate, verify, fuzz, and self-heal harnesses for a set of targets.
+## Quickstart
 
-| Flag | Meaning |
-|---|---|
-| `-s`, `--src-dir` | Local source directory to fuzz against. |
-| `-u`, `--url` | Remote target URL (used for context, not runtime scraping). |
-| `-o`, `--output-dir` | Root output directory for run artifacts. |
-| `-r`, `--resume` | Resume a prior run: bare flag picks the latest run dir; pass a run dir or run index to target a specific one. |
-| `-m`, `--model` | Primary model for generation/repair. |
-| `--router-model` | Model used for routing/triage decisions. |
-| `--synth-model` | Model used for harness synthesis. |
-| `--repair-model` | Model used for self-healing repairs. |
-| `--fuzz-seconds` | Per-harness fuzz budget. |
-| `--max-repairs` | Max self-heal repair iterations per harness. |
-| `--limit` | Cap number of targets processed. |
-| `--smell` | Enable code-smell heuristics during introspection. |
-| `--test-threshold` | Minimum verification pass ratio before fuzzing. |
-| `--heuristic-triage` | Use heuristic crash triage instead of LLM triage. |
-| `--max-cost-usd` | Hard cap on total run cost. |
-| `--max-batch-cost-usd` | Per-batch cost cap. |
-| `--visualize` | Emit run visualizations. |
-
-### `atherislitellm view <run_dir>`
-
-Serve the run dashboard.
-
-| Flag | Meaning |
-|---|---|
-| `--host` | Bind host. |
-| `--port` | Bind port. |
-| `--no-open` | Do not auto-open a browser. |
-
-### `atherislitellm doctor`
-
-Diagnose environment and provider configuration.
-
-| Flag | Meaning |
-|---|---|
-| `--ping-endpoint` | Ping a specific endpoint. |
-| `--api-base` | Override API base. |
-
-## Provider routing
-
-Models are addressed as `provider/<model>`:
-
-| Prefix | Behavior |
-|---|---|
-| `nyx/<model>` | Route via NYX provider. |
-| `ananke/<model>` | Route via Ananke, defaulting through `NYX_API_BASE`; use `--direct-ananke` to bypass. |
-| `ollama/<model>` | Local Ollama endpoint. |
-| `nous/<model>` | Nous Research portal. |
-| `openai/<model>` | OpenAI. |
-| `anthropic/<model>` | Anthropic. |
-| `gemini/<model>` | Google Gemini. |
-
-## Output layout
-
-Each target produces a 4-zone directory:
-
-```
-<output>/<target>/
-├── harness/     # generated + repaired harness sources
-├── crashes/     # crash artifacts and reproducers
-├── context/     # introspection data, prompts, traces
-└── metadata/    # tier, cost, run provenance
+### 1. Check Environment & Optional Checkers
+```bash
+fuzzerllm doctor
 ```
 
-Deterministic quality tiers: `GOLD`, `SILVER`, `BRONZE`, `REJECTED`.
+### 2. Rank Targets Deterministically (0 LLM Tokens)
+```bash
+fuzzerllm rank --src-dir ./my-repo --output-dir ./rank-out --all-targets
+```
+Writes `target_ranking.json` and `target_report.md` ranked by `priority_score`.
 
-## Offline Atheris Knowledge Base
+### 3. Generate Static-Verified Harness Bundles
+```bash
+fuzzerllm fuzz --src-dir ./my-repo --output-dir ./output --model nyx/your-model --lang python,c,cpp --all-targets --heuristic-triage
+```
 
-`references/atheris_kb/` ships fully offline:
+Key flags:
+- `--src-dir PATH` or `--url URL` (mutually exclusive)
+- `--output-dir PATH`
+- `--model TEXT` (or `FUZZER_LLM_MODEL` env var)
+- `--lang TEXT` (repeatable or comma-separated: `python,c,cpp,rust,go,js,ts`)
+- `--engine TEXT` (e.g., `libfuzzer`, `aflpp`, `cargo-fuzz`, `libafl`, `testing-f`, `jazzer-js`, `atheris`)
+- `--all-targets` or `--limit INT` (mutually exclusive; exit `2` if both passed)
+- `--min-score FLOAT` (`0.0..100.0`)
+- `--ranking-weights PATH` (YAML/JSON override)
+- `--heuristic-triage` / `--max-repairs INT` / `--max-tokens INT`
+- `-r, --resume` (`last`, `N`, or run directory)
+- `--visualize / --no-visualize`
 
-- 5 rule guides (Atheris API conventions, fuzz entry patterns, seed corpus guidance, etc.).
-- 6 verified runnable golden examples.
+### 4. Inspect Runs in the Web Visualizer
+```bash
+fuzzerllm view --run-dir ./output/run_YYYY-MM-DD_HH-MM-SS
+```
+Provides language filter pills, target ranking table (sortable by `priority_score`, language, complexity), static check step matrix, CKG caller/test `UsageSnippet` previews, and tabbed `harness` / `build.sh` / `run.sh` inspection with copy buttons.
 
-Retrieval is pure-Python BM25 — no network, no embeddings service, no runtime downloads.
+### 5. Run Generated Harnesses Externally
+Each target bundle emits standalone `build.sh` and `run.sh` scripts for you to review and run inside your own containerized or sandboxed fuzzing environment.
+
+---
+
+## Development Verification
+
+```bash
+ruff check src tests
+pytest --cov=fuzzer_llm --cov-fail-under=85 -q tests/
+for f in src/fuzzer_llm/visualizer/static/*.js; do node --check "$f"; done
+fuzzerllm doctor
+```
+
+---
 
 ## License
 
-MITNC-1.0 — see `LICENSE`.
+See [LICENSE](LICENSE) (`MITNC-1.0`).

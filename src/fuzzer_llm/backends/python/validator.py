@@ -1,0 +1,306 @@
+"""Static-only AST validator for Python/Atheris harness specs (11 rules)."""
+
+from __future__ import annotations
+
+import ast
+import re
+from typing import Any
+
+from fuzzer_llm.ir.harness_spec import HarnessSpec
+from fuzzer_llm.ir.static_checks import StaticAuditReport, StaticCheckStep, ValidationIssue
+
+PYTHON_VALID_FDP_METHODS: frozenset[str] = frozenset(
+    {
+        "ConsumeBool",
+        "ConsumeBytes",
+        "ConsumeFloat",
+        "ConsumeFloatInRange",
+        "ConsumeFloatList",
+        "ConsumeFloatListInRange",
+        "ConsumeInt",
+        "ConsumeIntInRange",
+        "ConsumeIntList",
+        "ConsumeIntListInRange",
+        "ConsumeProbability",
+        "ConsumeProbabilityList",
+        "ConsumeRegularFloat",
+        "ConsumeRegularFloatList",
+        "ConsumeString",
+        "ConsumeUInt",
+        "ConsumeUnicode",
+        "ConsumeUnicodeNoSurrogates",
+        "PickValueInList",
+        "buffer",
+        "remaining_bytes",
+    }
+)
+
+FORBIDDEN_EXCEPTIONS: frozenset[str] = frozenset(
+    {
+        "Exception",
+        "BaseException",
+        "AssertionError",
+        "MemoryError",
+        "RecursionError",
+        "SystemExit",
+        "KeyboardInterrupt",
+    }
+)
+
+_FORBIDDEN_SUBSTRINGS = ("subprocess", "os.system", "os.popen", "pip install", "__import__")
+_FORBIDDEN_CALL_NAMES = frozenset({"eval", "exec", "__import__"})
+_FDP_ALIASES = frozenset({"fdp", "data_provider", "provider"})
+_INDENT_SPACE = "    "
+_TARGET_QUAL_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]*$")
+
+
+def _wrap_body(body: str) -> str:
+    indented = "\n".join(
+        (_INDENT_SPACE + line) if line.strip() else "" for line in (body.splitlines() or ["pass"])
+    )
+    return f"def TestOneInput(data: bytes) -> None:\n{indented}\n"
+
+
+def _exception_names(exc_type: ast.expr | None) -> list[str]:
+    if exc_type is None:
+        return []
+    if isinstance(exc_type, ast.Name):
+        return [exc_type.id]
+    if isinstance(exc_type, ast.Attribute):
+        return [exc_type.attr]
+    if isinstance(exc_type, ast.Tuple):
+        names: list[str] = []
+        for elt in exc_type.elts:
+            names.extend(_exception_names(elt))
+        return names
+    return []
+
+
+def _walk_common_rules(
+    tree: ast.AST,
+    target_bare: str,
+    issues: list[ValidationIssue],
+) -> tuple[list[str], bool, bool]:
+    api_calls: list[str] = []
+    calls_target = False
+    has_assertions = False
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assert):
+            has_assertions = True
+
+        if isinstance(node, ast.ExceptHandler):
+            if node.type is None:
+                issues.append(
+                    ValidationIssue(
+                        code="forbidden_exception_swallow",
+                        message="Bare `except:` clause is forbidden.",
+                        line=getattr(node, "lineno", 0),
+                    )
+                )
+            else:
+                for name in _exception_names(node.type):
+                    if name in FORBIDDEN_EXCEPTIONS:
+                        issues.append(
+                            ValidationIssue(
+                                code="forbidden_exception_swallow",
+                                message=f"Swallowing {name!r} is forbidden.",
+                                line=getattr(node, "lineno", 0),
+                            )
+                        )
+
+        if isinstance(node, ast.Call):
+            fn = node.func
+            if isinstance(fn, ast.Name):
+                if fn.id in _FORBIDDEN_CALL_NAMES:
+                    issues.append(
+                        ValidationIssue(
+                            code="forbidden_construct",
+                            message=f"Call to {fn.id}() is forbidden.",
+                            line=getattr(node, "lineno", 0),
+                        )
+                    )
+                if target_bare and fn.id == target_bare:
+                    calls_target = True
+            elif isinstance(fn, ast.Attribute):
+                attr = fn.attr
+                if target_bare and attr == target_bare:
+                    calls_target = True
+                if isinstance(fn.value, ast.Name) and fn.value.id in _FDP_ALIASES:
+                    if attr not in PYTHON_VALID_FDP_METHODS:
+                        issues.append(
+                            ValidationIssue(
+                                code="invalid_fdp_method",
+                                message=f"{fn.value.id}.{attr} is not in PYTHON_VALID_FDP_METHODS.",
+                                line=getattr(node, "lineno", 0),
+                            )
+                        )
+                    else:
+                        api_calls.append(f"{fn.value.id}.{attr}")
+                    if attr.startswith("Consume"):
+                        for arg in [*node.args, *(kw.value for kw in node.keywords)]:
+                            if (
+                                isinstance(arg, ast.Attribute)
+                                and isinstance(arg.value, ast.Name)
+                                and arg.value.id == "sys"
+                                and arg.attr == "maxsize"
+                            ):
+                                issues.append(
+                                    ValidationIssue(
+                                        code="sys_maxsize_abuse",
+                                        message="Passing sys.maxsize to Consume* can hang or OOM.",
+                                        line=getattr(node, "lineno", 0),
+                                    )
+                                )
+                if attr == "patch" and isinstance(fn.value, ast.Name) and fn.value.id in ("mock", "unittest"):
+                    for arg in node.args:
+                        if isinstance(arg, ast.Constant) and isinstance(arg.value, str) and target_bare in arg.value:
+                            issues.append(
+                                ValidationIssue(
+                                    code="patched_target",
+                                    message=f"Mock-patching target {target_bare!r} is forbidden.",
+                                    line=getattr(node, "lineno", 0),
+                                )
+                            )
+
+    return sorted(set(api_calls)), calls_target, has_assertions
+
+
+def validate_python_spec(spec: HarnessSpec) -> StaticAuditReport:
+    """Validate a Python/Atheris HarnessSpec using all 11 static anti-cheat rules."""
+    issues: list[ValidationIssue] = []
+
+    # Rule 4: forbidden expected errors
+    for err in spec.expected_errors:
+        if err in FORBIDDEN_EXCEPTIONS:
+            issues.append(
+                ValidationIssue(
+                    code="forbidden_expected_exception",
+                    message=f"Expected error {err!r} is too broad or fatal.",
+                )
+            )
+
+    # Rule 9: valid extra imports
+    for imp in spec.extra_imports:
+        try:
+            imp_tree = ast.parse(imp.strip())
+        except SyntaxError as exc:
+            issues.append(
+                ValidationIssue(
+                    code="invalid_extra_import",
+                    message=f"Invalid extra import {imp!r}: {exc.msg}",
+                )
+            )
+            continue
+        if len(imp_tree.body) != 1 or not isinstance(imp_tree.body[0], (ast.Import, ast.ImportFrom)):
+            issues.append(
+                ValidationIssue(
+                    code="invalid_extra_import",
+                    message=f"Extra import must be a single import statement: {imp!r}",
+                )
+            )
+
+    # Rule 2: forbidden substrings
+    combined_raw = f"{spec.helper_code}\n{spec.harness_body}"
+    for marker in _FORBIDDEN_SUBSTRINGS:
+        if marker in combined_raw:
+            issues.append(
+                ValidationIssue(
+                    code="forbidden_construct",
+                    message=f"Forbidden construct {marker!r} found in harness code.",
+                )
+            )
+
+    # Rule 1: syntax parse on helper_code and wrapped TestOneInput
+    helper_tree: ast.Module | None = None
+    if spec.helper_code.strip():
+        try:
+            helper_tree = ast.parse(spec.helper_code)
+        except SyntaxError as exc:
+            issues.append(
+                ValidationIssue(
+                    code="syntax_error",
+                    message=f"helper_code syntax error: {exc.msg}",
+                    line=exc.lineno or 0,
+                    column=exc.offset or 0,
+                )
+            )
+
+    wrapped = _wrap_body(spec.harness_body)
+    body_tree: ast.Module | None = None
+    try:
+        body_tree = ast.parse(wrapped)
+    except SyntaxError as exc:
+        issues.append(
+            ValidationIssue(
+                code="syntax_error",
+                message=f"harness_body syntax error: {exc.msg}",
+                line=exc.lineno or 0,
+                column=exc.offset or 0,
+            )
+        )
+
+    target_bare = spec.target_callable.split(".")[-1] if _TARGET_QUAL_RE.match(spec.target_callable) else spec.target_callable
+    api_calls: list[str] = []
+    calls_target = False
+    has_assertions = False
+
+    for tree in (t for t in (helper_tree, body_tree) if t is not None):
+        found_api, called, asserted = _walk_common_rules(tree, target_bare, issues)
+        api_calls.extend(found_api)
+        calls_target = calls_target or called
+        has_assertions = has_assertions or asserted
+
+    # Rule 7: target must be called
+    if body_tree is not None and not calls_target:
+        issues.append(
+            ValidationIssue(
+                code="target_not_called",
+                message=f"Target callable {spec.target_callable!r} is never invoked.",
+            )
+        )
+
+    # Rule 10: custom mutator signature
+    if spec.strategy == "custom_mutator":
+        found_mutator = False
+        if helper_tree is not None:
+            for node in helper_tree.body:
+                if (
+                    isinstance(node, ast.FunctionDef)
+                    and node.name == "CustomMutator"
+                    and len(node.args.args) == 3
+                ):
+                    found_mutator = True
+                    break
+        if not found_mutator:
+            issues.append(
+                ValidationIssue(
+                    code="missing_custom_mutator",
+                    message="strategy='custom_mutator' requires `def CustomMutator(data, max_size, seed)` in helper_code.",
+                )
+            )
+
+    error_count = sum(1 for iss in issues if iss.severity == "error")
+    warning_count = sum(1 for iss in issues if iss.severity == "warning")
+    step = StaticCheckStep(
+        name="python_anti_cheat",
+        status="failed" if error_count else ("warning" if warning_count else "passed"),
+        tool_used="builtin-ast",
+        issues=issues,
+    )
+    overall = "HARNESS_DEFECT" if error_count else ("WARNING_ONLY" if warning_count else "CLEAN")
+    return StaticAuditReport(
+        language=spec.language,
+        engine=spec.engine,
+        overall_status=overall,
+        steps=[step],
+        api_calls=sorted(set(api_calls)),
+        calls_target=calls_target,
+        has_assertions=has_assertions,
+        error_count=error_count,
+        warning_count=warning_count,
+    )
+
+
+def _unused_helper_sentinel(_: Any = None) -> None:
+    return None

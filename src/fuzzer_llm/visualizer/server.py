@@ -28,6 +28,7 @@ logger = logging.getLogger(__name__)
 ARTIFACT_MAX_BYTES = 2 * 1024 * 1024  # 2 MB bound for /api/artifact text reads
 SSE_KEEPALIVE_SECONDS = 15.0
 SSE_QUEUE_TIMEOUT_SECONDS = 1.0
+RUN_ROOT_KEY: web.AppKey[Path] = web.AppKey("run_root_dir", Path)
 
 
 def _safe_resolve_inside(run_root_dir: Path, requested_path: str) -> Path | None:
@@ -78,8 +79,12 @@ def _run_summary(index: int, run: dict[str, Any]) -> dict[str, Any]:
         "index": index,
         "target_id": run.get("target_id"),
         "slug": run.get("slug"),
+        "language": run.get("language") or "python",
         "quality_tier": run.get("quality_tier"),
         "strategy": run.get("strategy"),
+        "priority_score": run.get("priority_score"),
+        "score_breakdown": run.get("score_breakdown"),
+        "static_status": run.get("static_status"),
         "cov_edges": run.get("cov_edges"),
         "has_target_bug": run.get("has_target_bug"),
     }
@@ -158,7 +163,7 @@ async def _sse_events(request: web.Request) -> web.StreamResponse:
 
 async def _api_tabs(request: web.Request) -> web.Response:
     """GET /api/tabs -> compact list built from metadata_index.json runs[]."""
-    run_root_dir: Path = request.app["run_root_dir"]
+    run_root_dir: Path = request.app[RUN_ROOT_KEY]
     data = _load_metadata_index(run_root_dir)
     runs = data.get("runs")
     if not isinstance(runs, list):
@@ -173,7 +178,7 @@ async def _api_tabs(request: web.Request) -> web.Response:
 
 async def _api_filtered(request: web.Request) -> web.Response:
     """GET /api/filtered?page&page_size&q -> paginated filtered_targets."""
-    run_root_dir: Path = request.app["run_root_dir"]
+    run_root_dir: Path = request.app[RUN_ROOT_KEY]
     try:
         page = int(request.query.get("page", "1"))
     except ValueError:
@@ -246,7 +251,7 @@ def _read_text_bounded_sync(path: Path, limit: int) -> str:
 
 async def _api_tab(request: web.Request) -> web.Response:
     """GET /api/tab/{tab_index} -> 1-indexed bundle of a run's artifacts."""
-    run_root_dir: Path = request.app["run_root_dir"]
+    run_root_dir: Path = request.app[RUN_ROOT_KEY]
     try:
         tab_index = int(request.match_info["tab_index"])
     except ValueError:
@@ -263,17 +268,31 @@ async def _api_tab(request: web.Request) -> web.Response:
     slug = str(run.get("slug", ""))
     run_root_resolved = Path(run_root_dir).resolve()
 
-    def _resolve_first(four_zone: str, flat: str) -> Path | None:
-        zone_path = _safe_resolve_inside(run_root_resolved, four_zone)
-        if zone_path is not None and zone_path.exists():
-            return zone_path
-        return _safe_resolve_inside(run_root_resolved, flat)
+    def _resolve_first(*candidates: str) -> Path | None:
+        for rel in candidates:
+            p = _safe_resolve_inside(run_root_resolved, rel)
+            if p is not None and p.is_file():
+                return p
+        return None
 
     trajectory_path = _resolve_first(
         f"{slug}/metadata/{slug}_trajectory.json", f"{slug}_trajectory.json"
     )
     harness_path = _resolve_first(
-        f"{slug}/harness/atheris_harness.py", "harness/atheris_harness.py"
+        f"{slug}/harness/atheris_harness.py",
+        f"{slug}/harness/fuzz_target.py",
+        f"{slug}/harness/fuzz_target.c",
+        f"{slug}/harness/fuzz_target.cc",
+        f"{slug}/harness/fuzz_target.rs",
+        f"{slug}/harness/fuzz_target_test.go",
+        f"{slug}/harness/fuzz_target.js",
+        f"{slug}/harness/fuzz_target.ts",
+        "harness/atheris_harness.py",
+    )
+    build_sh_path = _resolve_first(f"{slug}/harness/build.sh", f"{slug}/build.sh")
+    run_sh_path = _resolve_first(f"{slug}/harness/run.sh", f"{slug}/run.sh")
+    static_checks_path = _resolve_first(
+        f"{slug}/metadata/static_checks.json", f"{slug}/static_checks.json"
     )
     triage_path = _resolve_first(
         f"{slug}/crashes/triage_report.json", "crashes/triage_report.json"
@@ -281,17 +300,15 @@ async def _api_tab(request: web.Request) -> web.Response:
     events_path = _resolve_first(f"{slug}/metadata/events.jsonl", "metadata/events.jsonl")
 
     trajectory = _read_json_file(trajectory_path) if trajectory_path else None
-    harness_source = (
-        await _read_text_bounded(harness_path)
-        if harness_path and harness_path.is_file()
-        else None
-    )
-    triage_report = (
-        _read_json_file(triage_path)
-        if triage_path and triage_path.is_file()
-        else None
-    )
+    harness_source = await _read_text_bounded(harness_path) if harness_path else None
+    build_sh = await _read_text_bounded(build_sh_path) if build_sh_path else None
+    run_sh = await _read_text_bounded(run_sh_path) if run_sh_path else None
+    static_checks = _read_json_file(static_checks_path) if static_checks_path else None
+    triage_report = _read_json_file(triage_path) if triage_path else None
     events = _read_jsonl_lenient(events_path) if events_path else []
+    usage_snippets = (
+        trajectory.get("usage_snippets", []) if isinstance(trajectory, dict) else []
+    )
 
     return web.json_response(
         {
@@ -300,15 +317,33 @@ async def _api_tab(request: web.Request) -> web.Response:
             "trajectory": trajectory,
             "harness": harness_source,
             "harness_code": harness_source,
+            "build_sh": build_sh,
+            "run_sh": run_sh,
+            "static_checks": static_checks,
+            "usage_snippets": usage_snippets,
             "triage_report": triage_report,
             "events": events,
         }
     )
 
 
+async def _api_ranking(request: web.Request) -> web.Response:
+    """GET /api/ranking -> parsed target_ranking.json if present, else []."""
+    run_root_dir: Path = request.app[RUN_ROOT_KEY]
+    ranking_path = run_root_dir / "target_ranking.json"
+    data = _read_json_file(ranking_path) if ranking_path.is_file() else []
+    if isinstance(data, dict) and isinstance(data.get("targets"), list):
+        items = data["targets"]
+    elif isinstance(data, list):
+        items = data
+    else:
+        items = []
+    return web.json_response({"targets": items, "total": len(items)})
+
+
 async def _api_csv(request: web.Request) -> web.Response:
     """GET /api/csv -> rows of pipeline_runs.csv (empty list if missing)."""
-    run_root_dir: Path = request.app["run_root_dir"]
+    run_root_dir: Path = request.app[RUN_ROOT_KEY]
     csv_path = run_root_dir / "pipeline_runs.csv"
     rows: list[dict[str, Any]] = []
     if csv_path.is_file():
@@ -325,7 +360,7 @@ async def _api_csv(request: web.Request) -> web.Response:
 
 async def _api_artifact(request: web.Request) -> web.Response:
     """GET /api/artifact?path= -> bounded text; 403 on traversal escape."""
-    run_root_dir: Path = request.app["run_root_dir"]
+    run_root_dir: Path = request.app[RUN_ROOT_KEY]
     raw_path = request.query.get("path", "")
     if not raw_path:
         return web.Response(status=400, text="missing 'path' query parameter")
@@ -343,11 +378,12 @@ async def _api_artifact(request: web.Request) -> web.Response:
 def create_app(run_root_dir: Path) -> web.Application:
     """Build the aiohttp application rooted at `run_root_dir`."""
     app = web.Application()
-    app["run_root_dir"] = Path(run_root_dir)
+    app[RUN_ROOT_KEY] = Path(run_root_dir)
     app.router.add_get("/", _serve_index)
     app.router.add_get("/static/{filename}", _serve_static)
     app.router.add_get("/api/events", _sse_events)
     app.router.add_get("/api/tabs", _api_tabs)
+    app.router.add_get("/api/ranking", _api_ranking)
     app.router.add_get("/api/filtered", _api_filtered)
     app.router.add_get("/api/tab/{tab_index}", _api_tab)
     app.router.add_get("/api/csv", _api_csv)

@@ -1,1 +1,1 @@
-"""CLI package for AtherisLiteLLM."""
+"""CLI package for FuzzerLLM."""
