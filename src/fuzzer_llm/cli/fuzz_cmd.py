@@ -50,6 +50,8 @@ def _resolve_stage_configs(
     api_base: str | None,
     api_key: str | None,
     heuristic_triage: bool,
+    disable_thinking: bool,
+    reasoning_effort: str | None,
 ) -> dict[str, StageLLMConfig]:
     """Resolve per-stage LLM configs; raise typer.Exit(2) on a missing model."""
     overrides = {"router": router_model, "synthesize": synth_model, "repair": repair_model}
@@ -67,6 +69,8 @@ def _resolve_stage_configs(
                 api_key=api_key,
                 max_tokens=max_tokens,
                 timeout=timeout,
+                disable_thinking=disable_thinking,
+                reasoning_effort=reasoning_effort,
             )
         except ValueError as exc:
             typer.echo(f"fuzz: {exc}", err=True)
@@ -157,6 +161,12 @@ def fuzz_command(
     api_key: str | None = typer.Option(
         None, "--api-key", help="API key for --api-base (overrides FUZZER_LLM_API_KEY)."
     ),
+    disable_thinking: bool = typer.Option(
+        False, "--disable-thinking/--enable-thinking", help="Disable thinking tokens on reasoning-capable OpenAI-compatible servers."
+    ),
+    reasoning_effort: str | None = typer.Option(
+        None, "--reasoning-effort", help="Optional reasoning_effort passed to compatible servers (e.g. low, medium, high)."
+    ),
 ) -> None:
     """Generate, repair, and fuzz FuzzerLLM harnesses for discovered targets."""
     configure_pipeline_logging(level=logging.DEBUG if debug else logging.INFO)
@@ -183,6 +193,8 @@ def fuzz_command(
         api_base=api_base,
         api_key=api_key,
         heuristic_triage=heuristic_triage,
+        disable_thinking=disable_thinking,
+        reasoning_effort=reasoning_effort,
     )
     # Stage configs carry all routing; per-stage LM objects are built lazily
     # inside the pipeline, so no dspy dependency at CLI parse time.

@@ -40,6 +40,8 @@ class StageLLMConfig(BaseModel):
     timeout: int = 300
     temperature: float = 0.1
     is_local: bool = False
+    disable_thinking: bool = False
+    reasoning_effort: str | None = None
 
 
 class SystemEnvironmentConfig(BaseSettings):
@@ -61,6 +63,7 @@ class SystemEnvironmentConfig(BaseSettings):
     gemini_api_key: str | None = None
     atheris_llm_model: str | None = None
     fuzzer_llm_model: str | None = None
+    fuzzer_llm_disable_thinking: bool = False
 
     def resolve_runtime_paths(self) -> dict[str, Path]:
         """Locate prompts/ and references/kb/ relative to the source tree."""
@@ -89,6 +92,8 @@ class SystemEnvironmentConfig(BaseSettings):
         max_tokens: int | None = None,
         timeout: int | None = None,
         temperature: float | None = None,
+        disable_thinking: bool | None = None,
+        reasoning_effort: str | None = None,
     ) -> StageLLMConfig:
         """Resolve a provider-prefixed model string into a StageLLMConfig.
 
@@ -179,6 +184,8 @@ class SystemEnvironmentConfig(BaseSettings):
                 else STAGE_DEFAULT_TEMPERATURES.get(stage, 0.1)
             ),
             is_local=is_local,
+            disable_thinking=(self.fuzzer_llm_disable_thinking if disable_thinking is None else disable_thinking),
+            reasoning_effort=reasoning_effort,
         )
 
     def get_llm_kwargs(self, cfg: StageLLMConfig) -> dict[str, Any]:
@@ -193,6 +200,10 @@ class SystemEnvironmentConfig(BaseSettings):
             kwargs["api_base"] = cfg.api_base
         if cfg.api_key is not None:
             kwargs["api_key"] = cfg.api_key
+        if cfg.disable_thinking is True:
+            kwargs["extra_body"] = {"chat_template_kwargs": {"enable_thinking": False}}
+        if cfg.reasoning_effort is not None:
+            kwargs["reasoning_effort"] = cfg.reasoning_effort
         return kwargs
 
     def build_dspy_lm(self, cfg: StageLLMConfig) -> Any:
@@ -210,6 +221,10 @@ class SystemEnvironmentConfig(BaseSettings):
             kwargs["api_base"] = cfg.api_base
         if cfg.api_key is not None:
             kwargs["api_key"] = cfg.api_key
+        if cfg.disable_thinking is True:
+            kwargs["extra_body"] = {"chat_template_kwargs": {"enable_thinking": False}}
+        if cfg.reasoning_effort is not None:
+            kwargs["reasoning_effort"] = cfg.reasoning_effort
         return dspy.LM(cfg.model, **kwargs)
 
 
