@@ -12,7 +12,7 @@ FIXTURES = Path(__file__).parent / "fixtures" / "multilang"
 def test_discover_all_seven_languages() -> None:
     files = discover_source_files(FIXTURES)
     langs = {f.language for f in files}
-    assert langs == {"python", "c", "cpp", "rust", "go", "js", "ts"}
+    assert langs == {"python", "c", "cpp", "rust", "go", "js", "ts", "kotlin", "swift"}
     assert files == sorted(files, key=lambda f: (f.language, f.rel_path))
 
 

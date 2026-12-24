@@ -485,9 +485,18 @@ def build_ckg(src_dir: Path, files: list[SourceFile]) -> CodeKnowledgeGraph:
         except OSError:
             continue
         file_lines_map[sf.rel_path] = src_bytes.decode("utf-8", errors="replace").splitlines()
-        parser = _get_parser(sf.language, sf.rel_path)
-        tree = parser.parse(src_bytes)
-        syms, calls = _extract_symbols_from_file(sf, src_bytes, tree.root_node)
+        if sf.language == "kotlin":
+            from fuzzer_llm.ingestion.kotlin_ckg import extract_kotlin_symbols
+
+            syms, calls = extract_kotlin_symbols(sf, src_bytes.decode("utf-8", errors="replace"))
+        elif sf.language == "swift":
+            from fuzzer_llm.ingestion.swift_ckg import extract_swift_symbols
+
+            syms, calls = extract_swift_symbols(sf, src_bytes.decode("utf-8", errors="replace"))
+        else:
+            parser = _get_parser(sf.language, sf.rel_path)
+            tree = parser.parse(src_bytes)
+            syms, calls = _extract_symbols_from_file(sf, src_bytes, tree.root_node)
         for sym in syms:
             graph.symbols[sym.target_id] = sym
         all_raw_calls.extend(calls)

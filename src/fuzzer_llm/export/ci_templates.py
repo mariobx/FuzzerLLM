@@ -66,11 +66,16 @@ def _map_language(language: str) -> str:
         return "javascript"
     if normalized in ("python", "rust", "go"):
         return normalized
+    if normalized == "kotlin":
+        return "jvm"
+    if normalized == "swift":
+        return "swift"
     return normalized
 
 
 def _sanitizers(language: str) -> list[str]:
-    if _map_language(language) == "go":
+    m = _map_language(language)
+    if language == "go" and m == "jvm":
         return ["address"]
     return ["address", "undefined"]
 
@@ -90,6 +95,75 @@ def render_gitlab_ci_fuzz_yml(language: str, target_rel_path: str) -> str:
         image=_GITLAB_IMAGE,
         target_rel_path=target_rel_path,
     )
+
+
+def render_cflite_pr_yml(language: str, *, fuzz_seconds: int = 300) -> str:
+    return f"""name: ClusterFuzzLite PR
+on:
+  pull_request:
+jobs:
+  clusterfuzzlite:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Build Fuzzers
+        uses: google/clusterfuzzlite/actions/build_fuzzers@v1
+        with:
+          language: {_map_language(language)}
+          mode: code-change
+          fuzz_seconds: {fuzz_seconds}
+      - name: Run Fuzzers
+        uses: google/clusterfuzzlite/actions/run_fuzzers@v1
+        with:
+          language: {_map_language(language)}
+          mode: code-change
+          fuzz_seconds: {fuzz_seconds}
+"""
+
+
+def render_cflite_batch_yml(language: str, *, fuzz_seconds: int = 1800) -> str:
+    return f"""name: ClusterFuzzLite Batch
+on:
+  schedule:
+    - cron: '0 0 * * 0'
+jobs:
+  clusterfuzzlite:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Build Fuzzers
+        uses: google/clusterfuzzlite/actions/build_fuzzers@v1
+        with:
+          language: {_map_language(language)}
+          mode: batch
+          fuzz_seconds: {fuzz_seconds}
+      - name: Run Fuzzers
+        uses: google/clusterfuzzlite/actions/run_fuzzers@v1
+        with:
+          language: {_map_language(language)}
+          mode: batch
+          fuzz_seconds: {fuzz_seconds}
+"""
+
+
+def render_cflite_coverage_yml(language: str) -> str:
+    return f"""name: ClusterFuzzLite Coverage
+on:
+  schedule:
+    - cron: '0 0 * * 0'
+jobs:
+  clusterfuzzlite:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Build Fuzzers
+        uses: google/clusterfuzzlite/actions/build_fuzzers@v1
+        with:
+          language: {_map_language(language)}
+          mode: coverage
+      - name: Run Fuzzers
+        uses: google/clusterfuzzlite/actions/run_fuzzers@v1
+        with:
+          language: {_map_language(language)}
+          mode: coverage
+"""
 
 
 def write_ci_pack(

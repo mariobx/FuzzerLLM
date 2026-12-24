@@ -44,7 +44,7 @@ from fuzzer_llm.ir.static_checks import StaticAuditReport
 from fuzzer_llm.kb.kb_loader import load_language_kb
 from fuzzer_llm.logging_config import RunMetricsCSVLogger
 from fuzzer_llm.pipeline_events import GLOBAL_EVENT_BUS
-from fuzzer_llm.prompt_loader import parse_llm_json
+from fuzzer_llm.prompt_loader import parse_llm_json, render_prompt
 from fuzzer_llm.system_config import SYSTEM_CONFIG, StageLLMConfig
 from fuzzer_llm.verification.false_crash_guard import check_false_crash_risks
 from fuzzer_llm.verification.oracle_auditor import audit_harness_oracles
@@ -57,7 +57,7 @@ from fuzzer_llm.verification_engine.trajectory_exporter import update_run_metada
 logger = logging.getLogger("fuzzer_llm.multilang_pipeline")
 
 _SLUG_RE = re.compile(r"[^A-Za-z0-9._-]+")
-_VALID_LANGS: frozenset[str] = frozenset({"python", "c", "cpp", "rust", "go", "js", "ts"})
+_VALID_LANGS: frozenset[str] = frozenset({"python", "c", "cpp", "rust", "go", "js", "ts", "kotlin", "swift"})
 
 _LANGUAGE_GUIDANCE: dict[str, str] = {
     "python": (
@@ -82,6 +82,20 @@ _LANGUAGE_GUIDANCE: dict[str, str] = {
         "ConsumeIntegralInRange, ConsumeProbability, ConsumeRandomLengthString, ConsumeRemainingBytes, ConsumeRemainingBytesAsString, "
         "PickValueInArray, remaining_bytes). Never write empty `catch (...) {}`. "
         "`target_import_or_header` must be the relative header path. Always `return 0;`."
+    ),
+    "kotlin": (
+        "language='kotlin', engine='jazzer-jvm'. Write `harness_body` as the body inside `@JvmStatic fun fuzzerTestOneInput(data: FuzzedDataProvider) { ... }`. "
+        "Use only bounded `consume*` methods (consumeBytes, consumeInt, consumeLong, consumeBool, etc.); never block. "
+        "Catch only narrow expected exceptions, never `Throwable` or `RuntimeException`/`Exception`. "
+        "Never use `Runtime.getRuntime().exec`, `ProcessBuilder`, `System.exit`, `!!`, or any process/OS execution. "
+        "`target_import_or_header` must be the relative Kotlin module path. `target_callable` is the real target function invoked inside `harness_body`."
+    ),
+    "swift": (
+        "language='swift', engine='libfuzzer'. Write `harness_body` as the body inside "
+        "`@_cdecl(\"LLVMFuzzerTestOneInput\") public func LLVMFuzzerTestOneInput(_ data: UnsafePointer<UInt8>, _ size: Int) -> CInt { guard size > 0 else { return 0 } ... return 0 }`. "
+        "Always `return 0`; never `try!` or `fatalError`. "
+        "Never use `Process`, `exit`, or any OS/process execution. "
+        "`target_import_or_header` must be the relative Swift module path. `target_callable` is the real target function invoked inside `harness_body`."
     ),
     "rust": (
         "language='rust', engine='cargo-fuzz' (or 'libafl'). Write `harness_body` as the body INSIDE `fuzz_target!(|data: &[u8]| { ... });`. "
@@ -204,6 +218,10 @@ def _default_import_or_header(symbol: SymbolNode, src_dir: Path) -> str:
         return "." if parent in ("", ".") else f"./{parent}"
     if symbol.language in ("js", "ts"):
         return f"./{rel.with_suffix('').as_posix()}"
+    if symbol.language == "kotlin":
+        return rel.stem
+    if symbol.language == "swift":
+        return rel.parts[0] if len(rel.parts) > 1 else rel.stem
     return rel.stem
 
 
@@ -382,7 +400,8 @@ def _build_schema_hint(backend: LanguageBackend, engine: str, default_header: st
         '- "dict_tokens": list[str] (short grammar/protocol tokens for fuzz.dict)\n'
         '- "max_len": int (16..1048576, default 4096)\n\n'
         f"Language rules ({symbol.language}): {lang_guide}\n"
-        f"Allowed FuzzedDataProvider/API methods: {allowed_api}\n"
+        f"Allowed FuzzedDataProvider/API methods: {allowed_api}\n\n"
+        + render_prompt("02_harness_synthesis.md", {"language": symbol.language, "engine": engine, "language_guidance": lang_guide, "allowed_api_methods": allowed_api})
     )
 
 
@@ -479,7 +498,7 @@ def _synthesize_spec(
             fixer,
             broken_output=raw_out[:4000],
             validation_error=err or "invalid JSON",
-            stage_instructions=instructions_text,
+            stage_instructions=render_prompt("03_schema_self_correction.md", {"validation_error": err or "invalid JSON"}) + "\n\n" + instructions_text,
         )
     except Exception as exc:  # noqa: BLE001
         return None, err, f"Schema correction LM call failed: {exc}"
@@ -554,7 +573,8 @@ def _repair_spec(
     )
     instructions_text = (
         _build_schema_hint(backend, engine, default_header, symbol)
-        + "\nRepair rules: Fix EVERY error listed in static_diagnostics while keeping the target callable call, "
+        + render_prompt("04_harness_repair.md", {"language": symbol.language, "engine": engine}) + "\n\n"
+        + "Repair rules: Fix EVERY error listed in static_diagnostics while keeping the target callable call, "
         "API calls, and narrow expected_errors intact. Never suppress errors with broad catches.\n"
         + (f"\nTarget constraints & oracle:\n{extra_context}\n" if extra_context else "")
         + cycle_note

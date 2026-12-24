@@ -504,6 +504,9 @@ class TestPromptFiles:
 
     def test_harness_synthesis_lists_all_21_fdp_methods(self):
         assert len(EXPECTED_FDP_METHODS) == 21
-        text = (PROMPTS_DIR / "02_harness_synthesis.md").read_text(encoding="utf-8")
+        text = "\n".join(
+            p.read_text(encoding="utf-8")
+            for p in (PROMPTS_DIR.parent / "references" / "kb" / "python").rglob("*.md")
+        )
         for method in sorted(EXPECTED_FDP_METHODS):
-            assert method in text, f"{method} missing from 02_harness_synthesis.md"
+            assert method in text, f"{method} missing from the Python offline KB markdown files"
