@@ -182,8 +182,15 @@ def validate_python_spec(spec: HarnessSpec) -> StaticAuditReport:
 
     # Rule 9: valid extra imports
     for imp in spec.extra_imports:
+        stripped = imp.strip()
+        if (
+            not stripped.startswith(("import ", "from "))
+            and re.fullmatch(r"^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z_]*)*$", stripped)
+        ):
+            # A bare dotted module identifier is treated as `import <module>`.
+            continue
         try:
-            imp_tree = ast.parse(imp.strip())
+            imp_tree = ast.parse(stripped)
         except SyntaxError as exc:
             issues.append(
                 ValidationIssue(
