@@ -77,6 +77,14 @@ class _BaseCCppBackend:
             std_flag = "-std=c++17" if self.language == "cpp" else "-std=c11"
             include_flags: list[str] = []
             hdr_path = (src_dir / spec.target_import_or_header).resolve()
+            if not hdr_path.is_file() and spec.target_import_or_header:
+                matches = [
+                    m
+                    for m in src_dir.rglob(Path(spec.target_import_or_header).name)
+                    if ".git" not in m.parts
+                ]
+                if matches:
+                    hdr_path = matches[0].resolve()
             if hdr_path.parent.is_dir() and hdr_path.parent != src_dir.resolve():
                 include_flags.extend(["-I", str(hdr_path.parent)])
             include_flags.extend(["-I", str(src_dir)])
