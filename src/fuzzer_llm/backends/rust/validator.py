@@ -1,4 +1,4 @@
-"""Static-only tree-sitter-rust validator (9 rules, zero cargo/build.rs execution)."""
+"""Static-only tree-sitter-rust validator (12 rules, zero cargo/build.rs execution)."""
 
 from __future__ import annotations
 
@@ -213,6 +213,114 @@ def _extract_rust_api_calls(code: str) -> list[str]:
     return sorted(found & RUST_ALLOWED_API)
 
 
+def _rust_check_balanced_delimiters(code: str) -> list[ValidationIssue]:
+    """Detect unbalanced braces/parens/brackets outside strings, comments, raw strings, and char literals."""
+    issues: list[ValidationIssue] = []
+    stack: list[str] = []
+    pairs = {"}": "{", ")": "(", "]": "["}
+    i = 0
+    n = len(code)
+    line = 1
+    while i < n:
+        ch = code[i]
+        if ch == "\n":
+            line += 1
+            i += 1
+            continue
+        # Line comment
+        if ch == "/" and i + 1 < n and code[i + 1] == "/":
+            while i < n and code[i] != "\n":
+                i += 1
+            continue
+        # Block comment
+        if ch == "/" and i + 1 < n and code[i + 1] == "*":
+            i += 2
+            while i + 1 < n and not (code[i] == "*" and code[i + 1] == "/"):
+                if code[i] == "\n":
+                    line += 1
+                i += 1
+            i += 2
+            continue
+        # Raw string literal: r"..." or r#"..."#
+        if ch == "r" and i + 1 < n and code[i + 1] in ('"', "#"):
+            j = i + 1
+            while j < n and code[j] == "#":
+                j += 1
+            if j < n and code[j] == '"':
+                hashes = j - (i + 1)
+                close_seq = '"' + "#" * hashes
+                end = code.find(close_seq, j + 1)
+                if end == -1:
+                    i = n
+                else:
+                    i = end + len(close_seq)
+                continue
+        # Normal string literal
+        if ch == '"':
+            i += 1
+            while i < n and code[i] != '"':
+                if code[i] == "\\" and i + 1 < n:
+                    i += 2
+                else:
+                    if code[i] == "\n":
+                        line += 1
+                    i += 1
+            i += 1
+            continue
+        # Char literal
+        if ch == "'":
+            i += 1
+            while i < n and code[i] != "'":
+                if code[i] == "\\" and i + 1 < n:
+                    i += 2
+                else:
+                    if code[i] == "\n":
+                        line += 1
+                    i += 1
+            i += 1
+            continue
+        if ch in "([{":
+            stack.append(ch)
+        elif ch in ")]}":
+            if not stack or stack[-1] != pairs[ch]:
+                issues.append(
+                    ValidationIssue(
+                        code="unbalanced_delimiters",
+                        message=f"Unbalanced delimiter {ch!r} at line {line}.",
+                        line=line,
+                        column=i + 1,
+                    )
+                )
+                stack.clear()
+            else:
+                stack.pop()
+        i += 1
+    if stack:
+        issues.append(
+            ValidationIssue(
+                code="unbalanced_delimiters",
+                message=f"Unclosed delimiter {stack[-1]!r} at end of input.",
+                line=line,
+                column=n,
+            )
+        )
+    return issues
+
+
+def _rust_check_stub_body(code: str) -> list[ValidationIssue]:
+    """Flag todo!(), unimplemented!(), or panic!() placeholder bodies."""
+    issues: list[ValidationIssue] = []
+    for m in re.finditer(r"\b(?:todo|unimplemented|panic)\s*!\s*\(\s*\)", code):
+        issues.append(
+            ValidationIssue(
+                code="stub_harness_body",
+                message="Stub harness body detected (todo!/unimplemented!/panic!()).",
+                line=code.count("\n", 0, m.start()) + 1,
+            )
+        )
+    return issues
+
+
 def validate_rust_code(
     spec: HarnessSpec,
     emitted_code: str,
@@ -220,7 +328,7 @@ def validate_rust_code(
     symbol_has_unsafe: bool = False,
     cargo_toml: str | None = None,
 ) -> StaticAuditReport:
-    """Run all 9 static rules for Rust cargo-fuzz / LibAFL harnesses."""
+    """Run all 12 static rules for Rust cargo-fuzz / LibAFL harnesses."""
     is_libafl = spec.engine == "libafl"
     parse_issues = _rust_parse_issues(emitted_code)
     issues: list[ValidationIssue] = []
@@ -377,6 +485,21 @@ def validate_rust_code(
                 code="rust_unsandboxed_fs_write",
                 message="`fs::write` outside a sandboxed temp dir can mutate the host filesystem.",
                 severity="warning",
+            )
+        )
+
+    # 10. Unbalanced delimiters
+    issues.extend(_rust_check_balanced_delimiters(emitted_code))
+
+    # 11. Stub harness body
+    issues.extend(_rust_check_stub_body(emitted_code))
+
+    # 12. Arbitrary/Unstructured import check
+    if re.search(r"\b(?:Arbitrary|Unstructured)\b", emitted_code) and "arbitrary" not in emitted_code:
+        issues.append(
+            ValidationIssue(
+                code="missing_arbitrary_import",
+                message="Harness uses Arbitrary/Unstructured but does not import `arbitrary`.",
             )
         )
 

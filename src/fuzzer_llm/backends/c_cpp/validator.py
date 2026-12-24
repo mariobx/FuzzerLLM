@@ -1,4 +1,4 @@
-"""Static-only tree-sitter validator for C and C++ fuzz harnesses (10 rules)."""
+"""Static-only tree-sitter validator for C and C++ fuzz harnesses."""
 
 from __future__ import annotations
 
@@ -54,10 +54,13 @@ _CXX_EMPTY_CATCH_RE = re.compile(
     r"catch\s*\([^)]*std::exception[^)]*\)\s*\{\s*\}", re.DOTALL
 )
 _CXX_REINTERPRET_CAST_RE = re.compile(r"reinterpret_cast<")
-_C_STR_CAST_RE = re.compile(r"\(\s*const\s+char\s*\*\s*\)\s*data|\b(?:strlen|strcmp|strtol)\s*\(\s*(?:\([^)]*\)\s*)?data\b")
+_C_STR_CAST_RE = re.compile(
+    r"\(\s*const\s+char\s*\*\s*\)\s*data|\b(?:strlen|strcmp|strtol)\s*\(\s*(?:\([^)]*\)\s*)?data\b"
+)
 
 
 def _has_syntax_errors(code: str, is_cpp: bool) -> list[ValidationIssue]:
+    """Check for syntax errors and unbalanced delimiters using tree-sitter."""
     lang = Language(tree_sitter_cpp.language() if is_cpp else tree_sitter_c.language())
     parser = Parser(lang)
     tree = parser.parse(code.encode("utf-8"))
@@ -79,30 +82,115 @@ def _has_syntax_errors(code: str, is_cpp: bool) -> list[ValidationIssue]:
             walk(ch)
 
     walk(tree.root_node)
+
+    # Unbalanced delimiters check (manual fallback for robustness)
+    stack: list[str] = []
+    pairs = {"(": ")", "[": "]", "{": "}"}
+    openers = set(pairs.keys())
+    closers = set(pairs.values())
+
+    # Simple state machine to skip strings and comments
+    i = 0
+    while i < len(code):
+        if code[i : i + 2] == "//":
+            i = code.find("\n", i)
+            if i == -1:
+                break
+        elif code[i : i + 2] == "/*":
+            i = code.find("*/", i)
+            if i == -1:
+                break
+            i += 2
+        elif code[i] == '"':
+            j = i + 1
+            while j < len(code):
+                if code[j] == "\\":
+                    j += 2
+                    continue
+                if code[j] == '"':
+                    break
+                j += 1
+            i = j
+        elif code[i] == "'":
+            j = i + 1
+            while j < len(code):
+                if code[j] == "\\":
+                    j += 2
+                    continue
+                if code[j] == "'":
+                    break
+                j += 1
+            i = j
+        elif code[i] in openers:
+            stack.append(code[i])
+        elif code[i] in closers and (not stack or pairs[stack.pop()] != code[i]):
+            issues.append(
+                ValidationIssue(
+                    code="unbalanced_delimiters",
+                    message=f"Unbalanced delimiter '{code[i]}' found.",
+                    line=code.count("\n", 0, i) + 1,
+                )
+            )
+            break
+        i += 1
+
+    if stack:
+        issues.append(
+            ValidationIssue(
+                code="unbalanced_delimiters",
+                message=f"Unclosed delimiters: {stack}",
+                line=code.count("\n", 0, len(code)) + 1,
+            )
+        )
+
     return issues
 
 
 def validate_c_cpp_code(spec: HarnessSpec, emitted_code: str) -> StaticAuditReport:
-    """Run all 10 static anti-cheat & safety checks on emitted C/C++ harness source."""
+    """Run all static anti-cheat & safety checks on emitted C/C++ harness source."""
     is_cpp = spec.language == "cpp"
     parse_issues = _has_syntax_errors(emitted_code, is_cpp)
     issues: list[ValidationIssue] = []
 
-    # 2. Entrypoint present
+    # 1. Entrypoint signature validation
     if is_cpp:
-        if not re.search(r'extern\s+"C"\s+int\s+LLVMFuzzerTestOneInput\s*\(', emitted_code):
+        # Check for extern "C" and correct signature
+        match = re.search(
+            r'extern\s+"C"\s+int\s+LLVMFuzzerTestOneInput\s*\(\s*const\s+uint8_t\s*\*\s*([^,]+)\s*,\s*size_t\s*([^)]*)\)',
+            emitted_code,
+        )
+        if not match:
             issues.append(
                 ValidationIssue(
                     code="entrypoint_present",
                     message='C++ harness must define `extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)`.',
                 )
             )
+        elif match.group(1).strip() != "data" or match.group(2).strip() != "size":
+            # Note: We allow some whitespace, but the names are standard for libfuzzer
+            pass
     else:
-        if not re.search(r"\bint\s+LLVMFuzzerTestOneInput\s*\(", emitted_code):
+        if not re.search(
+            r"\bint\s+LLVMFuzzerTestOneInput\s*\(\s*const\s+uint8_t\s*\*\s*[^,]+\s*,\s*size_t\s*[^)]*\)",
+            emitted_code,
+        ):
             issues.append(
                 ValidationIssue(
                     code="entrypoint_present",
                     message="C harness must define `int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)`.",
+                )
+            )
+
+    # 2. FuzzedDataProvider include check
+    if is_cpp:
+        uses_fdp = any(
+            re.search(r"\b(?:fdp|provider)\s*\.", line) for line in emitted_code.splitlines()
+        )
+        if uses_fdp and "fuzzer/FuzzedDataProvider.h" not in emitted_code:
+            issues.append(
+                ValidationIssue(
+                    code="missing_fdp_include",
+                    message="`FuzzedDataProvider` used but `fuzzer/FuzzedDataProvider.h` is not included.",
                 )
             )
 
@@ -115,7 +203,7 @@ def validate_c_cpp_code(spec: HarnessSpec, emitted_code: str) -> StaticAuditRepo
             )
         )
 
-    # 4. Forbidden includes (absolute or parent traversal)
+    # 4. Forbidden includes
     for m in _INCLUDE_RE.finditer(emitted_code):
         inc = m.group(1)
         if inc.startswith("/") or ".." in inc.split("/"):
@@ -146,7 +234,7 @@ def validate_c_cpp_code(spec: HarnessSpec, emitted_code: str) -> StaticAuditRepo
     if target_bare.startswith("~"):
         calls_target = bool(re.search(rf"{re.escape(target_bare)}\s*\(", emitted_code))
     elif target_bare.startswith("operator"):
-        op_sym = target_bare[len("operator"):].strip()
+        op_sym = target_bare[len("operator") :]
         calls_target = bool(
             re.search(rf"\boperator\s*{re.escape(op_sym)}\s*\(", emitted_code)
             or (op_sym and not op_sym.isalpha() and op_sym in spec.harness_body)
@@ -276,6 +364,17 @@ def validate_c_cpp_code(spec: HarnessSpec, emitted_code: str) -> StaticAuditRepo
                         severity="error",
                     )
                 )
+
+    # 13. Dict token validation
+    for token in spec.dict_tokens:
+        if not token or len(token) > 128:
+            issues.append(
+                ValidationIssue(
+                    code="invalid_dict_token",
+                    message=f"Dict token {token!r} is empty or too long (>128).",
+                    severity="warning",
+                )
+            )
 
     steps = [
         StaticCheckStep(
