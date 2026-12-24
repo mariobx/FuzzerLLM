@@ -9,7 +9,7 @@ from pydantic import BaseModel
 
 _FALLBACK_PROMPTS: dict[str, str] = {
     "01_target_triage.md": "Analyze the target and classify the vulnerability.",
-    "02_harness_synthesis.md": "Synthesize a fuzzing harness for the target.",
+    "02_harness_synthesis.md": "Synthesize a harness for the target.",
     "03_schema_self_correction.md": "Correct and validate the generated schema.",
     "04_harness_repair.md": "Repair the failing harness and improve coverage.",
 }
@@ -35,6 +35,21 @@ def load_prompt(filename: str, prompts_dir: Path | None = None) -> str:
     if filename in _FALLBACK_PROMPTS:
         return _FALLBACK_PROMPTS[filename]
     raise FileNotFoundError(f"Prompt file not found: {prompt_path}")
+
+
+def render_prompt(
+    filename: str,
+    variables: dict[str, str] | None = None,
+    *,
+    prompts_dir: Path | None = None,
+) -> str:
+    """Load a prompt template and substitute {key} placeholders safely using str.replace."""
+    text = load_prompt(filename, prompts_dir)
+    if not variables:
+        return text
+    for key, value in variables.items():
+        text = text.replace(f"{{{key}}}", str(value))
+    return text
 
 
 def build_schema_system_prompt(filename: str, model_cls: type[BaseModel], prompts_dir: Path | None = None) -> str:

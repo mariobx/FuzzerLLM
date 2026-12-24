@@ -10,6 +10,8 @@ _LANG_MAP: dict[str, str] = {
     "go": "go",
     "js": "javascript",
     "ts": "javascript",
+    "kotlin": "jvm",
+    "swift": "swift",
 }
 
 _DOCKER_SUFFIX: dict[str, str] = {
@@ -18,6 +20,8 @@ _DOCKER_SUFFIX: dict[str, str] = {
     "rust": "-rust",
     "go": "-go",
     "javascript": "-javascript",
+    "jvm": "-jvm",
+    "swift": "-swift",
 }
 
 
@@ -33,7 +37,7 @@ def render_project_yaml(
 ) -> str:
     """Render a project.yaml string for OSS-Fuzz integration."""
     lang = _resolve_lang(language)
-    sanitizers = ["address"] if lang == "go" else ["address", "undefined"]
+    sanitizers = ["address"] if lang in ("go", "jvm") else ["address", "undefined"]
     sanitizers_yaml = "\n".join(f"  - {s}" for s in sanitizers)
     lines: list[str] = [
         "# Auto-generated OSS-Fuzz project.yaml scaffold (static-only, no execution)",
@@ -123,14 +127,33 @@ def render_oss_fuzz_build_sh(
             f"    {target_rel_path} \\",
             f"    $OUT/{target_name}",
         ]
+    elif lang == "jvm":
+        lines += [
+            f"# Compile Kotlin/JVM fuzz target: {target_name}",
+            f"kotlinc {target_rel_path} -cp \"$JAZZER_API_PATH\" -d $OUT/{target_name}.jar",
+            f"cat <<'WRAP' > $OUT/{target_name}",
+            "#!/bin/bash",
+            "this_dir=$(dirname \"$0\")",
+            "LD_LIBRARY_PATH=\"$JVM_LD_LIBRARY_PATH\":$this_dir \\",
+            f"$this_dir/jazzer_driver --agent_path=$this_dir/jazzer_agent_deploy.jar --cp=$this_dir/{target_name}.jar --target_class={target_name} \"$@\"",
+            "WRAP",
+            f"chmod +x $OUT/{target_name}",
+        ]
+    elif lang == "swift":
+        lines += [
+            f"# Build Swift fuzz target: {target_name}",
+            "precompile_swift",
+            "swift build -c release $SWIFTFLAGS",
+            f"cp .build/release/{target_name} $OUT/{target_name}",
+        ]
     else:
         lines.append(f"# Unknown language '{lang}' — add custom build steps here.")
 
     lines += [
         "",
         "# Optional dictionary and seed corpus",
-        "[ -f fuzz.dict ] && cp fuzz.dict $OUT/.dict",
-        "[ -d seeds ] && zip -j $OUT/_seed_corpus.zip seeds/*",
+        f"[ -f fuzz.dict ] && cp fuzz.dict $OUT/{target_name}.dict",
+        f"[ -d seeds ] && zip -j $OUT/{target_name}_seed_corpus.zip seeds/*",
         "",
     ]
     return "\n".join(lines)

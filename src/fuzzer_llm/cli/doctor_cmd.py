@@ -10,9 +10,9 @@ from typing import Any
 
 import typer
 
-_EXPECTED_KB_SUBDIRS = ("python", "c_cpp", "rust", "go", "js_ts")
-_EXPECTED_BACKENDS = ("c", "cpp", "go", "js", "python", "rust", "ts")
-_OPTIONAL_TOOLS = ("ruff", "mypy", "clang", "clang++", "gofmt", "node", "tsc")
+_EXPECTED_KB_SUBDIRS = ("python", "c_cpp", "rust", "go", "js_ts", "kotlin", "swift")
+_EXPECTED_BACKENDS = ("c", "cpp", "go", "js", "kotlin", "python", "rust", "swift", "ts")
+_OPTIONAL_TOOLS = ("ruff", "mypy", "clang", "clang++", "gofmt", "node", "tsc", "kotlinc", "swiftc")
 
 _PROMPT_FILENAMES = (
     "01_target_triage.md",
@@ -83,7 +83,7 @@ def _check_knowledge_base() -> dict[str, Any]:
         except Exception as exc:  # noqa: BLE001
             return {"name": "knowledge_base", "ok": False, "detail": f"{sub} unreadable: {exc}"}
     ok = all(n >= 1 for n in counts.values()) and counts.get("python", 0) >= 11
-    detail = "offline KB subdirs (5/5): " + ", ".join(f"{k}={v}" for k, v in counts.items())
+    detail = f"offline KB subdirs ({len(counts)}/{len(_EXPECTED_KB_SUBDIRS)}): " + ", ".join(f"{k}={v}" for k, v in counts.items())
     return {"name": "knowledge_base", "ok": ok, "detail": detail}
 
 
@@ -98,7 +98,7 @@ def _check_backends() -> dict[str, Any]:
     return {
         "name": "backends",
         "ok": not missing,
-        "detail": f"{len(registered)}/7 registered: {', '.join(registered)}"
+        "detail": f"{len(registered)}/{len(_EXPECTED_BACKENDS)} registered: {', '.join(registered)}"
         + (f"; missing={missing}" if missing else ""),
     }
 

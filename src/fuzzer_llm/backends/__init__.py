@@ -6,8 +6,10 @@ def load_all_backends() -> list[str]:
     from fuzzer_llm.backends.c_cpp import CFuzzBackend, CppFuzzBackend
     from fuzzer_llm.backends.go import GoFuzzBackend
     from fuzzer_llm.backends.js_ts import JsFuzzBackend, TsFuzzBackend
+    from fuzzer_llm.backends.kotlin import KotlinFuzzBackend
     from fuzzer_llm.backends.python import PythonAtherisBackend
     from fuzzer_llm.backends.rust import RustFuzzBackend
+    from fuzzer_llm.backends.swift import SwiftFuzzBackend
 
     existing = set(list_languages())
     for backend in (
@@ -18,6 +20,8 @@ def load_all_backends() -> list[str]:
         GoFuzzBackend(),
         JsFuzzBackend(),
         TsFuzzBackend(),
+        KotlinFuzzBackend(),
+        SwiftFuzzBackend(),
     ):
         if backend.language not in existing:
             register_backend(backend)

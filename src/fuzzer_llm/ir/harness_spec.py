@@ -13,7 +13,7 @@ __all__ = [
     "SeedInputSpec",
 ]
 
-LanguageId = Literal["python", "c", "cpp", "rust", "go", "js", "ts"]
+LanguageId = Literal["python", "c", "cpp", "rust", "go", "js", "ts", "kotlin", "swift"]
 FuzzStrategy = Literal[
     "stateless_function",
     "stateful_object",

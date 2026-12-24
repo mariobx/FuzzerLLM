@@ -14,7 +14,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-LanguageId = Literal["python", "c", "cpp", "rust", "go", "js", "ts"]
+LanguageId = Literal["python", "c", "cpp", "rust", "go", "js", "ts", "kotlin", "swift"]
 
 EXTENSION_TO_LANGUAGE: dict[str, LanguageId] = {
     ".py": "python",
@@ -36,6 +36,9 @@ EXTENSION_TO_LANGUAGE: dict[str, LanguageId] = {
     ".mts": "ts",
     ".cts": "ts",
     ".tsx": "ts",
+    ".kt": "kotlin",
+    ".kts": "kotlin",
+    ".swift": "swift",
 }
 
 SKIP_DIRS = frozenset(
@@ -56,6 +59,9 @@ SKIP_DIRS = frozenset(
         "fuzz",
         "crashes",
         ".archive",
+        "DerivedData",
+        ".gradle",
+        ".build",
     }
 )
 
@@ -97,7 +103,7 @@ def is_test_path(rel_posix: str) -> bool:
 
     # Path segments that denote test/example/doc trees.
     if any(
-        seg in {"tests", "test", "__tests__", "spec", "benches", "examples", "example", "docs", "doc"}
+        seg.lower() in {"tests", "test", "__tests__", "spec", "benches", "examples", "example", "docs", "doc"}
         for seg in segments
     ):
         return True
@@ -113,7 +119,13 @@ def is_test_path(rel_posix: str) -> bool:
     # *.test.{js,ts,jsx,tsx} and *.spec.{js,ts,jsx,tsx}
     if re.fullmatch(r".*\.test\.(js|ts|jsx|tsx)", name):
         return True
-    return bool(re.fullmatch(r".*\.spec\.(js|ts|jsx|tsx)", name))
+    if re.fullmatch(r".*\.spec\.(js|ts|jsx|tsx)", name):
+        return True
+
+    # Kotlin/Swift test files
+    if re.fullmatch(r".*(Tests?|Spec)\.kt", name):
+        return True
+    return bool(re.fullmatch(r".*Tests?\.swift", name))
 
 
 def discover_source_files(

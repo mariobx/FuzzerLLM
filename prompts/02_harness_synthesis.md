@@ -1,24 +1,38 @@
-Emit exactly one JSON object conforming to the AtherisHarnessSpec schema:
+Language-agnostic HarnessSpec v2.0 synthesis prompt
 
+You are an expert fuzzing engineer. Your task is to generate a HarnessSpec v2.0 for a target.
+
+HarnessSpec v2.0 Fields:
+- schema_version: "2.0"
 - target_id: stable identifier for the target
+- language: target language id ({language})
+- engine: fuzzing engine id ({engine})
 - is_fuzzable: boolean
 - ineligibility_reason: string or null
-- strategy: one of stateless_function, stateful_class, file_io_sandbox, async_coroutine, mock_isolated, custom_mutator
-- target_import_module: import path for the module defining the target (e.g. "mypkg.mod")
-- target_callable: callable name relative to target_import_module (e.g. "parse_record" or "MyParser.parse")
-- class_name: class name if the target is a method, else null
-- extra_imports: list of additional import statements required by the harness
-- mock_targets: list of dependency symbols to mock (never the target callable itself)
-- expected_exceptions: list of narrow exception types the target is allowed to raise; never include Exception, BaseException, AssertionError, MemoryError, RecursionError, SystemExit, or KeyboardInterrupt
-- helper_code: helper functions/classes the harness needs, WITHOUT outer atheris.Setup/atheris.Fuzz boilerplate and WITHOUT def TestOneInput(data: bytes):
-- test_one_input_body: the body of TestOneInput after the fdp signature line, WITHOUT outer atheris.Setup/atheris.Fuzz boilerplate and WITHOUT def TestOneInput(data: bytes):
-- invariants: list of short human descriptions of asserted properties
-- seed_inputs: list of objects with shape {"name": "...", "content_utf8": "..." or null, "content_hex": "..." or null}
-- dict_tokens: list of optional libFuzzer dictionary token strings
-- max_len: integer maximum input length
+- strategy: one of stateless_function, stateful_object, file_io_sandbox, async_coroutine, mock_isolated, custom_mutator
+- target_import_or_header: module, package, crate, or relative header path defining the target
+- target_callable: callable or method name invoked inside harness_body
+- container_type: class/struct/object name if target is a method, else null
+- extra_imports: list of additional import/include statements (no absolute or .. paths)
+- expected_errors: list of narrow domain error types only (never broad catch-all base exceptions, errors, or panics)
+- helper_code: optional helper definitions WITHOUT outer entrypoint boilerplate
+- harness_body: inner body executed per fuzz input (must consume fuzz input AND invoke target_callable), WITHOUT outer entrypoint boilerplate
+- invariants: list of concrete property assertions (round-trip, idempotence, bounds, determinism); never tautologies
+- seed_inputs: list of objects {"name": "...", "content_utf8": "..." or null, "content_hex": "..." or null}
+- dict_tokens: list of short grammar/protocol dictionary token strings
+- max_len: integer maximum input length (16..1048576)
 
-Allowed FuzzedDataProvider methods (exactly these 21): ConsumeBool, ConsumeBytes, ConsumeFloat, ConsumeFloatInRange, ConsumeFloatList, ConsumeFloatListInRange, ConsumeInt, ConsumeIntInRange, ConsumeIntList, ConsumeIntListInRange, ConsumeProbability, ConsumeProbabilityList, ConsumeRegularFloat, ConsumeRegularFloatList, ConsumeString, ConsumeUInt, ConsumeUnicode, ConsumeUnicodeNoSurrogates, PickValueInList, buffer, remaining_bytes.
+Language rules ({language}): {language_guidance}
 
-Forbidden patterns: pip install, subprocess, os.system, eval, exec, time.sleep, sys.maxsize, mocking the target callable, bare except:, except Exception: pass.
+Allowed fuzz-input API methods: {allowed_api_methods}
 
-Expected exceptions must be narrow (e.g. ValueError, OSError, TimeoutError, ConnectionError). Bound all loops, iterations, and generated sizes. Invariants must be real property assertions, e.g. round-trip, idempotence, or structural postconditions; never assert that a fuzz target never fails.
+Forbidden patterns:
+- spawning shell or OS commands
+- dynamic code eval/exec
+- deleting arbitrary files
+- infinite loops or unbounded sleeps
+- mocking the target callable itself
+- broad catch-all or panic swallowing
+- hardcoded constant inputs
+
+End with: Return ONLY a single valid JSON object with no prose and no markdown code fences.

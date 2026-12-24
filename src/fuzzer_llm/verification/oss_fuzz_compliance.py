@@ -22,6 +22,8 @@ Language = Literal[
     "go",
     "js",
     "ts",
+    "kotlin",
+    "swift",
 ]
 
 _REQUIRED_PROJECT_FIELDS = (
@@ -40,6 +42,8 @@ _HARNESS_RULES: dict[str, tuple[str, ...]] = {
     "go": ("func Fuzz", "*testing.F"),
     "js": ("fuzz",),
     "ts": ("fuzz",),
+    "kotlin": ("@JvmStatic", "fuzzerTestOneInput"),
+    "swift": ('@_cdecl("LLVMFuzzerTestOneInput")', "LLVMFuzzerTestOneInput"),
 }
 
 
@@ -67,9 +71,11 @@ def _read(path: Path) -> str:
 
 
 def _missing_fields(text: str, fields: tuple[str, ...]) -> list[str]:
-    pattern = "|".join(re.escape(field) for field in fields)
-    present = re.search(pattern, text) is not None
-    return [] if present else list(fields)
+    return [
+        field
+        for field in fields
+        if re.search(rf"^\s*{re.escape(field)}\s*:", text, re.MULTILINE) is None
+    ]
 
 
 def _primary_file(bundle_dir: Path, language: str) -> Path | None:
@@ -84,6 +90,10 @@ def _primary_file(bundle_dir: Path, language: str) -> Path | None:
         candidates = ["harness.rs"]
     elif language in ("js", "ts"):
         candidates = ["harness.js", "harness.ts"]
+    elif language == "kotlin":
+        candidates = ["FuzzTarget.kt", "harness.kt"]
+    elif language == "swift":
+        candidates = ["FuzzTarget.swift", "harness.swift"]
 
     for name in candidates:
         path = bundle_dir / name
@@ -91,7 +101,7 @@ def _primary_file(bundle_dir: Path, language: str) -> Path | None:
             return path
 
     for path in sorted(bundle_dir.rglob("*")):
-        if path.is_file() and path.suffix in {".c", ".cpp", ".cc", ".py"}:
+        if path.is_file() and path.suffix in {".c", ".cpp", ".cc", ".py", ".kt", ".swift"}:
             return path
     return None
 
@@ -204,6 +214,20 @@ def validate_oss_fuzz_bundle(
                     "oss_fuzz/build.sh",
                     "MISSING_GO_ENTRY",
                     "build.sh must reference compile_native_go_fuzzer.",
+                )
+        elif language == "kotlin":
+            if "jazzer_driver" not in build_text:
+                add_error(
+                    "oss_fuzz/build.sh",
+                    "MISSING_JAZZER_DRIVER",
+                    "build.sh must reference jazzer_driver.",
+                )
+        elif language == "swift":
+            if "swift build" not in build_text:
+                add_error(
+                    "oss_fuzz/build.sh",
+                    "MISSING_SWIFT_BUILD",
+                    "build.sh must reference swift build.",
                 )
         else:
             if "$OUT" not in build_text:
