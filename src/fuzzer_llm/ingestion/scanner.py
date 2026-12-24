@@ -8,8 +8,9 @@ network access is performed.
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Literal, Sequence
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -109,10 +110,7 @@ def is_test_path(rel_posix: str) -> bool:
     # *.test.{js,ts,jsx,tsx} and *.spec.{js,ts,jsx,tsx}
     if re.fullmatch(r".*\.test\.(js|ts|jsx|tsx)", name):
         return True
-    if re.fullmatch(r".*\.spec\.(js|ts|jsx|tsx)", name):
-        return True
-
-    return False
+    return bool(re.fullmatch(r".*\.spec\.(js|ts|jsx|tsx)", name))
 
 
 def discover_source_files(

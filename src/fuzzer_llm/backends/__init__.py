@@ -1,10 +1,10 @@
-from .base import EmittedFile, LanguageBackend, register_backend, get_backend, list_languages, clear_registry
+from .base import EmittedFile, LanguageBackend, clear_registry, get_backend, list_languages, register_backend
 
 __all__ = [
     "EmittedFile",
     "LanguageBackend",
-    "register_backend",
+    "clear_registry",
     "get_backend",
     "list_languages",
-    "clear_registry",
+    "register_backend",
 ]

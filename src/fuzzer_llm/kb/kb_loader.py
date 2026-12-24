@@ -220,4 +220,4 @@ class KnowledgeBase:
 
 def load_language_kb(kb_subdir: str, kb_root: Path | None = None) -> KnowledgeBase:
     """Load the bundled knowledge base for a single language subdir."""
-    return KnowledgeBase(kb_root / kb_subdir)
+    return KnowledgeBase(resolve_kb_root(kb_root) / kb_subdir, kb_subdir=kb_subdir)

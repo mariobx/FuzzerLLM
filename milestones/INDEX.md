@@ -126,8 +126,8 @@ flowchart TD
 | ID | File | Scope | Status |
 |---|---|---|---|
 | `M12` | [`M12_archive_rename_static_core.md`](M12_archive_rename_static_core.md) | Rename to `fuzzerllm`/`src/fuzzer_llm/`, make `atheris` optional, bump `max_tokens=6144`, strip all target execution | `[x]` |
-| `M13` | [`M13_multilang_ckg_and_target_ranking.md`](M13_multilang_ckg_and_target_ranking.md) | Multi-language `tree-sitter` CKG + caller/test usage mining + 0-token hard-rejecter + `priority_score` ranker + `--all-targets` | `[ ]` |
-| `M14` | [`M14_ir_backends_static_engine_and_bundles.md`](M14_ir_backends_static_engine_and_bundles.md) | `HarnessSpec` IR, `LanguageBackend` registry, per-lang offline KB loader, static-only repair loop, portable bundle exporter | `[ ]` |
+| `M13` | [`M13_multilang_ckg_and_target_ranking.md`](M13_multilang_ckg_and_target_ranking.md) | Multi-language `tree-sitter` CKG + caller/test usage mining + 0-token hard-rejecter + `priority_score` ranker + `--all-targets` | `[x]` |
+| `M14` | [`M14_ir_backends_static_engine_and_bundles.md`](M14_ir_backends_static_engine_and_bundles.md) | `HarnessSpec` IR, `LanguageBackend` registry, per-lang offline KB loader, static-only repair loop, portable bundle exporter | `[x]` |
 | `M15` | [`M15_python_static_backend.md`](M15_python_static_backend.md) | Python/Atheris static-only backend (11 AST rules, 21 FDP methods, deduped imports, `build.sh`/`run.sh`) | `[ ]` |
 | `M16` | [`M16_c_cpp_backend.md`](M16_c_cpp_backend.md) | C/C++ backend (`libFuzzer`/`AFL++`, ASan/UBSan, 16 verified LLVM `FuzzedDataProvider` methods, `clang -fsyntax-only`) | `[ ]` |
 | `M17` | [`M17_rust_backend.md`](M17_rust_backend.md) | Rust backend (`cargo-fuzz`/`arbitrary` + `LibAFL` scaffold, pure `tree-sitter-rust` static checks, zero `build.rs` exec) | `[ ]` |

@@ -3,13 +3,14 @@ from __future__ import annotations
 import hashlib
 import json
 from typing import Literal
-from pydantic import BaseModel
+
+from pydantic import BaseModel, Field
 
 __all__ = [
-    "LanguageId",
     "FuzzStrategy",
-    "SeedInputSpec",
     "HarnessSpec",
+    "LanguageId",
+    "SeedInputSpec",
 ]
 
 LanguageId = Literal["python", "c", "cpp", "rust", "go", "js", "ts"]

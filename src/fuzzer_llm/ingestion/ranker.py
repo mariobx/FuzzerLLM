@@ -23,12 +23,12 @@ except ImportError:  # pragma: no cover - depends on environment
 
 
 __all__ = [
-    "RankingWeights",
     "RankedTarget",
+    "RankingWeights",
     "load_ranking_weights",
-    "score_symbol",
     "rank_symbols",
     "render_target_report_md",
+    "score_symbol",
     "write_ranking_outputs",
 ]
 
@@ -126,7 +126,7 @@ def load_ranking_weights(path: Path | None) -> RankingWeights:
     else:
         try:
             data = yaml.safe_load(text)
-        except Exception:
+        except yaml.YAMLError:
             data = json.loads(text)
 
     if not data:

@@ -83,14 +83,14 @@ def check_hard_reject(symbol: Any, caller_count: int = 0) -> str | None:
     if '__name__ == "__main__"' in source:
         return "entrypoint_main"
 
-    # 4. Dunder trivial / trivial getter/setter.
+    # 4. Dunder trivial / trivial 1-line getter/setter.
+    loc = getattr(symbol, "loc", 0)
     if name in _DUNDER_TRIVIAL:
         return "dunder_trivial"
-    if _GETTER_SETTER_RE.search(source):
+    if loc <= 3 and _GETTER_SETTER_RE.search(source):
         return "dunder_trivial"
 
     # 5. Too small.
-    loc = getattr(symbol, "loc", 0)
     complexity = getattr(symbol, "complexity_proxy", 0)
     if loc < 3 and complexity < 2:
         return "too_small"
@@ -100,9 +100,12 @@ def check_hard_reject(symbol: Any, caller_count: int = 0) -> str | None:
         return "server_loop"
 
     # 7. Private, uncalled, non-parser symbols.
-    if not getattr(symbol, "is_exported", False) and caller_count == 0:
-        if not _PARSER_TOKENS.search(name):
-            return "private_uncalled"
+    if (
+        not getattr(symbol, "is_exported", False)
+        and caller_count == 0
+        and not _PARSER_TOKENS.search(name)
+    ):
+        return "private_uncalled"
 
     # 8. Generated or migration code.
     if (
@@ -123,9 +126,10 @@ def filter_symbols(
     rejected: list[RejectedTarget] = []
 
     for symbol in symbols:
+        tid = _as_str(getattr(symbol, "target_id", ""))
         name = _as_str(getattr(symbol, "name", ""))
         caller_count = sum(
-            1 for _, callee in call_edges if _as_str(callee) == name
+            1 for _, callee in call_edges if _as_str(callee) in (tid, name)
         )
 
         reason = check_hard_reject(symbol, caller_count)
