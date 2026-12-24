@@ -79,6 +79,54 @@ def _split_go_params(raw: str) -> list[tuple[str, str]]:
     return out
 
 
+def _split_top_level_args(args_str: str) -> list[str]:
+    """Split `a, b, c` on top-level commas, honoring (), [], {} and "..." / `...` strings.
+
+    `\"` inside a double-quoted string is treated as an escaped quote, not a delimiter.
+    """
+    args: list[str] = []
+    depth = 0
+    current: list[str] = []
+    i = 0
+    n = len(args_str)
+    while i < n:
+        ch = args_str[i]
+        if ch in "([{":
+            depth += 1
+            current.append(ch)
+        elif ch in ")]}":
+            depth -= 1
+            current.append(ch)
+        elif ch == '"':
+            current.append(ch)
+            i += 1
+            while i < n and args_str[i] != '"':
+                if args_str[i] == "\\":
+                    current.append(args_str[i + 1])
+                    i += 1
+                else:
+                    current.append(args_str[i])
+                i += 1
+            current.append('"')
+        elif ch == "`":
+            current.append(ch)
+            i += 1
+            while i < n and args_str[i] != "`":
+                current.append(args_str[i])
+                i += 1
+            current.append("`")
+        elif ch == "," and depth == 0:
+            args.append("".join(current))
+            current = []
+        else:
+            current.append(ch)
+        i += 1
+    trailing = "".join(current).strip()
+    if trailing:
+        args.append(trailing)
+    return args
+
+
 def validate_go_code(spec: HarnessSpec, emitted_code: str) -> StaticAuditReport:
     """Run all 9 static rules for Go `testing.F` harnesses."""
     parse_issues = _go_parse_issues(emitted_code)
@@ -178,7 +226,7 @@ def validate_go_code(spec: HarnessSpec, emitted_code: str) -> StaticAuditReport:
     if fuzz_params:
         for add_m in _ADD_RE.finditer(emitted_code):
             args_str = add_m.group(1).strip()
-            arg_count = len([a for a in args_str.split(",") if a.strip()]) if args_str else 0
+            arg_count = len(_split_top_level_args(args_str)) if args_str else 0
             if arg_count != len(fuzz_params):
                 issues.append(
                     ValidationIssue(
