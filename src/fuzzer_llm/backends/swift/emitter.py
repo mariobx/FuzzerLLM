@@ -28,7 +28,7 @@ def render_swift_source(spec: HarnessSpec) -> str:
     body = textwrap.indent(textwrap.dedent(spec.harness_body), "    ")
 
     # Check if last non-empty line is return 0 to avoid duplication
-    body_lines = [l for l in body.splitlines() if l.strip()]
+    body_lines = [line for line in body.splitlines() if line.strip()]
     if body_lines and body_lines[-1].strip() == "return 0":
         body_content = body
     else:

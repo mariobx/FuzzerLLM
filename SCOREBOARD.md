@@ -78,3 +78,16 @@ All `M41`–`M58` modules, tests, and wiring patches were authored and self-fixe
   - `picohttpparser` (`--html-report --ci-pack --export-sarif`): `oss_fuzz_compliance.json` **`{"compliant": true, "issues": []}`**, plus `checksums.json`, `reproduce.md`, `.github/workflows/clusterfuzzlite.yml`, `report.html`, `pico.sarif`
 - **Live CLI verification:** `fuzzerllm audit` (`audit_pico.sarif`) and `fuzzerllm diff` (Markdown table comparing `pico` vs `cjson`) both verified live.
 - **M60 Final Gate:** `ruff check src tests` clean · **`337 passed in 9.50s`, `86.27%` coverage** · `node --check` clean (4 JS modules) · `fuzzerllm doctor` `8/8 [OK]` · wheel `133` files (`25` KB) · all grep audits `CLEAN`.
+
+## Round 11–12 (`M116`–`M120`) — Full 9-Language × 2-Machine Live Sweep (Incl. Kotlin & Swift)
+
+Added pure-Kotlin (`kotlin-semver`) and pure-Swift (`tinycsv`) OSS parser repos alongside all 7 core languages (36 targets total, `--disable-thinking --heuristic-triage --limit 2`). Live Kotlin testing surfaced and fixed `corpus_deduper.py` handling `content_utf8=None`.
+
+| Model | Targets | GOLD | SILVER | BRONZE | REJECTED | Zero-Error | Avg Q (P1–P4) | Key Highlights |
+|---|---:|---:|---:|---:|---:|---:|---:|---|
+| **`ornith` (35B MoE A3B)** | 18 | **12** | 1 | 2 | 3 | **15/18 (83.3%)** | **86.1** | `kotlin-semver` **2/2 GOLD (92.5, 0-rep)**, `godotenv` 2/2 GOLD (90.0), `json5` 2/2 GOLD (90.0), `ts` 2/2 GOLD (95.0), `rust-semver` 2/2 GOLD (85.0), `tomli` 1G+1S (92.5), `tinycsv` 2/2 BRONZE (77.5) |
+| **`gemma-4-26B-A4B-it` (26B MoE A4B)** | 18 | **12** | 3 | 2 | 1 | **17/18 (94.4%)** | **88.3** | `ts` **2/2 GOLD (100.0, 0-rep)**, `kotlin-semver` **2/2 GOLD (92.5)**, `godotenv` 2/2 GOLD (90.0), `json5` 2/2 GOLD (90.0), `rust-semver` 2/2 GOLD (75.0), `tomli` 2/2 SILVER (95.0), `jsmn` 1G+1S (85.0), `simpleini` 1G (100.0)+1R, `tinycsv` 2/2 BRONZE (80.0) |
+
+- **Aggregate (36 targets, 9 languages × 2 local model endpoints):** **`24/36` GOLD (`66.7%`) · `28/36` GOLD+SILVER (`77.8%`) · `32/36` zero-error (`88.9%`) · Avg Q `87.2/100`**
+- **Perfect `4/4` GOLD languages across both endpoints:** Kotlin (`92.5`), Go (`90.0`), JS (`90.0`), TS (`97.5`), Rust (`80.0`).
+- **`M120a` & `M120` Gate:** PEP 561 `py.typed`, `__version__ = "0.4.0a1"`, strict Ruff (`E,F,I,UP,B,SIM`) clean, `ARCHITECTURE.md`, `pipeline_reporting.py` + `pipeline_helpers.py` extracted (`multilang_pipeline.py` `993 -> 765` LOC), `384 passed`, `87%` coverage.

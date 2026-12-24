@@ -102,7 +102,7 @@ def validate_kotlin_code(spec: HarnessSpec, emitted_code: str) -> StaticAuditRep
     # 2. Forbidden Regexes
     regex_issues = []
     for pattern in FORBIDDEN_REGEXES:
-        for match in re.finditer(pattern, emitted_code):
+        for _ in re.finditer(pattern, emitted_code):
             regex_issues.append(ValidationIssue(
                 code="kotlin_forbidden_call",
                 severity="error",
@@ -131,7 +131,7 @@ def validate_kotlin_code(spec: HarnessSpec, emitted_code: str) -> StaticAuditRep
     # 4. Unbounded Allocation
     alloc_issues = []
     alloc_pattern = r"(?:ByteArray|Array)\s*\(\s*(?:data|fdp|provider)\.consumeInt\(\s*\)\s*\)"
-    for match in re.finditer(alloc_pattern, emitted_code):
+    for _ in re.finditer(alloc_pattern, emitted_code):
         alloc_issues.append(ValidationIssue(
             code="kotlin_unbounded_array_alloc",
             severity="error",

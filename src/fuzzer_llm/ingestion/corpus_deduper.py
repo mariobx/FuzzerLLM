@@ -15,7 +15,7 @@ def _raw_bytes(entry: dict[str, Any]) -> bytes:
     content_hex = entry.get("content_hex")
     if content_hex:
         return bytes.fromhex(content_hex)
-    content_utf8 = entry.get("content_utf8", "")
+    content_utf8 = entry.get("content_utf8") or ""
     return content_utf8.encode("utf-8")
 
 

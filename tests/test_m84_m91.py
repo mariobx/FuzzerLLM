@@ -69,19 +69,19 @@ def test_render_aflpp_mutators():
     assert "afl_custom_fuzz" in c_mut
 
 
-def test_build_and_write_grammar_automaton():
+def test_build_and_write_grammar_automaton(tmp_path: Path):
     g = extract_grammar_from_source(SRC, language="c", target_id="http")
     auto = build_grammar_automaton(g)
     assert auto["format"] == "gramatron-lite-v1"
     assert 0 in auto["states"]
     assert 1 in auto["states"]
     assert auto["transitions"]
-    out = write_grammar_automaton(g, Path(__file__).parent / "g.json")
+    out = write_grammar_automaton(g, tmp_path / "g.json")
     data = json.loads(Path(out).read_text())
     assert data is not None
 
 
-def test_build_structured_dict():
+def test_build_structured_dict(tmp_path: Path):
     g = extract_grammar_from_source(SRC, language="c", target_id="http")
     lines = build_structured_dict(
         g,
@@ -92,6 +92,6 @@ def test_build_structured_dict():
     assert any("\\x00" in ln for ln in lines)
     assert not any(ln.endswith('""') for ln in lines)
     assert not any("x" * 60 in ln for ln in lines)
-    out = write_structured_dict(lines, Path(__file__).parent / "fuzz.dict")
+    out = write_structured_dict(lines, tmp_path / "fuzz.dict")
     text = Path(out).read_text(encoding="utf-8")
     assert text is not None

@@ -240,7 +240,7 @@ def validate_c_cpp_code(spec: HarnessSpec, emitted_code: str) -> StaticAuditRepo
                     severity="warning",
                 )
             )
-        for m in _CXX_EMPTY_CATCH_RE.finditer(emitted_code):
+        for _ in _CXX_EMPTY_CATCH_RE.finditer(emitted_code):
             issues.append(
                 ValidationIssue(
                     code="cpp_empty_std_exception_catch",

@@ -31,7 +31,9 @@ def _free_port():
 def test_event_bus_subscribe_emit_unsubscribe():
     bus = PipelineEventBus()
     received = []
-    cb = lambda event: received.append(event)
+
+    def cb(event):
+        received.append(event)
     bus.subscribe(cb)
     bus.emit("stage_done", target_id="t1", slug="s1", stage="1a", payload={"ok": True})
     assert len(received) == 1

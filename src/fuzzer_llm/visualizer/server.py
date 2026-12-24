@@ -11,6 +11,7 @@ Design notes:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import csv
 import json
 import logging
@@ -156,10 +157,8 @@ async def _sse_events(request: web.Request) -> web.StreamResponse:
         logger.info("SSE client disconnected gracefully (cancelled)")
     finally:
         GLOBAL_EVENT_BUS.unsubscribe_queue(queue)
-        try:
+        with contextlib.suppress(ConnectionResetError, RuntimeError, OSError):
             await resp.write_eof()
-        except (ConnectionResetError, RuntimeError, OSError):
-            pass
     return resp
 
 

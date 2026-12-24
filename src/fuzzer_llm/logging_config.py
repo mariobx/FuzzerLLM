@@ -69,7 +69,7 @@ class RunMetricsCSVLogger:
         self._rows: dict[str, dict[str, str]] = {}
         self.csv_path.parent.mkdir(parents=True, exist_ok=True)
         if self.csv_path.exists():
-            with open(self.csv_path, "r", encoding="utf-8", newline="") as f:
+            with open(self.csv_path, encoding="utf-8", newline="") as f:
                 reader = csv.DictReader(f)
                 for row in reader:
                     target_id = row.get("target_id", "")

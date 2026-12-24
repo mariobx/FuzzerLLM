@@ -107,9 +107,10 @@ def test_kotlin_validator_rules() -> None:
         engine="jazzer-jvm",
         target_import_or_header="UrlParser",
         target_callable="parseKeyValues",
-        harness_body="catch (e: Throwable) {}",
+        harness_body="parseKeyValues(data.consumeRemainingAsString())",
         invariants=["no crash"],
         seed_inputs=[],
+        expected_errors=["Throwable"],
     )
     assert backend.validate_spec(bad_err_spec).error_count >= 1
 

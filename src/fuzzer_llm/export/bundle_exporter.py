@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -34,10 +35,8 @@ def _write_bytes_atomic(path: Path, data: bytes, executable: bool = False) -> No
             fh.write(data)
         os.replace(tmp_path, path)
     except BaseException:
-        try:
+        with contextlib.suppress(OSError):
             os.unlink(tmp_path)
-        except OSError:
-            pass
         raise
     os.chmod(path, 0o755 if executable else 0o644)
 

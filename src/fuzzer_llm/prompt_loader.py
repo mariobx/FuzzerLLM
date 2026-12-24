@@ -91,7 +91,7 @@ def parse_llm_json(raw_text: str) -> Any:
     try:
         result = json.loads(cleaned)
     except RecursionError:
-        raise ValueError("Malformed deeply nested JSON")
+        raise ValueError("Malformed deeply nested JSON") from None
     except ValueError:
         # Try to extract JSON from the text
         idx = cleaned.find("{")
@@ -101,7 +101,7 @@ def parse_llm_json(raw_text: str) -> Any:
             try:
                 result, _ = json.JSONDecoder().raw_decode(cleaned[idx:])
             except RecursionError:
-                raise ValueError("Malformed deeply nested JSON")
+                raise ValueError("Malformed deeply nested JSON") from None
             except ValueError:
                 # Try json_repair as last resort
                 candidate = cleaned[idx:]
@@ -112,7 +112,7 @@ def parse_llm_json(raw_text: str) -> Any:
                 except (ValueError, TypeError, RecursionError) as exc:
                     raise ValueError("Could not parse JSON") from exc
         else:
-            raise ValueError("No JSON object or array found in response")
+            raise ValueError("No JSON object or array found in response") from None
 
     # Unwrap single-element list containing a dict
     if isinstance(result, list) and len(result) == 1 and isinstance(result[0], dict):

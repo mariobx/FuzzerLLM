@@ -24,6 +24,8 @@ FuzzerLLM **never** executes target code or generated harnesses during scanning,
 | **Rust** | `cargo-fuzz` + `arbitrary` | `libafl` (scaffold) | `tree-sitter-rust` + `tomllib` (zero `cargo`/`rustc` exec) | `references/kb/rust/` |
 | **Go** | `testing-f` | — | `tree-sitter-go`, optional `gofmt -e` | `references/kb/go/` |
 | **JavaScript / TypeScript** | `jazzer-js` | — | `tree-sitter-javascript`/`typescript`, optional `node --check` / `tsc --noEmit` | `references/kb/js_ts/` |
+| **Kotlin** | `jazzer-jvm` | — | pure-Python parser, optional `kotlinc` | `references/kb/kotlin/` |
+| **Swift** | `libfuzzer` | — | pure-Python parser, optional `swiftc -frontend -parse` | `references/kb/swift/` |
 
 All offline KB packs and prompt templates are bundled inside the wheel under `fuzzer_llm/_bundled_data/` — no network fetching occurs at runtime.
 
@@ -67,8 +69,12 @@ Key flags:
 - `--src-dir PATH` or `--url URL` (mutually exclusive)
 - `--output-dir PATH`
 - `--model TEXT` (or `FUZZER_LLM_MODEL` env var)
-- `--lang TEXT` (repeatable or comma-separated: `python,c,cpp,rust,go,js,ts`)
-- `--engine TEXT` (e.g., `libfuzzer`, `aflpp`, `cargo-fuzz`, `libafl`, `testing-f`, `jazzer-js`, `atheris`)
+- `--lang TEXT` (repeatable or comma-separated: `python,c,cpp,rust,go,js,ts,kotlin,swift`)
+- `--reasoning-effort` / `--disable-thinking` (control model reasoning)
+- `--oracle-mode` (strict verification path)
+- `--html-report` (generate an HTML run report)
+- `--ci-pack` / `--export-sarif` (CI packaging and SARIF export)
+- `--engine TEXT` (e.g., `libfuzzer`, `aflpp`, `cargo-fuzz`, `libafl`, `testing-f`, `jazzer-js`, `jazzer-jvm`, `atheris`)
 - `--all-targets` or `--limit INT` (mutually exclusive; exit `2` if both passed)
 - `--min-score FLOAT` (`0.0..100.0`)
 - `--ranking-weights PATH` (YAML/JSON override)
@@ -84,6 +90,19 @@ Provides language filter pills, target ranking table (sortable by `priority_scor
 
 ### 5. Run Generated Harnesses Externally
 Each target bundle emits standalone `build.sh` and `run.sh` scripts for you to review and run inside your own containerized or sandboxed fuzzing environment.
+
+---
+
+## Additional CLI Subcommands
+
+Beyond `fuzz`, `fuzzerllm` exposes focused subcommands:
+
+- `fuzzerllm triage` — parse, deduplicate, and report crash stack traces (JSON + Markdown).
+- `fuzzerllm oss-fuzz-export` — export runs in the OSS-Fuzz bundle format.
+- `fuzzerllm audit` — audit a prior run's harnesses and static-check results.
+- `fuzzerllm diff` — diff two run directories to compare harness output.
+
+The canonical package map (module → responsibility, `py.typed` PEP 561) lives in [`src/fuzzer_llm/ARCHITECTURE.md`](src/fuzzer_llm/ARCHITECTURE.md).
 
 ---
 

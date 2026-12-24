@@ -175,6 +175,17 @@ flowchart TD
 | `M58` | [`M58_tests_m56_m57.md`](M58_tests_m56_m57.md) | Integration tests for HTML report, OSS-Fuzz compliance & CLI (`test_m56_m57.py`, NYX built) | `[x]` |
 | `M59` | — | Round 10 live sweep (`pico`, `cjson`, `httparse` `q=100.0`, `gjson`, `audit`, `diff`, `compliant: true`) | `[x]` |
 | `M60` | — | 60-milestone capstone gate: `337 passed`, `86.27%` cov, `ruff`, `JS`, `doctor`, wheel `133` files, audits `CLEAN` | `[x]` |
+| `M61`–`M66` | [`M61_prompt_triage_agnostic.md`](M61_prompt_triage_agnostic.md) .. [`M66_prompt_tests.md`](M66_prompt_tests.md) | Language-agnostic prompts (`01..04*.md`), `render_prompt()`, `prompt_loader.py` & `test_m61_m66.py` | `[x]` |
+| `M67`–`M74` | [`M67_kotlin_swift_ir_scanner_ckg.md`](M67_kotlin_swift_ir_scanner_ckg.md) .. [`M74_kotlin_swift_tests.md`](M74_kotlin_swift_tests.md) | Kotlin (`jazzer-jvm`) & Swift (`libfuzzer`) backends, pure-Python CKG, KBs, fixtures, OSS-Fuzz compliance & tests | `[x]` |
+| `M75`–`M83` | [`M75_focus_python.md`](M75_focus_python.md) .. [`M83_focus_swift.md`](M83_focus_swift.md) | Dedicated deep static validator hardening across all 9 languages (Python, C, C++, Rust, Go, JS, TS, Kotlin, Swift) | `[x]` |
+| `M84`–`M91` | [`M84_grammar_extractor.md`](M84_grammar_extractor.md) .. [`M88_grammar_dict.md`](M88_grammar_dict.md) | Grammar extractor, LPM proto schema/stub, AFL++ custom mutators, Gramatron automaton, structured dict & `test_m84_m91.py` | `[x]` |
+| `M92`–`M98` | — | Crash stack parser, LCS deduper, Markdown/ClusterFuzz reports, `fuzzerllm triage` CLI & `test_m92_m98.py` | `[x]` |
+| `M99`–`M104` | — | Directed call-graph distances, bypass hints, stateful API sequence graph, AFLGo/LibAFL export & `test_m99_m104.py` | `[x]` |
+| `M105`–`M110` | — | `fuzzerllm oss-fuzz-export` CLI, ClusterFuzzLite PR/batch/coverage CI templates, `build.sh` linter, build indexers & `test_m105_m110.py` | `[x]` |
+| `M111`–`M114` | — | Visualizer `/api/compliance`, `/api/summary`, Kotlin/Swift resolution, zero-`innerHTML` `insights.js`, CSS badges & `test_m111_m114.py` | `[x]` |
+| `M116`–`M119` | — | Round 11–12 cross-machine 9-language live sweep (`kotlin-semver`, `tinycsv` + 7 core repos) & `corpus_deduper` `None` fix | `[x]` |
+| `M120a` | [`M120a_structure_and_code_quality_cleanup.md`](M120a_structure_and_code_quality_cleanup.md) | Pre-triage `src/fuzzer_llm/` cleanup (`py.typed`, `__version__` sync, strict Ruff `E,F,I,UP,B,SIM`, legacy-vs-canonical docs, `ARCHITECTURE.md`, `pipeline_reporting.py`, `pipeline_helpers.py`) | `[x]` |
+| `M120` | — | Final host triage & 120-milestone capstone gate (`384 passed`, `87%` cov, strict Ruff, JS, `doctor`, wheel, grep audits) | `[x]` |
 
 ---
 

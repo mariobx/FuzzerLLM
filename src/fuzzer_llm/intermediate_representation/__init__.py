@@ -1,4 +1,9 @@
-"""Intermediate representation for atheris-llm fuzz harness generation.
+"""Intermediate representation for FuzzerLLM fuzz harness generation.
+
+LEGACY (Python-only v1 IR). This module is the original v1 intermediate
+representation and is superseded by :mod:`fuzzer_llm.ir`, which is the
+canonical IR for new code. Prefer ``fuzzer_llm.ir`` when writing new code;
+keep this package only for compatibility with existing v1 consumers.
 
 Public surface:
     - AtherisHarnessSpec / SeedInputSpec / FuzzStrategy: the declarative harness spec.
