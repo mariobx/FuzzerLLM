@@ -22,3 +22,14 @@ Live tracking of static-only harness generation across real OSS parser repos (`/
 | 3–5 | `b0e79f7` | `nyx/MiMo-V2.6-Distill-Qwen-9B` (9B laptop) | 3 | 1 | 1 | 0 | 1 | 1 | 1 | ~377s | Proved small 9B laptop model achieves **`tomli` GOLD**, **`rust-semver` SILVER (0-rep)**; `jsmn` hit pre-`M26` wrapper brace bug; NYX `godotenv` truncated at slow `13 tok/s` |
 | 6 | `dde4ce2` | `unsloth/cascade` (`--disable-thinking`) | 7 | 5 | 1 | 0 | 1 | 3 | 3 | 48.1s | **`6/7` (`85.7%`) GOLD+SILVER across ALL 7 OSS repos!** `cjson`/`inih`/`tomli`/`rust-semver`/`godotenv` **GOLD**, `jsmn` **SILVER** (`null_termination_warning`); only `json5` failed on duplicate `import { parse }` -> opened `M28` |
 | 6 | `dde4ce2` | `unsloth/flint` (`--disable-thinking`) | 1 | 0 | 0 | 0 | 1 | 0 | 0 | 158s | Ignored `chat_template_kwargs.enable_thinking=false` and truncated at `max_tokens=4096` (stopped early to avoid wasting GPU time) |
+| **7 (Final)** | `M28` | **`unsloth/qwen4`** | **8** | **8** | **0** | **0** | **0** | **7** | **1** | **12.5s** | **100% GOLD (`8/8`) across ALL 7 languages (`cjson`, `jsmn`, `inih`, `tomli`, `rust-semver`, `godotenv`, `json5`, `uri_parser.ts`)** |
+| **7 (Final)** | `M28` | **`unsloth/muse`** | **8** | **8** | **0** | **0** | **0** | **6** | **2** | **67.7s** | **100% GOLD (`8/8`) across ALL 7 languages** (incl. `inih` C++ `INIReader.GetBoolean`!) |
+| **7 (Final)** | `M28` | **`unsloth/cascade`** | **8** | **7** | **1** | **0** | **0** | **5** | **3** | **39.7s** | **100% CLEAN (`7 GOLD + 1 SILVER`, `0` errors) across ALL 7 languages!** |
+| **7 (Final)** | `M28` | **`unsloth/ornith`** | **8** | **7** | **0** | **0** | **1** | **6** | **1** | **16.0s** | **`7/8` GOLD (`6/8` 0-rep)** — `cjson`/`jsmn`/`tomli`/`rust-semver`/`godotenv`/`json5`/`fixtures-ts` all GOLD; `inih` C++ 1 err |
+
+## Final R7 Aggregate (4 Distinct Local Model Families × All 7 Languages)
+- **Total targets**: `32` (`cjson`, `jsmn`, `inih`, `tomli`, `rust-semver`, `godotenv`, `json5`, `fixtures-ts`)
+- **Static CLEAN (`0` errors, `0` warnings)**: **`31 / 32` (`96.9%`)**
+- **GOLD**: **`30 / 32` (`93.8%`)**
+- **First-Pass (`0` repairs)**: **`24 / 32` (`75.0%`)**
+- **Progression**: R2 `2/12` (`16.7%` GOLD) → R3 `M25` `12/14` (`85.7%`) → R4–R5 `M26`–`M27` (`qwen4` `7/7`, `cascade` `6/7`) → **R7 `M28` `30/32` (`93.8%` GOLD, `96.9%` CLEAN across 4 distinct model families!)**
