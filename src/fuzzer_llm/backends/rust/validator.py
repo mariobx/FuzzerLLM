@@ -159,7 +159,7 @@ def validate_rust_code(
         )
 
     # 4b. cargo-fuzz crate path
-    if not is_libafl and "crate::" in emitted_code:
+    if not is_libafl and bool(re.search(r"\bcrate::", emitted_code)):
         issues.append(
             ValidationIssue(
                 code="cargo_fuzz_crate_path",
