@@ -413,7 +413,7 @@ git branch --show-current | grep -q '^feat/dspy-verified-pipeline$'
 
 ---
 
-### [ ] M1: Core Package Skeleton, Config, Prompts, Logging & Cost Tracker
+### [x] M1: Core Package Skeleton, Config, Prompts, Logging & Cost Tracker
 **Mode:** Subagent A + Subagent B in parallel (disjoint files), then Lead integrates & verifies.
 
 **Tasks:**
@@ -467,7 +467,7 @@ git branch --show-current | grep -q '^feat/dspy-verified-pipeline$'
 
 ---
 
-### [ ] M2: Offline Atheris Knowledge Base & Pure-Python BM25 Retriever
+### [x] M2: Offline Atheris Knowledge Base & Pure-Python BM25 Retriever
 **Mode:** Subagent A + Subagent B in parallel, then Lead verifies all 6 golden example harnesses compile & dry-run cleanly with real `atheris`.
 
 **Tasks:**
@@ -504,7 +504,7 @@ git branch --show-current | grep -q '^feat/dspy-verified-pipeline$'
 
 ---
 
-### [ ] M3: Stage 1a Target Discovery, Context Extraction, Test & Smell Filters
+### [x] M3: Stage 1a Target Discovery, Context Extraction, Test & Smell Filters
 **Mode:** Subagent A + Subagent B in parallel, then Lead integrates & writes tests.
 
 **Tasks:**
@@ -537,7 +537,7 @@ git branch --show-current | grep -q '^feat/dspy-verified-pipeline$'
 
 ---
 
-### [ ] M4: Stage 1b DSPy Target Triage & Strategy Router
+### [x] M4: Stage 1b DSPy Target Triage & Strategy Router
 **Mode:** Single Subagent (1 module + 1 test) OR Lead + Subagent A.
 
 **Tasks:**
@@ -567,7 +567,7 @@ git branch --show-current | grep -q '^feat/dspy-verified-pipeline$'
 
 ---
 
-### [ ] M5: Stage 2 & 3 Hybrid `AtherisHarnessSpec` IR, AST Validator, Emitter & DSPy Synthesizer
+### [x] M5: Stage 2 & 3 Hybrid `AtherisHarnessSpec` IR, AST Validator, Emitter & DSPy Synthesizer
 **Mode:** Subagent A + Subagent B in parallel (disjoint files), then Lead writes synthesizer wiring + tests.
 
 **Tasks:**
@@ -625,7 +625,7 @@ git branch --show-current | grep -q '^feat/dspy-verified-pipeline$'
 
 ---
 
-### [ ] M6: Stage 4 Preflight Executability Gate & Anti-Weakening Regression Guard
+### [x] M6: Stage 4 Preflight Executability Gate & Anti-Weakening Regression Guard
 **Mode:** Subagent A + Subagent B in parallel, then Lead runs real live `atheris` tests.
 
 **Tasks:**
@@ -663,7 +663,7 @@ git branch --show-current | grep -q '^feat/dspy-verified-pipeline$'
 
 ---
 
-### [ ] M7: Stage 5 Cycle-Aware Self-Healing Repair Loop
+### [x] M7: Stage 5 Cycle-Aware Self-Healing Repair Loop
 **Mode:** Subagent A (repair module + loop), then Lead writes tests.
 
 **Tasks:**
@@ -698,7 +698,7 @@ git branch --show-current | grep -q '^feat/dspy-verified-pipeline$'
 
 ---
 
-### [ ] M8: Stage 6 Bounded Fuzz Runner, Crash Triage, Quality Exporter & Event Bus
+### [x] M8: Stage 6 Bounded Fuzz Runner, Crash Triage, Quality Exporter & Event Bus
 **Mode:** Subagent A + Subagent B in parallel, then Lead integrates & tests.
 
 **Tasks:**
@@ -729,7 +729,7 @@ git branch --show-current | grep -q '^feat/dspy-verified-pipeline$'
 
 ---
 
-### [ ] M9: Orchestrator, `-r` Resume, Unified Typer CLI & Legacy Removal
+### [x] M9: Orchestrator, `-r` Resume, Unified Typer CLI & Legacy Removal
 **Mode:** Lead + Subagent A (CLI helpers) in disjoint files, then Lead removes legacy `ai_fuzzer/` and verifies full CLI.
 
 **Tasks:**
@@ -763,7 +763,7 @@ git branch --show-current | grep -q '^feat/dspy-verified-pipeline$'
 
 ---
 
-### [ ] M10: Modular `O(1)`-RAM Web Visualizer, Docs & End-to-End Smoke Verification
+### [x] M10: Modular `O(1)`-RAM Web Visualizer, Docs & End-to-End Smoke Verification
 **Mode:** Subagent A (backend server) + Subagent B (modular frontend static assets), then Lead updates `README.md`, wires visualizer tests, and runs final smoke verification.
 
 **Tasks:**
@@ -800,7 +800,7 @@ node --check src/atheris_llm/visualizer/static/app.js
 
 ---
 
-### [ ] M11: Extensive Adversarial, Edge-Case, Resilience & Live 6-Strategy Test Suite
+### [x] M11: Extensive Adversarial, Edge-Case, Resilience & Live 6-Strategy Test Suite
 **Mode:** 2 waves of 2 parallel subagents (`max_concurrent_children: 2`, strictly disjoint test files), then Lead merges, fixes any real bugs uncovered in `src/atheris_llm/`, and runs the coverage gate.
 
 **Hard Anti-Fake-Test Rules (apply to ALL M11 tests):**

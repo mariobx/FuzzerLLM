@@ -1,75 +1,117 @@
-## AtherisLiteLLM:
-This project creates a LLM-assisted Python fuzzing harness generator designed to leverage large language models via LiteLLM to automatically build fuzzing harnesses for target Python functions and classes. It uses Google’s Atheris fuzzing engine to dynamically generate and test code, with the aim of uncovering bugs or vulnerabilities in software. 
+# AtherisLiteLLM v0.3.0
 
-# Workflow:
-  1. Resolve API keys and model configurations.
-  2. Clone repository from URL or verify existing local source directory.
-  3. Discover and parse Python files for target functions and classes.
-  4. (Optional) Filter targets by maintainability index using Radon.
-  5. Concurrently generate harnesses via LiteLLM using extracted code context.
-  6. Save and organize all valid harnesses into a structured, timestamped output directory.
+DSPy-powered, execution-verified, self-healing fuzzing harness generator for Python.
 
-# Arguments:
-  - `-u`, `--url`: Git URL to clone. Defaults to `~/Downloads` if no `--src-dir` is given.
-  - `-s`, `--src-dir`: Path to source directory. If `--url` is provided, it clones into a subdirectory here.
-  - `-o`, `--output-dir`: Destination for generated harnesses and logs.
-  - `-m`, `--model`: LiteLLM model string (e.g. `gemini/gemini-1.5-flash`, `ollama/llama3`).
-  - `-pp`, `--prompts-path`: Path to `prompts.yaml` configuration.
-  - `-p`, `--prompt`: ID of the prompt template to use.
-  - `-k`, `--api-key`: API key string (optional if environment variable exists).
-  - `-e`, `--extra-model-prompts`: Vendor-specific parameters as `key=value` pairs.
-  - `-d`, `-v`, `--verbose`, `--debug`: Enable verbose application logging.
-  - `--litellm_debug_mode`: Enable full LiteLLM request/response dumping. Outputs a massive log file (`litellm_debug.log`) into the specific run directory. Use this ONLY if you need to debug the raw HTTP requests being sent to the LLM.
-  - `-sm`, `--smell`: Filter out low-maintainability code using Radon.
-  - `-w`, `--workers`: Number of concurrent generation threads.
-  - `-tt`, `--test-threshold`: Threshold for filtering out code used for testing to save on tokens (default: `1.1` which disables the filter). Higher values filter less code, lower values filter more.
+## Overview
 
-# Examples:
-  1. **Clone from a URL to default Downloads directory:** \
-  atherislitellm \
-    --url https://github.com/user/repo \
-    --output-dir output_logs \
-    --prompts-path prompts.yaml \
-    --prompt base \
-    --model gemini/gemini-1.5-flash \
-    --api-key YOUR_KEY \
-    --workers 4 \
+`src/atheris_llm/` generates Atheris-based fuzzing harnesses for Python targets through a 6-stage pipeline:
 
-  2. **Clone from a URL into a specific folder with complexity filtering:** \
-  atherislitellm \
-    --url https://github.com/user/repo \
-    --src-dir /home/user/fuzzing_projects \
-    --output-dir output_logs \
-    --prompts-path prompts.yaml \
-    --prompt base \
-    --model openai/gpt-4 \
-    --extra-model-prompts project=my-project \
-    --debug \
-    --smell \
+1. **Introspect** — parse target modules, extract API surfaces, signatures, and dependency context.
+2. **Plan** — DSPy programs decide harness structure, entry points, and input strategies.
+3. **Generate** — emit concrete Atheris harnesses (`__AtherisFuzzOneInput` style) with seed corpus scaffolding.
+4. **Verify** — execute generated harnesses in a sandbox to confirm they compile, import cleanly, and run.
+5. **Fuzz** — drive verified harnesses with Atheris for a bounded duration (`--fuzz-seconds`).
+6. **Self-heal** — on compile/runtime failures, feed execution traces back to the LLM and retry up to `--max-repairs` times, re-verifying after each repair.
 
-  3. **Use a local directory with short-form flags:** \
-  atherislitellm \
-    -s /home/user/local_source \
-    -o output_logs \
-    -pp prompts.yaml \
-    -p base \
-    -m gemini/gemini-1.5-flash \
-    -k YOUR_KEY \
-    -w 2 \
+Every harness is graded deterministically into a quality tier, and all LLM calls route through LiteLLM. Nothing is trained or fine-tuned at any stage.
 
-  4. **Run with local Ollama model:** \
-  export OLLAMA_API_BASE=http://localhost:11434
-  atherislitellm \
-    -s /home/user/local_source \
-    -o output_logs \
-    -pp prompts.yaml \
-    -p base \
-    -m ollama/codegemma:7b \
-    -d \
-    -sm \
-    -e project=fuzz-test
+## Non-goals
 
-# Output and Analysis:
-All results are saved into a structured, timestamped subfolder in your output directory:
-  - **Harness Files**: The generated self-contained Atheris fuzzing harnesses.
-  - **analysis.csv**: A detailed log capturing comprehensive metadata for all discovered code candidates. This report tracks function names, complexity rankings, maintainability indexes, the generated harness code, and API tokens used tokens_used per prompt.
+- No SFT, DPO, `<thinking>` token generation, RLVR, or any training pipelines.
+- No live scraping of `raw.githubusercontent.com` (or any remote repo) at runtime.
+- No `pip install` hacks, subprocess installs, or environment mutation inside generated harnesses. Generated harnesses import only the target package and Atheris.
+
+## Installation
+
+Requires Python >=3.11, <3.14 (`requires-python = ">=3.11, <3.14"`).
+
+```bash
+uv venv --python 3.12 .venv
+uv pip install --python .venv/bin/python -e ".[dev]"
+```
+
+## CLI
+
+### `atherislitellm fuzz`
+
+Generate, verify, fuzz, and self-heal harnesses for a set of targets.
+
+| Flag | Meaning |
+|---|---|
+| `-s`, `--src-dir` | Local source directory to fuzz against. |
+| `-u`, `--url` | Remote target URL (used for context, not runtime scraping). |
+| `-o`, `--output-dir` | Root output directory for run artifacts. |
+| `-r`, `--resume` | Resume a prior run: bare flag picks the latest run dir; pass a run dir or run index to target a specific one. |
+| `-m`, `--model` | Primary model for generation/repair. |
+| `--router-model` | Model used for routing/triage decisions. |
+| `--synth-model` | Model used for harness synthesis. |
+| `--repair-model` | Model used for self-healing repairs. |
+| `--fuzz-seconds` | Per-harness fuzz budget. |
+| `--max-repairs` | Max self-heal repair iterations per harness. |
+| `--limit` | Cap number of targets processed. |
+| `--smell` | Enable code-smell heuristics during introspection. |
+| `--test-threshold` | Minimum verification pass ratio before fuzzing. |
+| `--heuristic-triage` | Use heuristic crash triage instead of LLM triage. |
+| `--max-cost-usd` | Hard cap on total run cost. |
+| `--max-batch-cost-usd` | Per-batch cost cap. |
+| `--visualize` | Emit run visualizations. |
+
+### `atherislitellm view <run_dir>`
+
+Serve the run dashboard.
+
+| Flag | Meaning |
+|---|---|
+| `--host` | Bind host. |
+| `--port` | Bind port. |
+| `--no-open` | Do not auto-open a browser. |
+
+### `atherislitellm doctor`
+
+Diagnose environment and provider configuration.
+
+| Flag | Meaning |
+|---|---|
+| `--ping-endpoint` | Ping a specific endpoint. |
+| `--api-base` | Override API base. |
+
+## Provider routing
+
+Models are addressed as `provider/<model>`:
+
+| Prefix | Behavior |
+|---|---|
+| `nyx/<model>` | Route via NYX provider. |
+| `ananke/<model>` | Route via Ananke, defaulting through `NYX_API_BASE`; use `--direct-ananke` to bypass. |
+| `ollama/<model>` | Local Ollama endpoint. |
+| `nous/<model>` | Nous Research portal. |
+| `openai/<model>` | OpenAI. |
+| `anthropic/<model>` | Anthropic. |
+| `gemini/<model>` | Google Gemini. |
+
+## Output layout
+
+Each target produces a 4-zone directory:
+
+```
+<output>/<target>/
+├── harness/     # generated + repaired harness sources
+├── crashes/     # crash artifacts and reproducers
+├── context/     # introspection data, prompts, traces
+└── metadata/    # tier, cost, run provenance
+```
+
+Deterministic quality tiers: `GOLD`, `SILVER`, `BRONZE`, `REJECTED`.
+
+## Offline Atheris Knowledge Base
+
+`references/atheris_kb/` ships fully offline:
+
+- 5 rule guides (Atheris API conventions, fuzz entry patterns, seed corpus guidance, etc.).
+- 6 verified runnable golden examples.
+
+Retrieval is pure-Python BM25 — no network, no embeddings service, no runtime downloads.
+
+## License
+
+MITNC-1.0 — see `LICENSE`.

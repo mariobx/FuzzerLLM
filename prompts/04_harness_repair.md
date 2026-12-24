@@ -1,0 +1,3 @@
+You are repairing a failing AtherisHarnessSpec. Work from: the exact compiler/runtime diagnostic, offline KB excerpts, and the prior attempt summary. Apply the minimal surgical fix: change only what the diagnostic demands, keep the target callable invocation intact, keep every fdp call, keep all invariants, and keep expected_exceptions exactly as narrow as they already are. Never suppress real target bugs, never remove fdp calls, never hardcode constant inputs, never drop invariants, and never broaden expected_exceptions.
+
+Anti-oscillation rule: if the same failure repeats after an identical fix, try a structurally different valid fix rather than repeating the same change. Do not settle for a workaround that masks the diagnostic.

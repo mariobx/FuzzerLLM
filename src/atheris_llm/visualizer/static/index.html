@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Atheris LLM Visualizer</title>
+  <link rel="stylesheet" href="static/styles.css">
+  <script src="static/app.js" defer></script>
+</head>
+<body>
+  <header id="app-header">
+    <h1>Atheris LLM Visualizer</h1>
+    <div id="run-summary" aria-live="polite">No run loaded</div>
+    <div id="sse-status" role="status">disconnected</div>
+    <button id="btn-toggle-filtered" type="button" aria-expanded="false">
+      Filtered candidates
+    </button>
+  </header>
+
+  <nav id="tab-bar" role="tablist" aria-label="Views">
+    <button role="tab" aria-selected="true" data-tab="targets">Targets</button>
+    <button role="tab" aria-selected="false" data-tab="runs">Runs</button>
+    <button role="tab" aria-selected="false" data-tab="config">Config</button>
+  </nav>
+
+  <main>
+    <section id="stage-strip" aria-label="Pipeline stages">
+      <div class="stage" data-stage="1a">1a — Select</div>
+      <div class="stage" data-stage="1b">1b — Expand</div>
+      <div class="stage" data-stage="2">2 — Score</div>
+      <div class="stage" data-stage="3">3 — Harness</div>
+      <div class="stage" data-stage="4">4 — Repair</div>
+      <div class="stage" data-stage="5">5 — Fuzz</div>
+      <div class="stage" data-stage="6">6 — Report</div>
+    </section>
+
+    <section id="target-panels">
+      <article id="target-meta" class="panel">
+        <h2>Target metadata</h2>
+        <div class="panel-body"></div>
+      </article>
+      <article id="tier-reasons" class="panel">
+        <h2>Tier reasons</h2>
+        <ul class="panel-body"></ul>
+      </article>
+      <article id="cost-summary" class="panel">
+        <h2>Cost summary</h2>
+        <div class="panel-body"></div>
+      </article>
+      <article id="repair-prev" class="panel">
+        <h2>Repair (previous)</h2>
+        <div class="panel-body"></div>
+      </article>
+      <article id="repair-next" class="panel">
+        <h2>Repair (next)</h2>
+        <div class="panel-body"></div>
+      </article>
+      <article id="repair-indicator" class="panel">
+        <h2>Repair indicator</h2>
+        <div class="panel-body"></div>
+      </article>
+      <article id="repair-details" class="panel">
+        <h2>Repair details</h2>
+        <div class="panel-body"></div>
+      </article>
+      <article id="harness-code" class="panel">
+        <h2>Harness code</h2>
+        <pre class="panel-body"></pre>
+      </article>
+      <article id="fuzz-stats" class="panel">
+        <h2>Fuzz stats</h2>
+        <div class="panel-body"></div>
+      </article>
+      <article id="crash-tbody" class="panel">
+        <h2>Crashes</h2>
+        <div class="panel-body"></div>
+      </article>
+    </section>
+  </main>
+
+  <aside id="filtered-drawer" hidden aria-label="Filtered candidates">
+    <div id="filtered-controls">
+      <input id="filtered-search" type="search" placeholder="Search filtered…" aria-label="Search filtered candidates">
+      <button id="filtered-prev" type="button" aria-label="Previous page">&larr;</button>
+      <span id="filtered-page">0 / 0</span>
+      <button id="filtered-next" type="button" aria-label="Next page">&rarr;</button>
+    </div>
+    <ul id="filtered-list"></ul>
+  </aside>
+
+  <footer id="app-footer">atheris_llm visualizer</footer>
+</body>
+</html>
