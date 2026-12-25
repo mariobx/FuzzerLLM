@@ -1,0 +1,714 @@
+openapi: "3.1.0"
+info:
+  title: FuzzerLLM Arena API
+  description: REST and WebSocket endpoints for the FuzzerLLM Arena campaign management, crash triage, corpus management, and fleet coordination.
+  version: "1.0.0"
+servers:
+  - url: http://127.0.0.1:8787
+    description: Local development server
+security:
+  - bearerAuth: []
+paths:
+  /api/v1/health:
+    get:
+      summary: Health check
+      description: Returns the current health status of the arena server.
+      responses:
+        "200":
+          description: Service is healthy
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: ok
+  /api/v1/metrics/prometheus:
+    get:
+      summary: Prometheus metrics
+      description: Exposes metrics in Prometheus text format for monitoring.
+      responses:
+        "200":
+          description: Metrics in Prometheus format
+          content:
+            text/plain:
+              schema:
+                type: string
+  /api/v1/campaign:
+    get:
+      summary: Get campaign status
+      description: Retrieves the current status and configuration of the active fuzzing campaign.
+      responses:
+        "200":
+          description: Campaign status
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id:
+                    type: string
+                  status:
+                    type: string
+                  started_at:
+                    type: string
+                    format: date-time
+  /api/v1/campaign/{action}:
+    post:
+      summary: Execute campaign action
+      description: Performs a specific action on the campaign such as start, stop, or pause.
+      parameters:
+        - name: action
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [start, stop, pause, resume]
+      responses:
+        "200":
+          description: Action executed successfully
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+  /api/v1/campaign/export:
+    get:
+      summary: Export campaign data
+      description: Exports the full campaign data including results, logs, and metadata.
+      responses:
+        "200":
+          description: Campaign export data
+          content:
+            application/json:
+              schema:
+                type: object
+  /api/v1/workers/{id}/{action}:
+    post:
+      summary: Worker action
+      description: Executes an action on a specific worker identified by its ID.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: action
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [start, stop, restart, status]
+      responses:
+        "200":
+          description: Worker action result
+          content:
+            application/json:
+              schema:
+                type: object
+  /api/v1/coverage/{target_id}:
+    get:
+      summary: Get coverage report
+      description: Retrieves the coverage report for a specific fuzzing target.
+      parameters:
+        - name: target_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Coverage report
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  target_id:
+                    type: string
+                  coverage_percent:
+                    type: number
+                    format: float
+  /api/v1/coverage/{target_id}/refresh:
+    post:
+      summary: Refresh coverage
+      description: Triggers a refresh of the coverage data for the specified target.
+      parameters:
+        - name: target_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Coverage refreshed
+          content:
+            application/json:
+              schema:
+                type: object
+  /api/v1/crashes:
+    get:
+      summary: List crashes
+      description: Returns a list of all discovered crashes with their metadata.
+      responses:
+        "200":
+          description: List of crashes
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    id:
+                      type: string
+                    target_id:
+                      type: string
+                    discovered_at:
+                      type: string
+                      format: date-time
+  /api/v1/crashes/{id}:
+    get:
+      summary: Get crash details
+      description: Retrieves detailed information about a specific crash.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Crash details
+          content:
+            application/json:
+              schema:
+                type: object
+  /api/v1/crashes/{id}/hex:
+    get:
+      summary: Get crash input hex
+      description: Returns the hex dump of the input that triggered the crash.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Hex dump of crash input
+          content:
+            text/plain:
+              schema:
+                type: string
+  /api/v1/crashes/{id}/download:
+    get:
+      summary: Download crash input
+      description: Downloads the raw input file that triggered the crash.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Binary crash input
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+  /api/v1/crashes/{id}/sarif:
+    get:
+      summary: Get SARIF report
+      description: Returns the crash report in SARIF (Static Analysis Results Interchange Format).
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: SARIF formatted report
+          content:
+            application/json:
+              schema:
+                type: object
+  /api/v1/crashes/{id}/replay:
+    post:
+      summary: Replay crash
+      description: Replays the crash input to verify it still triggers the issue.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Replay result
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  reproduced:
+                    type: boolean
+  /api/v1/crashes/{id}/minimize:
+    post:
+      summary: Minimize crash input
+      description: Minimizes the crash input to the smallest reproducer.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Minimization result
+          content:
+            application/json:
+              schema:
+                type: object
+  /api/v1/crashes/{id}/bisect:
+    post:
+      summary: Bisect crash
+      description: Performs binary search to identify the commit that introduced the crash.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Bisect result
+          content:
+            application/json:
+              schema:
+                type: object
+  /api/v1/crashes/{id}/triage:
+    post:
+      summary: Triage crash
+      description: Automatically triages the crash and assigns severity and category.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Triage result
+          content:
+            application/json:
+              schema:
+                type: object
+  /api/v1/crashes/{id}/advisory:
+    post:
+      summary: Generate exploitability & security advisory
+      description: Scores crash exploitability (CWE, CVSS 3.1 estimate, access type) and renders a GitHub Security Advisory Markdown report via arena-bridge.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Exploitability score and security advisory
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  exploitability:
+                    type: string
+                  cwe_id:
+                    type: string
+                  cvss_estimate:
+                    type: number
+                    format: float
+                  advisory_markdown:
+                    type: string
+        "404":
+          description: Crash not found
+  /api/v1/crashes/{id}/root-cause:
+    post:
+      summary: Analyze crash root cause & patch diff
+      description: Analyzes a crash to determine its root cause category, associated CWE, and a suggested guard with a unified diff hint for remediation.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Root cause analysis result
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  category:
+                    type: string
+                  cwe_id:
+                    type: string
+                  crash_file:
+                    type: string
+                  crash_line:
+                    type: integer
+                  offending_statement:
+                    type: string
+                  suggested_guard:
+                    type: string
+                  unified_diff_hint:
+                    type: string
+        "404":
+          description: Crash not found
+  /api/v1/corpus/{target_id}:
+    get:
+      summary: Get corpus
+      description: Retrieves the current corpus for the specified fuzzing target.
+      parameters:
+        - name: target_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Corpus data
+          content:
+            application/json:
+              schema:
+                type: object
+  /api/v1/corpus/{target_id}/inject:
+    post:
+      summary: Inject into corpus
+      description: Injects new inputs into the corpus for the specified target.
+      parameters:
+        - name: target_id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: array
+              items:
+                type: string
+      responses:
+        "200":
+          description: Injection result
+          content:
+            application/json:
+              schema:
+                type: object
+  /api/v1/corpus/{target_id}/minimize:
+    post:
+      summary: Minimize corpus
+      description: Minimizes the corpus by removing redundant inputs.
+      parameters:
+        - name: target_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Minimization result
+          content:
+            application/json:
+              schema:
+                type: object
+  /api/v1/corpus/{target_id}/energy:
+    get:
+      summary: Rank corpus seed energy (Entropic/AFLFast)
+      description: Ranks corpus seeds by their energy value using the Entropic (AFLFast) scheduling strategy, reporting seed counts and per-seed energy entries.
+      parameters:
+        - name: target_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Seed energy ranking result
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  total_seeds:
+                    type: integer
+                  unique_seeds:
+                    type: integer
+                  duplicate_seeds:
+                    type: integer
+                  hot_count:
+                    type: integer
+                  prune_count:
+                    type: integer
+                  entries:
+                    type: array
+                    items:
+                      type: object
+        "404":
+          description: Unknown target
+  /api/v1/corpus/{target_id}/branch-seeds:
+    post:
+      summary: Synthesize branch-condition magic & boundary seeds
+      description: Statically extracts magic byte comparisons, length guards, and switch constants from the target's source files and writes targeted boundary seeds directly into its corpus directory.
+      parameters:
+        - name: target_id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                max_seeds:
+                  type: integer
+                  default: 32
+      responses:
+        "200":
+          description: Branch seed synthesis summary
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                  corpus_dir:
+                    type: string
+                  constraints_found:
+                    type: integer
+                  seeds_written:
+                    type: integer
+                  seed_filenames:
+                    type: array
+                    items:
+                      type: string
+        "404":
+          description: Unknown target or no manifest loaded
+  /api/v1/dict/{target_id}:
+    get:
+      summary: Get dictionary
+      description: Retrieves the dictionary of tokens for the specified target.
+      parameters:
+        - name: target_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Dictionary data
+          content:
+            application/json:
+              schema:
+                type: object
+    put:
+      summary: Update dictionary
+      description: Updates the dictionary of tokens for the specified target.
+      parameters:
+        - name: target_id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        "200":
+          description: Dictionary updated
+          content:
+            application/json:
+              schema:
+                type: object
+  /api/v1/boost/{target_id}:
+    post:
+      summary: Boost target
+      description: Increases the fuzzing intensity for the specified target.
+      parameters:
+        - name: target_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Boost applied
+          content:
+            application/json:
+              schema:
+                type: object
+  /api/v1/history/campaigns:
+    get:
+      summary: List campaign history
+      description: Returns a list of all past campaigns with their results.
+      responses:
+        "200":
+          description: Campaign history
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+  /api/v1/history/campaigns/{id}/replay:
+    get:
+      summary: Replay campaign
+      description: Retrieves the replay data for a specific past campaign.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Campaign replay data
+          content:
+            application/json:
+              schema:
+                type: object
+  /api/v1/history/diff:
+    get:
+      summary: Campaign diff
+      description: Compares two campaigns and returns the differences.
+      parameters:
+        - name: from
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: to
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Diff between campaigns
+          content:
+            application/json:
+              schema:
+                type: object
+  /api/v1/fleet:
+    get:
+      summary: List fleet
+      description: Returns the list of all workers in the distributed fleet.
+      responses:
+        "200":
+          description: Fleet status
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+  /api/v1/fleet/assign:
+    post:
+      summary: Assign worker
+      description: Assigns a worker to a specific target or task.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                worker_id:
+                  type: string
+                target_id:
+                  type: string
+      responses:
+        "200":
+          description: Assignment result
+          content:
+            application/json:
+              schema:
+                type: object
+  /api/v1/bundles/{target_id}:
+    get:
+      summary: Get bundle
+      description: Retrieves the fuzzing bundle (corpus, dictionary, config) for a target.
+      parameters:
+        - name: target_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Bundle data
+          content:
+            application/json:
+              schema:
+                type: object
+  /api/v1/scheduler/bandit:
+    post:
+      summary: Compute Multi-Armed Bandit core allocation
+      description: Computes UCB1 + coverage-velocity CPU core reallocation across active fuzzing targets via arena-bridge.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                total_cores:
+                  type: integer
+      responses:
+        "200":
+          description: Bandit core allocation result
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  total_cores:
+                    type: integer
+                  rebalanced:
+                    type: boolean
+                  decisions:
+                    type: array
+                    items:
+                      type: object
+  /ws:
+    get:
+      summary: Telemetry WebSocket
+      description: WebSocket endpoint for 5 Hz telemetry stream.
+      responses:
+        "101":
+          description: WebSocket connection established
+  /ws/agent:
+    get:
+      summary: Fleet Agent WebSocket
+      description: WebSocket endpoint for distributed fleet agent communication.
+      responses:
+        "101":
+          description: WebSocket connection established
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer

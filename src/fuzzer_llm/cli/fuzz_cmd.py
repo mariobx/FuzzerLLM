@@ -196,6 +196,11 @@ def fuzz_command(
     allow_unsandboxed: bool = typer.Option(
         False, "--allow-unsandboxed", help="Allow POSIX rlimit fallback when no namespace/container sandbox exists."
     ),
+    dashboard: bool = typer.Option(False, "--dashboard", help="Launch live FuzzerLLM Arena Rust+React dashboard after generation (requires --dangerously-execute-created-code)."),
+    arena_host: str = typer.Option("127.0.0.1", "--arena-host", help="Bind host for FuzzerLLM Arena dashboard."),
+    arena_port: int = typer.Option(8787, "--arena-port", help="Bind port for FuzzerLLM Arena dashboard."),
+    arena_duration: str = typer.Option("10m", "--arena-duration", help="Campaign duration for Arena (e.g. 10m, 1h, 0 for infinite)."),
+    arena_workers: int = typer.Option(0, "--arena-workers", help="Worker concurrency for Arena (0 = auto nproc/2)."),
 ) -> None:
     """Generate, repair, and fuzz FuzzerLLM harnesses for discovered targets."""
     configure_pipeline_logging(level=logging.DEBUG if debug else logging.INFO)
@@ -205,6 +210,12 @@ def fuzz_command(
         raise typer.Exit(code=2)
     if oracle_mode not in ("auto", "crash-only", "roundtrip", "differential"):
         typer.echo("fuzz: invalid --oracle-mode (choose auto, crash-only, roundtrip, differential)", err=True)
+        raise typer.Exit(code=2)
+    if dashboard and not dangerously_execute_created_code:
+        typer.echo(
+            "fuzz: --dashboard requires --dangerously-execute-created-code (default mode is zero-exec)",
+            err=True,
+        )
         raise typer.Exit(code=2)
 
     # -------------------------------------------------------------- #
@@ -472,3 +483,15 @@ def fuzz_command(
             viz_stop_handle.stop()
 
     typer.echo(f"run complete: {run_root_dir}")
+    if dashboard and run_root_dir is not None:
+        from fuzzer_llm.cli.arena_cmd import launch_arena_process
+
+        launch_arena_process(
+            run_root_dir,
+            dangerously_execute_created_code=True,
+            host=arena_host,
+            port=arena_port,
+            duration=arena_duration,
+            workers=arena_workers,
+            source_root=src_dir,
+        )

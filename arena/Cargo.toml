@@ -1,0 +1,45 @@
+[workspace]
+members = [
+    "crates/arena-core",
+    "crates/arena-runner",
+    "crates/arena-server",
+    "crates/arena-agent",
+]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "LicenseRef-MITNC-1.0"
+
+[workspace.dependencies]
+arena-core = { path = "crates/arena-core" }
+arena-runner = { path = "crates/arena-runner" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+axum = { version = "0.8", features = ["ws", "multipart"] }
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.6", features = ["cors", "trace", "limit"] }
+clap = { version = "4", features = ["derive", "env"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+sha2 = "0.10"
+hex = "0.4"
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+rust-embed = "8"
+mime_guess = "2"
+subtle = "2"
+rand = "0.8"
+num_cpus = "1"
+libc = "0.2"
+tempfile = "3"
+futures-util = "0.3"
+tar = "0.4"
+zstd = "0.13"
+tokio-tungstenite = "0.26"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
+base64 = "0.22"

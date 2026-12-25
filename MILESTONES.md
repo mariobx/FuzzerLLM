@@ -1,10 +1,20 @@
-# FuzzerLLM Milestones Pointer
+# MILESTONES
 
-> **STOP — READ [`milestones/INDEX.md`](milestones/INDEX.md) BEFORE MAKING ANY EDITS.**
+> [!NOTE]
+> This is a pointer file. The full history is archived at `.archive/milestones-v0.3/MILESTONES.md`.
 
-The completed `v0.3.0` (`M0`–`M11`) Python-only execution-verified specification has been archived locally to `.archive/milestones-v0.3/MILESTONES.md` (gitignored) and remains available in git history at commit `a602de5`.
+## Current Scope
+**M12–M366 (M21 [ ])**
 
-All active and completed work for **`FuzzerLLM` (`M12`–`M120`, with `M21` optional `[ ]`)** — the multi-language, **zero-target-execution**, static-verified fuzzing harness generator — lives inside the [`milestones/`](milestones/) directory:
+This scope encompasses:
+- 9-language static-verified fuzz harness generator.
+- Zero-network `bwrap` execution-backed verification & benchmarks.
+- **FuzzerLLM Arena**: Rust/Axum + React/TypeScript live fuzzing command center.
 
-- Start at [`milestones/INDEX.md`](milestones/INDEX.md).
-- Do **not** re-introduce target execution, `preflight_gate.py` dry-runs, `fuzz_runner.py`, SFT/DPO pipelines, or live network scraping.
+## Navigation
+- Full Roadmap: [milestones/INDEX.md](milestones/INDEX.md)
+
+## Safety & Constraints
+- **CRITICAL**: Never bypass the `--dangerously-execute-created-code` double opt-in gate.
+- Keep `fuzzerllm view` strictly separate from the Arena.
+- `M21` remains an optional milestone.

@@ -1,0 +1,758 @@
+#![forbid(unsafe_code)]
+
+use std::path::Path;
+use std::process::Command;
+
+use arena_core::manifest::{Language, TargetSpec};
+use arena_core::protocol::FileCoverageSummary;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::sandbox::{find_binary, BwrapConfig, RunnerError, SandboxLimits};
+
+// ---------------------------------------------------------------------------
+// Public data structures
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LineHeat {
+    pub line: u32,
+    pub hits: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FileCoverageOverlay {
+    pub file: String,
+    pub covered_lines: u32,
+    pub executable_lines: u32,
+    pub coverage_pct: f64,
+    pub blocker_count: u32,
+    pub lines: Vec<LineHeat>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BlockerHotspot {
+    pub file: String,
+    pub line: u32,
+    pub function_name: String,
+    pub blocker_kind: String,
+    pub uncovered_descendants: u32,
+    pub priority_score: u32,
+    pub is_unreached: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TargetCoverageReport {
+    pub target_id: String,
+    pub static_reachable_functions: u32,
+    pub dynamically_hit_functions: u32,
+    pub total_covered_lines: u32,
+    pub total_executable_lines: u32,
+    pub line_coverage_pct: f64,
+    pub files: Vec<FileCoverageOverlay>,
+    pub blockers: Vec<BlockerHotspot>,
+}
+
+impl TargetCoverageReport {
+    pub fn to_file_summaries(&self) -> Vec<FileCoverageSummary> {
+        self.files
+            .iter()
+            .map(|f| FileCoverageSummary {
+                file: f.file.clone(),
+                covered_lines: f.covered_lines,
+                executable_lines: f.executable_lines,
+                coverage_pct: f.coverage_pct,
+                blocker_count: f.blocker_count,
+            })
+            .collect()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StaticBlockerInput {
+    pub file: String,
+    pub line: u32,
+    pub function_name: String,
+    pub blocker_kind: String,
+    pub uncovered_descendants: u32,
+}
+
+// ---------------------------------------------------------------------------
+// Parsers
+// ---------------------------------------------------------------------------
+
+/// Parses `llvm-cov export --format=text` JSON into `FileCoverageOverlay`s.
+pub fn parse_llvm_cov_export(json_str: &str) -> Result<Vec<FileCoverageOverlay>, RunnerError> {
+    let v: Value = serde_json::from_str(json_str)
+        .map_err(|e| RunnerError::ProcessFailed(format!("llvm-cov JSON parse error: {e}")))?;
+
+    let data = v
+        .get("data")
+        .and_then(|d| d.as_array())
+        .ok_or_else(|| RunnerError::ProcessFailed("llvm-cov: missing 'data' array".into()))?;
+
+    let mut overlays = Vec::new();
+
+    for entry in data {
+        let files = match entry.get("files").and_then(|f| f.as_array()) {
+            Some(f) => f,
+            None => continue,
+        };
+
+        for file_entry in files {
+            let filename = match file_entry.get("filename").and_then(|f| f.as_str()) {
+                Some(s) => s.to_string(),
+                None => continue,
+            };
+
+            let summary = file_entry.get("summary");
+            let lines_summary = summary.and_then(|s| s.get("lines"));
+            let count = lines_summary
+                .and_then(|l| l.get("count"))
+                .and_then(|c| c.as_u64())
+                .unwrap_or(0) as u32;
+            let covered = lines_summary
+                .and_then(|l| l.get("covered"))
+                .and_then(|c| c.as_u64())
+                .unwrap_or(0) as u32;
+
+            let mut line_heats: Vec<LineHeat> = Vec::new();
+            if let Some(segs) = file_entry.get("segments").and_then(|s| s.as_array()) {
+                for seg in segs {
+                    let line = match seg.get("line").and_then(|l| l.as_u64()) {
+                        Some(l) => l as u32,
+                        None => continue,
+                    };
+                    let count = seg.get("count").and_then(|c| c.as_u64()).unwrap_or(0);
+                    line_heats.push(LineHeat { line, hits: count });
+                }
+            }
+
+            let pct = if count > 0 {
+                (covered as f64 / count as f64) * 100.0
+            } else {
+                0.0
+            };
+
+            overlays.push(FileCoverageOverlay {
+                file: filename,
+                covered_lines: covered,
+                executable_lines: count,
+                coverage_pct: pct,
+                blocker_count: 0,
+                lines: line_heats,
+            });
+        }
+    }
+
+    Ok(overlays)
+}
+
+/// Parses lcov (`SF:`, `DA:<line>,<hits>`, `end_of_record`) into overlays.
+pub fn parse_lcov(lcov_str: &str) -> Vec<FileCoverageOverlay> {
+    let mut overlays: Vec<FileCoverageOverlay> = Vec::new();
+    let mut current_file: Option<String> = None;
+    let mut current_lines: Vec<LineHeat> = Vec::new();
+
+    for raw_line in lcov_str.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+
+        if let Some(path) = line.strip_prefix("SF:") {
+            current_file = Some(path.to_string());
+            current_lines.clear();
+        } else if let Some(rest) = line.strip_prefix("DA:") {
+            let parts: Vec<&str> = rest.splitn(2, ',').collect();
+            if parts.len() == 2 {
+                if let (Ok(l), Ok(h)) = (parts[0].parse::<u32>(), parts[1].parse::<u64>()) {
+                    current_lines.push(LineHeat { line: l, hits: h });
+                }
+            }
+        } else if line == "end_of_record" {
+            if let Some(file) = current_file.take() {
+                let executable = current_lines.len() as u32;
+                let covered = current_lines.iter().filter(|lh| lh.hits > 0).count() as u32;
+                let pct = if executable > 0 {
+                    (covered as f64 / executable as f64) * 100.0
+                } else {
+                    0.0
+                };
+                overlays.push(FileCoverageOverlay {
+                    file,
+                    covered_lines: covered,
+                    executable_lines: executable,
+                    coverage_pct: pct,
+                    blocker_count: 0,
+                    lines: std::mem::take(&mut current_lines),
+                });
+            }
+        }
+    }
+
+    overlays
+}
+
+/// Parses Go coverprofile (`mode:` + `file:startLine.col,endLine.col numStmt count`).
+pub fn parse_go_coverprofile(profile: &str) -> Vec<FileCoverageOverlay> {
+    let mut overlays: Vec<FileCoverageOverlay> = Vec::new();
+    let mut current_file: Option<String> = None;
+    let mut current_lines: Vec<LineHeat> = Vec::new();
+
+    for raw_line in profile.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+
+        if line.starts_with("mode:") {
+            continue;
+        }
+
+        // Format: file:startLine.col,endLine.col numStmt count
+        let colon_pos = match line.find(':') {
+            Some(p) => p,
+            None => continue,
+        };
+        let file_part = &line[..colon_pos];
+        let rest = &line[colon_pos + 1..];
+
+        // rest is like "10.5,12.3 4 1"
+        let space_pos = match rest.find(' ') {
+            Some(p) => p,
+            None => continue,
+        };
+        let range_part = &rest[..space_pos];
+        let tail = &rest[space_pos + 1..];
+
+        let tail_parts: Vec<&str> = tail.split_whitespace().collect();
+        if tail_parts.len() < 2 {
+            continue;
+        }
+
+        let count = match tail_parts[1].parse::<u64>() {
+            Ok(c) => c,
+            Err(_) => continue,
+        };
+
+        // Parse start line from range_part "10.5,12.3"
+        let start_line = match range_part.split('.').next().and_then(|s| s.parse::<u32>().ok()) {
+            Some(l) => l,
+            None => continue,
+        };
+
+        if current_file.as_deref() != Some(file_part) {
+            if let Some(f) = current_file.take() {
+                let executable = current_lines.len() as u32;
+                let covered = current_lines.iter().filter(|lh| lh.hits > 0).count() as u32;
+                let pct = if executable > 0 {
+                    (covered as f64 / executable as f64) * 100.0
+                } else {
+                    0.0
+                };
+                overlays.push(FileCoverageOverlay {
+                    file: f,
+                    covered_lines: covered,
+                    executable_lines: executable,
+                    coverage_pct: pct,
+                    blocker_count: 0,
+                    lines: std::mem::take(&mut current_lines),
+                });
+            }
+            current_file = Some(file_part.to_string());
+            current_lines.clear();
+        }
+
+        current_lines.push(LineHeat { line: start_line, hits: count });
+    }
+
+    // Flush last file
+    if let Some(file) = current_file.take() {
+        let executable = current_lines.len() as u32;
+        let covered = current_lines.iter().filter(|lh| lh.hits > 0).count() as u32;
+        let pct = if executable > 0 {
+            (covered as f64 / executable as f64) * 100.0
+        } else {
+            0.0
+        };
+        overlays.push(FileCoverageOverlay {
+            file,
+            covered_lines: covered,
+            executable_lines: executable,
+            coverage_pct: pct,
+            blocker_count: 0,
+            lines: current_lines,
+        });
+    }
+
+    overlays
+}
+
+/// Parses `coverage.py` JSON (`files.{path}.{executed_lines, missing_lines}`).
+pub fn parse_python_coverage_json(json_str: &str) -> Result<Vec<FileCoverageOverlay>, RunnerError> {
+    let v: Value = serde_json::from_str(json_str)
+        .map_err(|e| RunnerError::ProcessFailed(format!("coverage.py JSON parse error: {e}")))?;
+
+    let files = match v.get("files").and_then(|f| f.as_object()) {
+        Some(f) => f,
+        None => return Ok(Vec::new()),
+    };
+
+    let mut overlays = Vec::new();
+
+    for (path, file_data) in files {
+        let executed: Vec<u32> = file_data
+            .get("executed_lines")
+            .and_then(|e| e.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|x| x.as_u64().map(|v| v as u32))
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let missing: Vec<u32> = file_data
+            .get("missing_lines")
+            .and_then(|m| m.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|x| x.as_u64().map(|v| v as u32))
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let executable = (executed.len() + missing.len()) as u32;
+        let covered = executed.len() as u32;
+        let pct = if executable > 0 {
+            (covered as f64 / executable as f64) * 100.0
+        } else {
+            0.0
+        };
+
+        let mut lines: Vec<LineHeat> = Vec::with_capacity(executable as usize);
+        for l in &executed {
+            lines.push(LineHeat { line: *l, hits: 1 });
+        }
+        for l in &missing {
+            lines.push(LineHeat { line: *l, hits: 0 });
+        }
+        lines.sort_by_key(|lh| lh.line);
+
+        overlays.push(FileCoverageOverlay {
+            file: path.clone(),
+            covered_lines: covered,
+            executable_lines: executable,
+            coverage_pct: pct,
+            blocker_count: 0,
+            lines,
+        });
+    }
+
+    Ok(overlays)
+}
+
+// ---------------------------------------------------------------------------
+// Blocker overlay computation
+// ---------------------------------------------------------------------------
+
+/// Joins dynamic coverage files with static blockers to produce a
+/// `TargetCoverageReport` with prioritized blocker hotspots.
+pub fn compute_blocker_overlay(
+    target_id: &str,
+    files: Vec<FileCoverageOverlay>,
+    static_reachable_fns: u32,
+    static_blockers: &[StaticBlockerInput],
+) -> TargetCoverageReport {
+    let mut files = files;
+    let mut blockers: Vec<BlockerHotspot> = Vec::with_capacity(static_blockers.len());
+
+    for sb in static_blockers {
+        // Find matching file overlay and check if the blocker line has hits == 0
+        let is_unreached = match files.iter_mut().find(|f| f.file == sb.file) {
+            Some(file_overlay) => {
+                file_overlay.blocker_count += 1;
+                // Check if the specific line has zero hits
+                let line_hits = file_overlay
+                    .lines
+                    .iter()
+                    .find(|lh| lh.line == sb.line)
+                    .map(|lh| lh.hits)
+                    .unwrap_or(0);
+                line_hits == 0
+            }
+            None => true, // file absent from dynamic coverage
+        };
+
+        let priority_score = if is_unreached {
+            sb.uncovered_descendants.max(1) * 10
+        } else {
+            sb.uncovered_descendants
+        };
+
+        blockers.push(BlockerHotspot {
+            file: sb.file.clone(),
+            line: sb.line,
+            function_name: sb.function_name.clone(),
+            blocker_kind: sb.blocker_kind.clone(),
+            uncovered_descendants: sb.uncovered_descendants,
+            priority_score,
+            is_unreached,
+        });
+    }
+
+    blockers.sort_by_key(|b| std::cmp::Reverse(b.priority_score));
+
+    let total_covered_lines: u32 = files.iter().map(|f| f.covered_lines).sum();
+    let total_executable_lines: u32 = files.iter().map(|f| f.executable_lines).sum();
+    let line_coverage_pct = if total_executable_lines > 0 {
+        (total_covered_lines as f64 / total_executable_lines as f64) * 100.0
+    } else {
+        0.0
+    };
+
+    TargetCoverageReport {
+        target_id: target_id.to_string(),
+        static_reachable_functions: static_reachable_fns,
+        dynamically_hit_functions: 0,
+        total_covered_lines,
+        total_executable_lines,
+        line_coverage_pct,
+        files,
+        blockers,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Dynamic coverage collection inside bwrap
+// ---------------------------------------------------------------------------
+
+/// Collects target coverage inside a zero-net bwrap sandbox.
+/// Returns an empty `TargetCoverageReport` cleanly if no coverage tool is available.
+pub async fn collect_target_coverage_in_bwrap(
+    target: &TargetSpec,
+    source_root: &Path,
+    corpus_dir: &Path,
+    limits: &SandboxLimits,
+) -> Result<TargetCoverageReport, RunnerError> {
+    let empty_report = TargetCoverageReport {
+        target_id: target.id.clone(),
+        static_reachable_functions: target
+            .static_reachability
+            .as_ref()
+            .map(|sr| sr.reachable_functions)
+            .unwrap_or(0),
+        dynamically_hit_functions: 0,
+        total_covered_lines: 0,
+        total_executable_lines: 0,
+        line_coverage_pct: 0.0,
+        files: Vec::new(),
+        blockers: Vec::new(),
+    };
+
+    // Determine which coverage tool to use based on language
+    let (tool_name, is_llvm) = match target.language {
+        Language::C | Language::Cpp | Language::Rust => ("llvm-cov", true),
+        Language::Go => ("go", false),
+        Language::Python => ("coverage", false),
+        _ => return Ok(empty_report),
+    };
+
+    // Check tool availability
+    let _tool_path = match find_binary(tool_name) {
+        Some(p) => p,
+        None => return Ok(empty_report),
+    };
+
+    // For LLVM-based languages, also need llvm-profdata
+    if is_llvm && find_binary("llvm-profdata").is_none() {
+        return Ok(empty_report);
+    }
+
+    // Build bwrap config
+    let work_dir = source_root.join(".arena_work");
+    let crash_dir = source_root.join(".arena_crashes");
+    let _ = std::fs::create_dir_all(&work_dir);
+    let _ = std::fs::create_dir_all(&crash_dir);
+
+    let cfg = BwrapConfig {
+        source_root_ro: source_root.to_path_buf(),
+        work_dir_rw: work_dir.clone(),
+        corpus_dir_rw: corpus_dir.to_path_buf(),
+        crash_dir_rw: crash_dir.clone(),
+        limits: limits.clone(),
+        extra_ro_binds: Vec::new(),
+        extra_env: Vec::new(),
+    };
+
+    // Build the inner command based on language
+    let inner_argv: Vec<String> = match target.language {
+        Language::C | Language::Cpp | Language::Rust => {
+            // llvm-profdata merge + llvm-cov export
+            vec![
+                "/bin/sh".to_string(),
+                "-c".to_string(),
+                "llvm-profdata merge /work/*.profraw -o /work/default.profdata && \
+                 llvm-cov export /src/harness -instr-profile=/work/default.profdata --format=text"
+                    .to_string(),
+            ]
+        }
+        Language::Go => {
+            vec![
+                "/bin/sh".to_string(),
+                "-c".to_string(),
+                "go tool cover -func=/work/coverage.out 2>/dev/null || true".to_string(),
+            ]
+        }
+        Language::Python => {
+            vec![
+                "/bin/sh".to_string(),
+                "-c".to_string(),
+                "coverage json -o /work/coverage.json 2>/dev/null || true".to_string(),
+            ]
+        }
+        _ => return Ok(empty_report),
+    };
+
+    let bwrap_path = match crate::sandbox::check_bwrap_available() {
+        Ok(p) => p,
+        Err(_) => return Ok(empty_report),
+    };
+
+    let argv = match crate::sandbox::build_bwrap_argv(&cfg, &inner_argv) {
+        Ok(a) => a,
+        Err(_) => return Ok(empty_report),
+    };
+
+    let output = match Command::new(&bwrap_path).args(&argv).output() {
+        Ok(o) => o,
+        Err(_) => return Ok(empty_report),
+    };
+
+    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+
+    // Parse based on language
+    let files = match target.language {
+        Language::C | Language::Cpp | Language::Rust => parse_llvm_cov_export(&stdout).unwrap_or_default(),
+        Language::Go => parse_go_coverprofile(&stdout),
+        Language::Python => parse_python_coverage_json(&stdout).unwrap_or_default(),
+        _ => Vec::new(),
+    };
+
+    let static_blockers: Vec<StaticBlockerInput> = target
+        .static_blockers
+        .iter()
+        .map(|sb| StaticBlockerInput {
+            file: sb.file.clone(),
+            line: sb.line,
+            function_name: sb.function.clone(),
+            blocker_kind: sb.kind.clone(),
+            uncovered_descendants: sb.complexity,
+        })
+        .collect();
+
+    let static_reachable_fns = target
+        .static_reachability
+        .as_ref()
+        .map(|sr| sr.reachable_functions)
+        .unwrap_or(0);
+
+    Ok(compute_blocker_overlay(
+        &target.id,
+        files,
+        static_reachable_fns,
+        &static_blockers,
+    ))
+}
+
+// ---------------------------------------------------------------------------
+// Unit tests
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_lcov() {
+        let lcov = "SF:src/main.c\nDA:10,5\nDA:11,0\nDA:12,3\nend_of_record\nSF:src/util.c\nDA:1,1\nDA:2,0\nend_of_record\n";
+        let overlays = parse_lcov(lcov);
+        assert_eq!(overlays.len(), 2);
+        assert_eq!(overlays[0].file, "src/main.c");
+        assert_eq!(overlays[0].executable_lines, 3);
+        assert_eq!(overlays[0].covered_lines, 2);
+        assert!((overlays[0].coverage_pct - 66.666).abs() < 0.01);
+        assert_eq!(overlays[1].file, "src/util.c");
+        assert_eq!(overlays[1].executable_lines, 2);
+        assert_eq!(overlays[1].covered_lines, 1);
+    }
+
+    #[test]
+    fn test_parse_go_coverprofile() {
+        let profile = "mode: set\nmain.go:10.5,12.3 4 1\nmain.go:15.1,17.2 2 0\nutil.go:5.1,8.4 3 1\n";
+        let overlays = parse_go_coverprofile(profile);
+        assert_eq!(overlays.len(), 2);
+        assert_eq!(overlays[0].file, "main.go");
+        assert_eq!(overlays[0].executable_lines, 2);
+        assert_eq!(overlays[0].covered_lines, 1);
+        assert_eq!(overlays[1].file, "util.go");
+        assert_eq!(overlays[1].executable_lines, 1);
+        assert_eq!(overlays[1].covered_lines, 1);
+    }
+
+    #[test]
+    fn test_parse_python_coverage_json() {
+        let json = r#"{"files": {"app.py": {"executed_lines": [1, 2, 3], "missing_lines": [4, 5]}, "lib.py": {"executed_lines": [10], "missing_lines": []}}}"#;
+        let overlays = parse_python_coverage_json(json).expect("should parse");
+        assert_eq!(overlays.len(), 2);
+        assert_eq!(overlays[0].file, "app.py");
+        assert_eq!(overlays[0].executable_lines, 5);
+        assert_eq!(overlays[0].covered_lines, 3);
+        assert!((overlays[0].coverage_pct - 60.0).abs() < 0.01);
+        assert_eq!(overlays[1].file, "lib.py");
+        assert_eq!(overlays[1].executable_lines, 1);
+        assert_eq!(overlays[1].covered_lines, 1);
+        assert!((overlays[1].coverage_pct - 100.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_parse_llvm_cov_export() {
+        let json = r#"{
+            "data": [{
+                "files": [{
+                    "filename": "src/harness.c",
+                    "summary": {"lines": {"count": 4, "covered": 2}},
+                    "segments": [
+                        {"line": 10, "count": 5},
+                        {"line": 11, "count": 0},
+                        {"line": 12, "count": 3},
+                        {"line": 13, "count": 0}
+                    ]
+                }]
+            }]
+        }"#;
+        let overlays = parse_llvm_cov_export(json).expect("should parse");
+        assert_eq!(overlays.len(), 1);
+        assert_eq!(overlays[0].file, "src/harness.c");
+        assert_eq!(overlays[0].executable_lines, 4);
+        assert_eq!(overlays[0].covered_lines, 2);
+        assert!((overlays[0].coverage_pct - 50.0).abs() < 0.01);
+        assert_eq!(overlays[0].lines.len(), 4);
+        assert_eq!(overlays[0].lines[0].line, 10);
+        assert_eq!(overlays[0].lines[0].hits, 5);
+    }
+
+    #[test]
+    fn test_compute_blocker_overlay() {
+        let files = vec![FileCoverageOverlay {
+            file: "src/main.c".to_string(),
+            covered_lines: 2,
+            executable_lines: 4,
+            coverage_pct: 50.0,
+            blocker_count: 0,
+            lines: vec![
+                LineHeat { line: 10, hits: 5 },
+                LineHeat { line: 11, hits: 0 },
+                LineHeat { line: 12, hits: 3 },
+                LineHeat { line: 13, hits: 0 },
+            ],
+        }];
+
+        let blockers = vec![
+            StaticBlockerInput {
+                file: "src/main.c".to_string(),
+                line: 11,
+                function_name: "parse_input".to_string(),
+                blocker_kind: "null_deref".to_string(),
+                uncovered_descendants: 7,
+            },
+            StaticBlockerInput {
+                file: "src/main.c".to_string(),
+                line: 12,
+                function_name: "validate".to_string(),
+                blocker_kind: "buffer_overflow".to_string(),
+                uncovered_descendants: 3,
+            },
+            StaticBlockerInput {
+                file: "src/other.c".to_string(),
+                line: 5,
+                function_name: "missing_fn".to_string(),
+                blocker_kind: "unreachable".to_string(),
+                uncovered_descendants: 2,
+            },
+        ];
+
+        let report = compute_blocker_overlay("target1", files, 10, &blockers);
+
+        assert_eq!(report.target_id, "target1");
+        assert_eq!(report.static_reachable_functions, 10);
+        assert_eq!(report.total_covered_lines, 2);
+        assert_eq!(report.total_executable_lines, 4);
+        assert!((report.line_coverage_pct - 50.0).abs() < 0.01);
+        assert_eq!(report.blockers.len(), 3);
+
+        // Blocker at line 11: hits == 0, so is_unreached = true, priority = 7 * 10 = 70
+        assert_eq!(report.blockers[0].line, 11);
+        assert!(report.blockers[0].is_unreached);
+        assert_eq!(report.blockers[0].priority_score, 70);
+
+        // Blocker in missing file: is_unreached = true, priority = 2 * 10 = 20
+        assert_eq!(report.blockers[1].file, "src/other.c");
+        assert!(report.blockers[1].is_unreached);
+        assert_eq!(report.blockers[1].priority_score, 20);
+
+        // Blocker at line 12: hits == 3, so is_unreached = false, priority = 3
+        assert_eq!(report.blockers[2].line, 12);
+        assert!(!report.blockers[2].is_unreached);
+        assert_eq!(report.blockers[2].priority_score, 3);
+
+        // Sorted by priority desc: 70, 20, 3
+        assert_eq!(report.blockers[0].priority_score, 70);
+        assert_eq!(report.blockers[1].priority_score, 20);
+        assert_eq!(report.blockers[2].priority_score, 3);
+
+        // blocker_count incremented on matching file
+        assert_eq!(report.files[0].blocker_count, 2);
+    }
+
+    #[test]
+    fn test_to_file_summaries() {
+        let report = TargetCoverageReport {
+            target_id: "t1".to_string(),
+            static_reachable_functions: 5,
+            dynamically_hit_functions: 3,
+            total_covered_lines: 10,
+            total_executable_lines: 20,
+            line_coverage_pct: 50.0,
+            files: vec![
+                FileCoverageOverlay {
+                    file: "a.c".to_string(),
+                    covered_lines: 6,
+                    executable_lines: 10,
+                    coverage_pct: 60.0,
+                    blocker_count: 2,
+                    lines: vec![],
+                },
+                FileCoverageOverlay {
+                    file: "b.c".to_string(),
+                    covered_lines: 4,
+                    executable_lines: 10,
+                    coverage_pct: 40.0,
+                    blocker_count: 1,
+                    lines: vec![],
+                },
+            ],
+            blockers: vec![],
+        };
+
+        let summaries = report.to_file_summaries();
+        assert_eq!(summaries.len(), 2);
+        assert_eq!(summaries[0].file, "a.c");
+        assert_eq!(summaries[0].covered_lines, 6);
+        assert_eq!(summaries[0].executable_lines, 10);
+        assert!((summaries[0].coverage_pct - 60.0).abs() < 0.01);
+        assert_eq!(summaries[0].blocker_count, 2);
+        assert_eq!(summaries[1].file, "b.c");
+        assert_eq!(summaries[1].blocker_count, 1);
+    }
+}

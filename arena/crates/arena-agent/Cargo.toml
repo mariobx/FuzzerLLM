@@ -1,0 +1,30 @@
+[package]
+name = "arena-agent"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "arena-agent"
+path = "src/main.rs"
+
+[dependencies]
+arena-core.workspace = true
+arena-runner.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-tungstenite.workspace = true
+futures-util.workspace = true
+reqwest.workspace = true
+clap.workspace = true
+sha2.workspace = true
+hex.workspace = true
+tar.workspace = true
+zstd.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+num_cpus.workspace = true
+tempfile.workspace = true
+chrono.workspace = true
+uuid.workspace = true

@@ -1,7 +1,7 @@
 # Local Worker Lessons & Model Playbook
 
 > Continuously updated by the orchestrator after every milestone triage.
-> Mirror verified reusable patterns into `/home/mario/.local/share/coi-hermes/workers/` (`skills/` / `memory/`).
+> Mirror verified reusable patterns into `~/.local/share/coi-hermes/workers/` (`skills/` / `memory/`).
 
 ## Verified Fleet Topology (2026-12-24)
 
@@ -17,7 +17,7 @@
 ## Anti-Thrash & Dispatch Rules
 
 1. **Zero Ananke self-contention:** Run **1 Ananke model** (`ornith` OR `qwen4` OR `qwen4-strata`) + **1 NYX model** (`nyx/gemma-4-26B-A4B-it`) in parallel across isolated git worktrees (`--slot 1`, `--slot 2`). Never double-load Strata + Unsloth on Ananke simultaneously.
-2. **Always invoke `/home/mario/.local/bin/coi`** (`INCUS_CONF=/home/mario/.config/coi-incus`) — never touch remote `IncusOS`.
+2. **Always invoke `~/.local/bin/coi`** (`INCUS_CONF=~/.config/coi-incus`) — never touch remote `IncusOS`.
 3. **One file per brief** with exact inline Pydantic/dataclass/function signatures, exact imports, and exact return types. Never ask a small model to guess an API from memory.
 4. **Always clean partial drafts** before re-dispatching — Hermes refuses `write_file` overwrite on partially written files.
 5. **Never trust worker self-reports:** Inspect full `git diff` on host for stubs, `model_construct`, swallowed exceptions, skipped tests, or `assert True`. Run `ruff check` + `pytest` on host before merging.

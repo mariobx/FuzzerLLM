@@ -1,122 +1,120 @@
 # FuzzerLLM
 
-**DSPy-powered, multi-language, static-verified fuzzing harness generator.**
+**FuzzerLLM** is a multi-language, static-verified fuzzing harness generator powered by DSPy and a 93-CLI SOTA security toolkit. It features the **FuzzerLLM Arena**, a high-performance command center built with 4 Rust crates and a React 19 frontend for live multi-core and distributed fuzzing orchestration.
 
-FuzzerLLM scans source repositories using `tree-sitter`, ranks fuzz-worthy targets deterministically (`priority_score`, 0 LLM tokens), synthesizes language-appropriate fuzz harnesses with DSPy, verifies every harness strictly through **static analysis** (zero target code execution), repairs static defects in a cycle-guarded loop, and exports portable bundles (`fuzz_target.*`, `build.sh`, `run.sh`, seed corpus, dictionary, and JSON reports) for you to compile and fuzz inside your own isolated sandbox.
+## Security Model
 
----
+FuzzerLLM is designed with a "Security-First" architecture to prevent the execution of untrusted, LLM-generated code.
 
-## Security Model: Zero Target Execution
+### Zero-Execution Default
+Core synthesis and static analysis commands **never** execute target code or generated harnesses. This includes:
+`fuzz`, `rank`, `audit`, `diff`, `triage`, `oss-fuzz-export`, `oss-fuzz-pack`, `branch-seeds`, `aflpp-plan`, `concolic-solve`, `cmin-set-cover`, `seed-lineage`, `stat-compare`, `coverage-ceiling`, `campaign-report`, and `view`.
 
-FuzzerLLM **never** executes target code or generated harnesses during scanning, synthesis, verification, or export:
-- No `subprocess` fuzzer runs, no `cargo check` / `cargo build` (preventing `build.rs` and proc-macro execution), no `go test` / `go build`, no `npm install` / `node <harness>`, and no `cmake` execution.
-- Verification uses static parsers and syntax-only checkers exclusively: Python `ast.parse` / `py_compile` / `ruff`, `tree-sitter` grammars across all 7 languages, optional `clang -fsyntax-only` / `clang++ -fsyntax-only` (never linked), optional `gofmt -e`, optional `node --check`, and optional `tsc --noEmit`.
-- Missing optional external compilers or linters degrade cleanly to `skipped_tool_missing` rather than failing generation.
+### Double Opt-In Sandboxed Execution
+All live-execution commands and the compiled Rust binaries (`fuzzerllm-arena`, `arena-agent`) strictly refuse execution without the `--dangerously-execute-created-code` flag. All execution is confined inside a zero-network `bwrap` sandbox:
+`--unshare-all --unshare-net --die-with-parent --cap-drop ALL --clearenv`
 
----
+### Hardened Boundaries
+*   **Memory Safety:** `#![forbid(unsafe_code)]` is enforced across all 4 Rust crates.
+*   **Frontend Isolation:** 100% offline Arena React SPA (zero CDN, zero `dangerouslySetInnerHTML`).
+*   **Architectural Separation:** Strict decoupling between the `fuzzerllm view` standalone visualizer and the `arena/` orchestration suite.
 
 ## Supported Languages & Backends
 
-| Language | Default Engine | Optional Engine | Static Checks | Offline KB |
-|---|---|---|---|---|
-| **Python** | `atheris` (static-only) | — | AST (11 rules, 21 FDP methods), `py_compile`, optional `ruff` | `references/kb/python/` |
-| **C / C++** | `libfuzzer` | `aflpp` | `tree-sitter-c`/`cpp` (10 rules, 16 LLVM FDP methods), optional `clang`/`clang++ -fsyntax-only` | `references/kb/c_cpp/` |
-| **Rust** | `cargo-fuzz` + `arbitrary` | `libafl` (scaffold) | `tree-sitter-rust` + `tomllib` (zero `cargo`/`rustc` exec) | `references/kb/rust/` |
-| **Go** | `testing-f` | — | `tree-sitter-go`, optional `gofmt -e` | `references/kb/go/` |
-| **JavaScript / TypeScript** | `jazzer-js` | — | `tree-sitter-javascript`/`typescript`, optional `node --check` / `tsc --noEmit` | `references/kb/js_ts/` |
-| **Kotlin** | `jazzer-jvm` | — | pure-Python parser, optional `kotlinc` | `references/kb/kotlin/` |
-| **Swift** | `libfuzzer` | — | pure-Python parser, optional `swiftc -frontend -parse` | `references/kb/swift/` |
+| Language | Backend / Engine |
+| :--- | :--- |
+| **Python** | `atheris` |
+| **C / C++** | `libfuzzer` / `aflpp` |
+| **Rust** | `cargo-fuzz` + `arbitrary` / `libafl` |
+| **Go** | `testing.F` |
+| **JavaScript / TypeScript** | `jazzer-js` |
+| **Kotlin** | `jazzer-jvm` |
+| **Swift** | `libfuzzer` |
 
-All offline KB packs and prompt templates are bundled inside the wheel under `fuzzer_llm/_bundled_data/` — no network fetching occurs at runtime.
+## Live Benchmark Scoreboards
+*Measured in zero-network `bwrap` environments.*
 
----
+### Table 1 — 5-Target `fuzzerllm bench` (`4s` per trial)
 
-## Installation
+| Target | Baseline Execs | FuzzerLLM Execs | Delta / Result |
+| :--- | :--- | :--- | :--- |
+| `magic_header` | 90,538 | 44,763 | **2.0× fewer** |
+| `stack_overflow` | 2,207 | 10 | **220× fewer** |
+| `integer_overflow` | 419 | 172 | **2.4× fewer** |
+| `stateful_protocol` | 14,132 | 26,074 | Both crash |
+| `crc32_tlv` | 4.7M (Fail) | 4.5M (Fail) | Solved via `concolic_constraint_solver` |
 
+*Note: crc32_tlv's IEEE CRC32 gate is solved in 1 seed via fuzzerllm concolic-solve (concolic_constraint_solver).*
+
+### Table 2 — 3-Way Checksum Ablation (`fuzzerllm ablation-bench`)
+*25,000 runs, `-seed=1337`, zero-net `bwrap`*
+
+| Configuration | Crashed | Executions | Avg Latency |
+| :--- | :--- | :--- | :--- |
+| `empty_baseline` | `False` | 25,000 | 0.025s |
+| `super_seeds` | `False` | 25,000 | 0.023s |
+| **`custom_mutator` (C11 `LLVMFuzzerCustomMutator`)** | **`True`** | **5,487** | **0.021s (Winner)** |
+
+## FuzzerLLM Arena (Rust + React Command Center)
+
+The Arena is a distributed orchestration engine comprising 4 Rust crates (`arena-core`, `arena-runner`, `arena-server`, `arena-agent`) and 35 OpenAPI 3.1-verified paths (36 REST + WebSocket operations).
+
+*   **Live Telemetry:** 5 Hz real-time updates via WebSocket.
+*   **Fuzz Introspector:** Integrated blocker overlay for coverage gaps.
+*   **Crash War Room:** Replay, minimize, git-bisect, and 1-click CVSS/CWE Security Advisory & Root-Cause Patch Diff.
+*   **Corpus Workbench:** Entropic/AFLFast Seed Energy Ranker + 1-click Static Branch-Magic Seed Synthesis.
+*   **Fleet Topology:** UCB1 Bandit Core Power Scheduler for distributed `arena-agent` workers.
+*   **Observability:** Prometheus `/api/v1/metrics/prometheus` endpoint.
+*   **Data Integrity:** Zip-slip-safe `.tar.zst` campaign exports.
+
+## CLI Command Groups (93 Subcommands)
+
+*   **Core Synthesis & Inspection:** `fuzz`, `rank`, `view`, `doctor`, `audit`, `diff`, `compare`, `harness-template`, `score-roi`
+*   **Sandboxed Execution & Verification (`--dangerously-execute-created-code`):** `verify`, `evolve`, `build`, `arena`, `bench`, `ablation-bench`, `ab-bench`, `verify-c-patch`, `diff-oracle`, `replay-matrix`, `bisect-crash`. Note: `boost`, `patch`, `minimize-corpus --binary`, and opt-in `fuzz` also accept `--dangerously-execute-created-code`.
+*   **Seed, Dictionary, Concolic & Mutator Engineering:** `branch-seeds`, `concolic-solve`, `cmin-set-cover`, `seed-lineage`, `protocol-seeds`, `grammar-seeds`, `seed-bank`, `super-corpus`, `mutate-corpus`, `rank-seeds`, `profile-corpus`, `corpus-health`, `minimize-corpus`, `pack-corpus`, `unpack-corpus`, `mine-dict`, `optimize-dict`, `custom-mutator`, `mine-contracts`
+*   **Crash Triage, Remediation & Knowledge Base:** `triage`, `cluster-crashes`, `normalize-stack`, `crash-kb`, `triage-exploit`, `root-cause`, `patch`, `synth-regression`, `bug-transfer`
+*   **Scheduling, Coverage, Statistics & Ensemble Ops:** `aflpp-plan`, `bandit-plan`, `operator-bandit`, `control-plan`, `sanitizer-matrix`, `plan-fleet`, `budget`, `coverage-ceiling`, `stat-compare`, `cov-feedback`, `cov-velocity`, `merge-cov`, `diff-lcov`, `campaign-health`, `campaign-trends`, `compare-db`, `monitor`, `boost`, `introspect`, `stateful`, `metamorphic`, `oracle`
+*   **Enterprise CI/CD, SARIF & OSS-Fuzz:** `oss-fuzz-export`, `oss-fuzz-pack`, `import-ossfuzz`, `lint-oss-fuzz`, `set-contact`, `audit-bundles`, `cifuzz`, `pr-fuzz`, `pr-surface`, `ci-gate`, `sla-gate`, `enrich-sarif`, `diff-sarif`, `sarif-pr-comment`, `campaign-report`, `security-bundle`, `audit-report`, `readiness`, `rust-audit`, `build-recipes`, `compile-check`, `grade-harness`, `arena-bridge`
+
+## Installation & Quickstart
+
+### Python Environment
 ```bash
 uv pip install -e ".[dev]"
-```
-
-Optional Python Atheris support (for local `doctor` inspection only; core `fuzzerllm` does not require it):
-
-```bash
+# For Atheris support
 uv pip install -e ".[atheris]"
 ```
 
-Requires Python `>=3.11, <3.14`.
+### Arena Build
+```bash
+cd arena/web && npm ci && npm run build && cd ..
+cargo build --release --bin fuzzerllm-arena --bin arena-agent
+```
 
----
-
-## Quickstart
-
-### 1. Check Environment & Optional Checkers
+### Quickstart Workflow
 ```bash
 fuzzerllm doctor
+fuzzerllm rank --src-dir ./target_dir
+fuzzerllm fuzz --src-dir ./target_dir
+fuzzerllm view ./output/run_YYYY-MM-DD_HH-MM-SS
+fuzzerllm arena ./manifest.json --dangerously-execute-created-code
 ```
 
-### 2. Rank Targets Deterministically (0 LLM Tokens)
-```bash
-fuzzerllm rank --src-dir ./my-repo --output-dir ./rank-out --all-targets
-```
-Supports all 9 languages (`python,c,cpp,rust,go,js,ts,kotlin,swift`) via `--lang` and writes `target_ranking.json` and `target_report.md` ranked by `priority_score`.
+## Development Verification & License
 
-### 3. Generate Static-Verified Harness Bundles
-```bash
-fuzzerllm fuzz --src-dir ./my-repo --output-dir ./output --model local/your-model --api-base http://127.0.0.1:11434/v1 --lang python,c,cpp --all-targets --heuristic-triage
-```
-
-Key flags:
-- `--src-dir PATH` or `--url URL` (mutually exclusive)
-- `--output-dir PATH`
-- `--model TEXT` (or `FUZZER_LLM_MODEL` env var)
-- `--lang TEXT` (repeatable or comma-separated: `python,c,cpp,rust,go,js,ts,kotlin,swift`)
-- `--reasoning-effort` / `--disable-thinking` (control model reasoning)
-- `--oracle-mode` (strict verification path)
-- `--html-report` (generate an HTML run report)
-- `--ci-pack` / `--export-sarif` (CI packaging and SARIF export)
-- `--engine TEXT` (e.g., `libfuzzer`, `aflpp`, `cargo-fuzz`, `libafl`, `testing-f`, `jazzer-js`, `jazzer-jvm`, `atheris`)
-- `--all-targets` or `--limit INT` (mutually exclusive; exit `2` if both passed)
-- `--min-score FLOAT` (`0.0..100.0`)
-- `--ranking-weights PATH` (YAML/JSON override)
-- `--heuristic-triage` / `--max-repairs INT` / `--max-tokens INT`
-- `--resume` / `-r` (`last`, `N`, or run directory); `--api-key` values are automatically redacted from `output/.last_run`
-- `--visualize / --no-visualize`
-
-### 4. Inspect Runs in the Web Visualizer
-```bash
-fuzzerllm view --run-dir ./output/run_YYYY-MM-DD_HH-MM-SS
-```
-Covers all 9 languages with language filter pills, `run_summary` banner chips, an OSS-Fuzz compliance badge, stage strip, repair stepper, bounded SSE reconnection, target ranking table (sortable by `priority_score`, language, complexity), static check step matrix, CKG caller/test `UsageSnippet` previews, and tabbed `harness` / `build.sh` / `run.sh` inspection with copy buttons — rendered with strict zero-`innerHTML` DOM construction.
-
-### 5. Run Generated Harnesses Externally
-Each target bundle emits standalone `build.sh` and `run.sh` scripts for you to review and run inside your own containerized or sandboxed fuzzing environment.
-
----
-
-## Additional CLI Subcommands
-
-Beyond `fuzz`, `fuzzerllm` exposes focused subcommands:
-
-- `fuzzerllm triage` — parse, deduplicate, and report crash stack traces (`crash_buckets.json`, `crash_report.md`, and `clusterfuzz_issues.md`).
-- `fuzzerllm oss-fuzz-export` — export runs in the OSS-Fuzz bundle format (validates `project_name`, copies harnesses/dicts/seeds recursively, and lints `build.sh`).
-- `fuzzerllm audit` — audit a prior run's harnesses and static-check results across all 9 languages using `run_dir/metadata_index.json`.
-- `fuzzerllm diff` — diff two run directories to compare harness output.
-
-The canonical package map (module → responsibility, `py.typed` PEP 561) lives in [`src/fuzzer_llm/ARCHITECTURE.md`](src/fuzzer_llm/ARCHITECTURE.md).
-
----
-
-## Development Verification
-
+### Python & JS Verification
 ```bash
 ruff check src tests
-pytest --cov=fuzzer_llm --cov-fail-under=85 -q tests/
-for f in src/fuzzer_llm/visualizer/static/*.js; do node --check "$f"; done
-fuzzerllm doctor
+pytest -v
+node --check src/fuzzer_llm/visualizer/static/*.js
+cd arena/web && npm run typecheck && npm run build
 ```
 
----
+### Rust Verification
+```bash
+cd arena && cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
 
-## License
-
-See [LICENSE](LICENSE) (`MITNC-1.0`).
+**Architecture Documentation:** [`src/fuzzer_llm/ARCHITECTURE.md`](src/fuzzer_llm/ARCHITECTURE.md)  
+**License:** [`LICENSE`](LICENSE) (MITNC-1.0)

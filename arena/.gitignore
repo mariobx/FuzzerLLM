@@ -1,0 +1,12 @@
+# arena/.gitignore
+
+target/
+web/node_modules/
+web/dist/
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+*.db
+*.o
+*.profraw
+*.profdata

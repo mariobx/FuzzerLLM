@@ -236,13 +236,28 @@ flowchart TD
 | `M169` | — | Rust `fuzz/fuzz_targets/*.rs` verification detection + live `rust-semver` `4/4` `bwrap` check | `[x]` |
 | `M171` | — | Post-Wave-I `sqlparse` verification (`5/5 passed_with_cov`, `0 blind`, `494,944` execs) | `[x]` |
 | `M172` | — | SARIF 2.1.0 exporter for verified `CrashValidation` findings (`crash_to_sarif.py`) | `[x]` |
+| `M173`–`M179` | [`M173_M196_PLAN.md`](M173_M196_PLAN.md) | Build-system parity: detector, zero-net `bwrap` CMake/Meson/Make builder, `compile_commands.json` parser, static `.a` linker, CMake repair, `fuzzerllm build` | `[x]` |
+| `M180`–`M191` | [`M173_M196_PLAN.md`](M173_M196_PLAN.md) | Full 9-language Atheris-grade coverage: Rust (`cargo-fuzz`), Go (`go test -fuzz`), JS/TS (`@jazzer.js/core`), Kotlin (Jazzer), Swift (`swiftc`), deep KBs, cross-lang CLI wiring & tests | `[x]` |
+| `M192`–`M196` | [`M173_M196_PLAN.md`](M173_M196_PLAN.md) | Live sanitized `bwrap` proofs (`cjson`, `inih`, `simpleini`), real `godotenv` HEAD panic PoC + SARIF, 4-subagent parallel audit remediation (`590/590` green) | `[x]` |
+| `M200`–`M204` | [`arena/WAVE1_M200_M204_CORE.md`](arena/WAVE1_M200_M204_CORE.md) | **Arena Wave 1 (`arena-core`):** Cargo workspace, manifest/protocol schemas, bundled SQLite replay/diff store, ring-buffer/plateau/anomaly engine, crash parser/dedup/hex slicer | `[x]` |
+| `M205`–`M210` | [`arena/WAVE2_M205_M210_RUNNER_ENGINES.md`](arena/WAVE2_M205_M210_RUNNER_ENGINES.md) | **Arena Wave 2 (`arena-runner`):** Zero-net `bwrap` pool + `tokio` scheduler, all 9 language adapters + AFL++ StatsD UDP parser, Multi-Sanitizer Ensemble corpus sync | `[x]` |
+| `M211`–`M214` | [`arena/WAVE3_M211_M214_OSSFUZZ_ENGINE.md`](arena/WAVE3_M211_M214_OSSFUZZ_ENGINE.md) | **Arena Wave 3 (OSS-Fuzz Engine):** Live coverage + Fuzz Introspector Blocker overlay, Corpus/Dict/cmin manager, Crash Replay/Minimize/Git Bisect, Python `arena-bridge` AI Boost | `[x]` |
+| `M215`–`M217` | [`arena/WAVE4_M215_M217_SERVER_AND_CLI.md`](arena/WAVE4_M215_M217_SERVER_AND_CLI.md) | **Arena Wave 4 (`arena-server` + CLI):** `axum` REST + 5 Hz WS hub, `--dangerously-execute-created-code` Rust gate, Bearer/WS auth, `rust-embed`, `fuzzerllm arena` & `fuzz --dashboard` | `[x]` |
+| `M218`–`M223` | [`arena/WAVE5_M218_M223_WEB_UI.md`](arena/WAVE5_M218_M223_WEB_UI.md) | **Arena Wave 5 (`arena/web/`):** Red/Black 60fps Vite+React+TS+Tailwind+`uPlot`+`ECharts` Command Center, Introspector Heatmap, Crash War Room, Corpus Workbench, ANSI Console & Boost Drawer | `[x]` |
+| `M224`–`M225` | [`arena/WAVE6_M224_M225_E2E_TRIAGE.md`](arena/WAVE6_M224_M225_E2E_TRIAGE.md) | **Arena Wave 6 (V1 Proof & Triage):** Single-binary release embed + live multi-core `bwrap` E2E (`cjson`/Atheris/`godotenv`) + Stage-2 `local-orch triage` 4-subagent parallel audit | `[x]` |
+| `M226`–`M232` | [`arena/WAVE7_M226_M232_DISTRIBUTED_PHASE2.md`](arena/WAVE7_M226_M232_DISTRIBUTED_PHASE2.md) | **Arena Phase 2 (`arena-agent`):** Distributed multi-host Linux `bwrap` agents, Hub<->Agent WS heartbeat/failover, SHA-256 tar-slip-safe bundle sync, cross-host corpus gossip, Fleet UI, Phase-2 triage | `[x]` |
+| `M233`–`M242` | [`WAVE8_WAVE9_M233_M242.md`](WAVE8_WAVE9_M233_M242.md) | **Waves 8–9:** Differential patch verifier, semantic oracle checks, PR diff fuzzer, CIFuzz pack, stateful sequence fuzzer & Rust audit | `[x]` |
+| `M243`–`M255` | [`WAVE10_M243_M248_SOTA_ENGINE.md`](WAVE10_M243_M248_SOTA_ENGINE.md) · [`WAVE11_M249_M256_SOTA_ARENA_AND_SOLVER.md`](WAVE11_M249_M256_SOTA_ARENA_AND_SOLVER.md) | **Waves 10–11:** Introspector blockers, cross-target bug transfer, grammar seeds, crash clustering, CI gate, live monitor, diff oracle, coverage feedback & benchmark suite | `[x]` |
+| `M257`–`M278` | [`WAVE12_M257_M262_SOTA_INTELLIGENCE.md`](WAVE12_M257_M262_SOTA_INTELLIGENCE.md) .. [`WAVE15_M275_M278_READINESS_AND_REGRESSION.md`](WAVE15_M275_M278_READINESS_AND_REGRESSION.md) | **Waves 12–15:** Harness grader, seed bank, campaign health, corpus minimizer, readiness checker, regression test synthesizer, SQLite campaign diff & E2E showcase | `[x]` |
+| `M279`–`M366` | [`WAVE16_24_SOTA_SUITE.md`](WAVE16_24_SOTA_SUITE.md) | **Waves 16–25:** 35-path (36-op) full-stack Arena SOTA expansion, 93 CLIs, C11 custom mutators, live 3-way ablation & 5-target benchmarks, AFL++ planner, branch seed & concolic CRC32 solver, greedy set-cover cmin, dual-binary patch verifier, seed lineage DAG, Mann-Whitney U + A12 evaluator, adaptive operator bandit, 9-lang OSS-Fuzz pack, SARIF PR bot & live `bwrap` proofs | `[x]` |
+| `M256` | [`WAVE16_24_SOTA_SUITE.md`](WAVE16_24_SOTA_SUITE.md) | **Final Release Gate:** 4-subagent parallel audit remediation (Rust security/sandbox/concurrency, React/TS wire parity, Python security/CLI, test hardening), release rebuild & 100% green Rust (`252/252`) / TS / Python (`972/972`, 0 skips) / live-`bwrap` gate | `[x]` |
 
 ---
 
 ## 5. Local Worker Fleet Playbook (Lessons Verified During `M0`–`M11`)
 
 When dispatching sandboxed Hermes workers via `coi` (`workers` profile):
-1. **Always call `/home/mario/.local/bin/coi`.** Never touch remote `IncusOS`.
+1. **Always call `coi` from `~/.local/bin/coi`.** Never touch remote `IncusOS`.
 2. **One file per brief:** Ananke `qwen4` (`Qwen4-35B-A3B`) is 5–10× faster than NYX Vulkan and handles single-file creation well when given **exact inline Pydantic/function signatures** and `--reasoning low --ignore-rules --max-turns 8..12`.
 3. **Surgical patches only on NYX small models:** Use `nyx/MiMo-V2.6-Distill-Qwen-9B` or `nyx/LFM2.5-24B-A2B` for 1–3 line fixes, never greenfield test files.
 4. **Delete stale partial drafts before re-dispatching:** Hermes refuses `write_file` overwrite on partially written files.
@@ -252,6 +267,6 @@ When dispatching sandboxed Hermes workers via `coi` (`workers` profile):
 
 ## 6. Known Host Toolchain Baseline (Verified 2026-12-24)
 
-- Installed on host: `clang` (`/usr/bin/clang`), `clang++` (`/usr/bin/clang++`), `gcc` (`/usr/bin/gcc`), `cargo`, `rustc`, `java`, `node`.
-- **Missing on host:** `tsc`, `go`.
+- Installed on host: `bwrap`, `clang`/`clang++`, `gcc`, `cmake`, `meson`, `ninja`, `cargo`, `rustc` (`1.100.1`) + `cargo-fuzz` + nightly, `go`, `node` (`v24.22.3`), `npm`, `tsc`, `@jazzer.js/core`, `java`/`kotlinc`, `atheris`.
+- **Missing on host:** `swiftc` (optional; Swift backend & Arena Swift adapter gracefully report toolchain unavailable when absent).
 - Every backend MUST treat external syntax-checker binaries as **optional** (`status="skipped_tool_missing"` when `shutil.which(...)` is `None`), and pure-Python `tree-sitter` / `ast` checks MUST always run regardless of host binaries.

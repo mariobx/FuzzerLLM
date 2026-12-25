@@ -1,0 +1,24 @@
+//! FuzzerLLM Arena zero-network bwrap runner & multi-language fuzz engines.
+#![forbid(unsafe_code)]
+
+pub const RUNNER_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+pub mod bridge;
+pub mod corpus;
+pub mod coverage;
+pub mod engines;
+pub mod ensemble;
+pub mod gossip;
+pub mod sandbox;
+pub mod scheduler;
+pub mod war_room;
+
+pub use bridge::*;
+pub use corpus::*;
+pub use coverage::*;
+pub use engines::*;
+pub use ensemble::*;
+pub use gossip::GossipRegistry;
+pub use sandbox::*;
+pub use scheduler::*;
+pub use war_room::*;

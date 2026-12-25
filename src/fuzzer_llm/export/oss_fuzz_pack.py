@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
 
 _SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _NON_ALNUM_RE = re.compile(r"[^A-Za-z0-9]+")
@@ -39,6 +40,12 @@ def _validate_safe_name(name: str, label: str) -> str:
     if not name or not _SAFE_NAME_RE.fullmatch(name) or ".." in name:
         raise ValueError(f"Invalid {label}: {name!r}")
     return name
+
+
+def _safe_rel_path(path: str) -> str:
+    if not path or "\n" in path or "\r" in path or "\x00" in path:
+        raise ValueError(f"Invalid target_rel_path: {path!r}")
+    return shlex.quote(path)
 
 
 def _go_fuzz_func_name(target_name: str) -> str:
@@ -111,6 +118,7 @@ def render_oss_fuzz_build_sh(
     target_name = _validate_safe_name(target_name, "target_name")
     proj = _validate_safe_name(target_name if project_name is None else project_name, "project_name")
     lang = _resolve_lang(language)
+    safe_path = _safe_rel_path(target_rel_path)
     header = "#!/bin/bash -eu"
     lines: list[str] = [header, ""]
 
@@ -121,7 +129,7 @@ def render_oss_fuzz_build_sh(
             f"# Compile C/C++ fuzz target: {target_name}",
             compiler_line,
             f"    -I$SRC/{proj}/include \\",
-            f"    {target_rel_path} \\",
+            f"    {safe_path} \\",
             "    $LIB_FUZZING_ENGINE \\",
             f"    -o $OUT/{target_name}",
         ]
@@ -129,7 +137,7 @@ def render_oss_fuzz_build_sh(
         lines += [
             f"# Compile Python fuzz target: {target_name}",
             "compile_python_fuzzer \\",
-            f"    {target_rel_path} \\",
+            f"    {safe_path} \\",
             f"    $OUT/{target_name}",
         ]
     elif lang == "rust":
@@ -153,22 +161,22 @@ def render_oss_fuzz_build_sh(
         if is_ts:
             lines += [
                 f"# Compile TypeScript fuzz target: {target_name}",
-                f"npx tsc --strict --skipLibCheck --target ES2022 --module CommonJS --outDir .fuzz_out {target_rel_path}",
+                f"npx tsc --strict --skipLibCheck --target ES2022 --module CommonJS --outDir .fuzz_out {safe_path}",
                 "compile_javascript_fuzzer \\",
-                f'    ".fuzz_out/$(basename {target_rel_path} .ts).js" \\',
+                f'    ".fuzz_out/$(basename {safe_path} .ts).js" \\',
                 f"    $OUT/{target_name}",
             ]
         else:
             lines += [
                 f"# Compile JavaScript fuzz target: {target_name}",
                 "compile_javascript_fuzzer \\",
-                f"    {target_rel_path} \\",
+                f"    {safe_path} \\",
                 f"    $OUT/{target_name}",
             ]
     elif lang == "jvm":
         lines += [
             f"# Compile Kotlin/JVM fuzz target: {target_name}",
-            f"kotlinc {target_rel_path} -cp \"$JAZZER_API_PATH\" -d $OUT/{target_name}.jar",
+            f"kotlinc {safe_path} -cp \"$JAZZER_API_PATH\" -d $OUT/{target_name}.jar",
             f"cat <<'WRAP' > $OUT/{target_name}",
             "#!/bin/bash",
             "this_dir=$(dirname \"$0\")",
