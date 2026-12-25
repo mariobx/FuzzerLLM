@@ -38,6 +38,8 @@ export type WsMessageType =
   | "host_status"
   | "target_coverage"
   | "campaign_header"
+  | "queue_updated"
+  | "synthesis_progress"
   | "error";
 
 export interface WsMessage {
@@ -254,6 +256,7 @@ export class ArenaWsClient {
 
   private readonly onTelemetryListeners = new Set<TelemetryListener>();
   private readonly statusListeners = new Set<StatusListener>();
+  private readonly logListeners = new Set<(lines: LogLine[]) => void>();
 
   private constructor() {
     const telemetryKeys = [
@@ -297,6 +300,11 @@ export class ArenaWsClient {
   onStatus(listener: StatusListener): () => void {
     this.statusListeners.add(listener);
     return () => this.statusListeners.delete(listener);
+  }
+
+  onLogs(listener: (lines: LogLine[]) => void): () => void {
+    this.logListeners.add(listener);
+    return () => this.logListeners.delete(listener);
   }
 
   subscribeTelemetry(onTick: () => void): () => void {
@@ -428,10 +436,11 @@ export class ArenaWsClient {
           workers: WorkerTelemetry[];
         });
         break;
-      case "log_batch":
+      case "log_batch": {
         const lines = Array.isArray(body.lines) ? body.lines : Array.isArray(body) ? body : [];
         this.handleLogBatch(lines as LogLine[]);
         break;
+      }
       case "crash_discovered":
         this.dispatchEvent("crash_discovered", body.crash ?? body);
         break;
@@ -452,6 +461,12 @@ export class ArenaWsClient {
         break;
       case "fleet_status":
         this.dispatchEvent("fleet_status", body);
+        break;
+      case "queue_updated":
+        this.dispatchEvent("queue_updated", body.snapshot ?? body);
+        break;
+      case "synthesis_progress":
+        this.dispatchEvent("synthesis_progress", body.event ?? body);
         break;
       default:
         this.dispatchEvent(type, body);
@@ -517,6 +532,9 @@ export class ArenaWsClient {
   private handleLogBatch(entries: LogLine[]): void {
     if (entries && entries.length > 0) {
       this.logRing.pushBatch(entries);
+      for (const listener of this.logListeners) {
+        listener(entries);
+      }
     }
   }
 

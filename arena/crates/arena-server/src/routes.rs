@@ -245,6 +245,8 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         ))
         .layer(RequestBodyLimitLayer::new(4 * 1024 * 1024))
         .fallback(assets::static_asset_handler)
+        .merge(crate::queue_routes::queue_router())
+        .merge(crate::providers_routes::providers_router())
         .with_state(state)
 }
 
@@ -281,7 +283,7 @@ async fn campaign_status(State(state): State<Arc<AppState>>) -> Response {
         }
     };
 
-    let (agg, workers) = state
+    let (mut agg, workers) = state
         .aggregator
         .lock()
         .await
@@ -311,23 +313,26 @@ async fn campaign_status(State(state): State<Arc<AppState>>) -> Response {
     };
 
     let store = state.store.lock().await;
-    let campaign = store.list_campaigns();
-    let first = match campaign {
-        Ok(list) => list
-            .into_iter()
-            .next()
-            .map(|c| {
-                serde_json::json!({
-                    "id": c.id,
-                    "campaign_id": c.id,
-                    "name": c.name,
-                    "campaign_name": c.name,
-                    "state": c.state.as_str(),
-                    "started_at_ms": c.started_at_ms,
-                })
-            }),
+    let first_campaign = match store.list_campaigns() {
+        Ok(list) => list.into_iter().next(),
         Err(_) => None,
     };
+    if let Some(c) = &first_campaign {
+        agg.unique_crashes = store
+            .list_crashes(&c.id)
+            .map(|v| v.len() as u64)
+            .unwrap_or(agg.unique_crashes);
+    }
+    let first = first_campaign.as_ref().map(|c| {
+        serde_json::json!({
+            "id": c.id,
+            "campaign_id": c.id,
+            "name": c.name,
+            "campaign_name": c.name,
+            "state": camp_state.as_str(),
+            "started_at_ms": c.started_at_ms,
+        })
+    });
     drop(store);
 
     Json(serde_json::json!({
@@ -1870,6 +1875,8 @@ mod tests {
             mem_limit_mb: 1024,
             agent_hub: Arc::new(Mutex::new(AgentHub::new())),
             started_at: std::time::Instant::now(),
+            provider_store: Arc::new(arena_core::ProviderStore::new(std::env::temp_dir().join("fuzzerllm-test-providers"))),
+            build_pool: Arc::new(arena_runner::BuildPool::new(4)),
         }
     }
 

@@ -1,11 +1,105 @@
 #![forbid(unsafe_code)]
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use arena_core::manifest::{EngineKind, LaneSpec, TargetSpec};
 use arena_core::protocol::WorkerTelemetry;
 use crate::engines::{EngineEvent, EngineInvocation, FuzzEngineAdapter};
 use crate::sandbox::{BwrapConfig, RunnerError};
+
+/// Discover a Python interpreter inside a project `.venv`.
+///
+/// Returns `(venv_root, python_bin_path_inside_venv_rel)` where the second
+/// element is relative to `venv_root` (e.g. `bin/python`).
+///
+/// Search order:
+/// 1. `VIRTUAL_ENV` environment variable.
+/// 2. `source_root/.venv` and up to 4 parent directories.
+/// 3. `current_dir()/.venv` and up to 4 parent directories.
+/// 4. `current_exe()` walking up to 6 parent directories.
+///
+/// Candidates are verified to exist; a candidate whose
+/// `lib/python*/site-packages` contains `atheris` is preferred, otherwise the
+/// first existing candidate is returned.
+pub fn discover_venv_python(source_root: &Path) -> Option<(PathBuf, PathBuf)> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+
+    if let Some(venv) = std::env::var_os("VIRTUAL_ENV") {
+        candidates.push(PathBuf::from(venv));
+    }
+
+    let mut push_ancestors = |start: &Path, max_up: usize| {
+        let mut cur = Some(start);
+        let mut depth = 0usize;
+        while let Some(dir) = cur {
+            candidates.push(dir.join(".venv"));
+            if depth >= max_up {
+                break;
+            }
+            cur = dir.parent();
+            depth += 1;
+        }
+    };
+
+    push_ancestors(source_root, 4);
+
+    if let Ok(cwd) = std::env::current_dir() {
+        push_ancestors(&cwd, 4);
+    }
+
+    if let Ok(exe) = std::env::current_exe() {
+        let mut cur = exe.parent();
+        let mut depth = 0usize;
+        while let Some(dir) = cur {
+            candidates.push(dir.join(".venv"));
+            if depth >= 6 {
+                break;
+            }
+            cur = dir.parent();
+            depth += 1;
+        }
+    }
+
+    let mut first_existing: Option<(PathBuf, PathBuf)> = None;
+
+    for venv_root in candidates {
+        for rel in ["bin/python", "bin/python3"] {
+            let py = venv_root.join(rel);
+            if !py.exists() {
+                continue;
+            }
+            let rel_path = PathBuf::from(rel);
+            if venv_has_atheris(&venv_root) {
+                return Some((venv_root, rel_path));
+            }
+            if first_existing.is_none() {
+                first_existing = Some((venv_root.clone(), rel_path));
+            }
+        }
+    }
+
+    first_existing
+}
+
+/// Check whether `<venv>/lib/python*/site-packages/atheris` exists.
+fn venv_has_atheris(venv_root: &Path) -> bool {
+    let lib_dir = venv_root.join("lib");
+    let Ok(entries) = std::fs::read_dir(&lib_dir) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if !name_str.starts_with("python") {
+            continue;
+        }
+        let site_packages = entry.path().join("site-packages");
+        if site_packages.join("atheris").exists() {
+            return true;
+        }
+    }
+    false
+}
 
 /// Adapter for the Python Atheris fuzzing engine.
 pub struct AtherisAdapter;
@@ -22,8 +116,18 @@ impl FuzzEngineAdapter for AtherisAdapter {
         cfg: &BwrapConfig,
         duration_secs: u64,
     ) -> Result<EngineInvocation, RunnerError> {
+        let discovered = discover_venv_python(&cfg.source_root_ro);
+
+        let python_argv0 = match &discovered {
+            Some((venv_root, rel_py)) => venv_root
+                .join(rel_py)
+                .to_string_lossy()
+                .into_owned(),
+            None => "python3".to_string(),
+        };
+
         let mut inner_argv = vec![
-            "python3".to_string(),
+            python_argv0,
             "/work/fuzz_harness.py".to_string(),
             "/corpus".to_string(),
             "-artifact_prefix=/crashes/".to_string(),
@@ -48,11 +152,40 @@ impl FuzzEngineAdapter for AtherisAdapter {
             extra_ro_binds.push((dict_path.clone(), PathBuf::from("/work/fuzz.dict")));
         }
 
+        if let Some((venv_root, _)) = &discovered {
+            extra_ro_binds.push((venv_root.clone(), venv_root.clone()));
+        }
+        if let Some((venv_root, rel_py)) = &discovered {
+            let py_path = venv_root.join(rel_py);
+            if let Ok(real_py) = std::fs::canonicalize(&py_path) {
+                // Bind the installation prefix (parent of bin/, e.g. .../cpython-3.12.x/)
+                // whenever the symlink resolves outside system /usr or the venv itself.
+                if let Some(install_prefix) = real_py.parent().and_then(|p| p.parent()) {
+                    let prefix_buf = install_prefix.to_path_buf();
+                    let is_system = prefix_buf == Path::new("/")
+                        || prefix_buf == Path::new("/usr")
+                        || prefix_buf == Path::new("/usr/local");
+                    if !is_system && !prefix_buf.starts_with(venv_root) {
+                        let pair = (prefix_buf.clone(), prefix_buf);
+                        if !extra_ro_binds.contains(&pair) {
+                            extra_ro_binds.push(pair);
+                        }
+                    }
+                }
+            }
+        }
+
         let mut extra_env = vec![
             ("PYTHONDONTWRITEBYTECODE".to_string(), "1".to_string()),
             ("PYTHONUNBUFFERED".to_string(), "1".to_string()),
             ("PYTHONPATH".to_string(), "/src:/src/src".to_string()),
         ];
+        if let Some((venv_root, _)) = &discovered {
+            extra_env.push((
+                "VIRTUAL_ENV".to_string(),
+                venv_root.to_string_lossy().into_owned(),
+            ));
+        }
         extra_env.extend(cfg.extra_env.clone());
 
         Ok(EngineInvocation {
@@ -238,7 +371,16 @@ mod tests {
             .build_command(&target(), &lane(), &cfg(), 60)
             .expect("build ok");
 
-        assert!(invocation.inner_argv.contains(&"python3".to_string()));
+        assert!(
+            invocation.inner_argv.first().is_some_and(|p| {
+                p == "python3"
+                    || p.starts_with("/venv/bin/python")
+                    || p.ends_with("/.venv/bin/python")
+                    || p.ends_with("/.venv/bin/python3")
+            }),
+            "expected python3 or a venv python as argv[0], got {:?}",
+            invocation.inner_argv
+        );
         assert!(invocation.inner_argv.contains(&"/work/fuzz_harness.py".to_string()));
         assert!(invocation.inner_argv.contains(&"-max_total_time=60".to_string()));
         assert!(invocation.inner_argv.contains(&"-rss_limit_mb=512".to_string()));
@@ -321,5 +463,29 @@ mod tests {
         let adapter = AtherisAdapter;
         let mut state = telemetry();
         assert!(adapter.parse_log_line("just a log line", &mut state).is_none());
+    }
+
+    #[test]
+    fn test_discover_venv_python_finds_local_venv() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        let venv = root.join(".venv");
+        let bin = venv.join("bin");
+        let site_packages = venv
+            .join("lib")
+            .join("python3.12")
+            .join("site-packages")
+            .join("atheris");
+        std::fs::create_dir_all(&bin).expect("create bin");
+        std::fs::create_dir_all(&site_packages).expect("create site-packages");
+        std::fs::write(bin.join("python"), b"#!/bin/sh\n").expect("write python");
+        std::fs::write(site_packages.join("__init__.py"), b"").expect("write atheris init");
+
+        let found = discover_venv_python(root);
+        assert_eq!(
+            found,
+            Some((venv, PathBuf::from("bin/python"))),
+            "expected to discover local .venv python"
+        );
     }
 }

@@ -1,0 +1,35 @@
+# FuzzerLLM Arena v2 Master Plan (`M367` to `M406`)
+
+This plan defines the full overhaul of FuzzerLLM Arena into a cohesive, high density engineering tool with zero AI slop, Murmur inspired Pure OLED and subtle Liquid Glass surfaces, a persistent target Queue with bounded sandbox compilation, a dedicated 4 engine Seed Synthesis workbench with Murmur style BYOK provider management, and live verified backend accuracy.
+
+## 1. Settled Architecture Decisions (from `/grill-me`)
+
+1. Frontend Stack: Keep React 19 and TypeScript embedded in `fuzzerllm-arena` via `rust-embed` so remote headless fuzzing servers remain first class. Rebuild the UI cleanly on Radix UI primitives (`@radix-ui/react-tooltip`, `@radix-ui/react-tabs`, `@radix-ui/react-dialog`, `@radix-ui/react-select`, `@radix-ui/react-dropdown-menu`, `@radix-ui/react-switch`, `@radix-ui/react-popover`), Lucide icons, TanStack Table, uPlot, and ECharts.
+2. Visual System: Match Murmur (`Local-AI-Dash`) Pure OLED Apple Dark HIG tokens (`#000000` canvas, `#121214` surface, `#18181B` elevated, `#242428` active, hairline `rgba(255,255,255,0.08)` to `0.14` borders, `#F5F5F7` primary text, Apple HIG semantic colors `#30D158`, `#FF9F0A`, `#FF453A`, `#0A84FF` used strictly for real status dots and chart series). Provide a clean surface toggle between Subtle Liquid Glass (`backdrop-filter: blur(20px) saturate(150%)` with a 1px top specular highlight) and Solid OLED, plus 4 accent presets (`OLED`, `Blue`, `Amber`, `Crimson`). Ban all neon box shadow glows, background gradient blobs, and inline hex overrides inside view components.
+3. Navigation and Clarity: Combine a single row top glass tab bar (`Overview`, `Queue`, `Coverage`, `Crashes`, `Corpus`, `Seed Synthesis`, `Compare`, `Nodes`) with a collapsible left Workspace Batch and Target Rail (`240px`, collapsible to `52px`) showing active batches, live per target status dots, mini exec/s, edges, crash counts, and host CPU/RAM/`bwrap` isolation stats. Separate `Stream` (`Live 5 Hz`, `Reconnecting`, `Offline`) cleanly from `Runner` (`Running 24/32 cores`, `Idle`, `Paused`, `Replay`). Keep a compact bottom collapsible `Logs` drawer for raw worker output only.
+4. Interconnected Workflow: Clicking a target in the left rail or `Queue` scopes the active tab. Clicking a branch blocker in `Coverage` opens `Seed Synthesis` prefilled with that target and `file:line`. Clicking synthesis results opens `Corpus` highlighting the newly injected seeds. Clicking a stack frame in `Crashes` jumps straight to that line in `Coverage`, and clicking a crash input opens its seed in `Corpus`.
+5. Three Layer Help System:
+   - Layer 1: 150ms Radix hover tooltips on every KPI, status pill, table column header, chart legend, and action button stating plain English meaning and concrete thresholds.
+   - Layer 2: Collapsible one line context strip under each tab title stating what the view answers and where its actions lead.
+   - Layer 3: `?` Glossary and Keyboard Shortcuts modal (`1` to `8` tabs, `/` search, `L` logs, `Space` pause/resume).
+6. Seed Synthesis and BYOK: Retire the bottom "AI Boost" drawer completely. Build a dedicated `Seed Synthesis` tab with a 4 step flow covering all 4 engines (`Branch Magic`, `Concolic CRC32`, `Grammar Mining`, `LLM G2FUZZ`), an automatic engine recommendation badge, real stage timelines, seed previews, coverage delta, and a Murmur style BYOK provider panel supporting 1 click vendor presets, `.env` key detection (presence booleans only, never exposing secrets to the browser), custom OpenAI compatible endpoints, and live connection tests.
+7. Target Queue and Batch Scheduler: Persist watched folders, discovered harnesses across all 9 languages, build statuses, compiler error logs, batch priorities, and core scheduling policy (`Fair Time-Slice`, `UCB1 Adaptive`, `Manual Pin`) in Arena's SQLite database. Include a bounded `bwrap` compilation pool (default 4 build slots so compilation never starves fuzzing), a safe server side folder picker (`GET /api/v1/fs/browse`), and CLI flags (`fuzzerllm arena --watch <dir>`, `fuzzerllm arena queue ...`).
+8. Anti Slop Copy and Visual Gate: Enforce Mario's `match-my-writing-style` rules across every UI label, tooltip, glossary entry, and doc (zero em dashes, zero en dashes, zero double hyphens, zero emojis, zero cringe labels like "War Room", "Command Center", or "AI Boost", zero AI filler words). Enforce an automated static anti slop test gate plus real `1440x900` headless Brave screenshots of every tab in Glass and Solid OLED modes inspected visually before sign off.
+
+## 2. Wave Roadmap (`40` Milestones across `6` Waves)
+
+| Wave | IDs | Spec File | Focus |
+| :--- | :--- | :--- | :--- |
+| Wave 1 | `M367` to `M372` | [`WAVE1_M367_M372_LIVE_BACKEND_FIDELITY.md`](WAVE1_M367_M372_LIVE_BACKEND_FIDELITY.md) | Fix live observed crash parsing (`==PID==ERROR`), KPI state sync, multi slot worker IDs, `.venv` Atheris runner, real source lines in coverage overlay |
+| Wave 2 | `M373` to `M380` | [`WAVE2_M373_M380_QUEUE_AND_BATCH_SCHEDULER.md`](WAVE2_M373_M380_QUEUE_AND_BATCH_SCHEDULER.md) | SQLite Queue schema, 9 language folder scanner, bounded `bwrap` build pool, live watcher, time slice / UCB1 core rotation, safe folder picker API, CLI `--watch` |
+| Wave 3 | `M381` to `M385` | [`WAVE3_M381_M385_BYOK_AND_SEED_SYNTHESIS_API.md`](WAVE3_M381_M385_BYOK_AND_SEED_SYNTHESIS_API.md) | Murmur style BYOK provider registry & secret safe endpoints, unified 4 engine Seed Synthesis bridge & WS progress stream |
+| Wave 4 | `M386` to `M391` | [`WAVE4_M386_M391_DESIGN_SYSTEM_AND_SHELL_V2.md`](WAVE4_M386_M391_DESIGN_SYSTEM_AND_SHELL_V2.md) | Radix UI + Lucide + TanStack Table setup, OLED/Glass tokens, shared UI primitives, anti slop glossary, top header, left workspace rail, cross tab state, Logs drawer |
+| Wave 5 | `M392` to `M399` | [`WAVE5_M392_M399_VIEWS_V2_OVERHAUL.md`](WAVE5_M392_M399_VIEWS_V2_OVERHAUL.md) | Synced uPlot + token ECharts system and clean rebuild of all 8 views (`Overview`, `Queue`, `Seed Synthesis`, `Crashes`, `Coverage`, `Corpus`, `Compare`, `Nodes`) |
+| Wave 6 | `M400` to `M406` | [`WAVE6_M400_M406_ANTI_SLOP_VISUAL_GATE_AND_RELEASE.md`](WAVE6_M400_M406_ANTI_SLOP_VISUAL_GATE_AND_RELEASE.md) | Automated anti slop copy & style gate, worker style guide, headless Brave `1440x900` visual screenshot audit & polish, live E2E proof, docs sync, release gate |
+
+## 3. Orchestration Rules for Local GPU Fleet and COI Workers
+
+1. Always pass `milestones/arena_v2/WORKER_STYLE_GUIDE.md` via `--context` on every UI, tooltip, glossary, and documentation dispatch so local models inherit Mario's writing rules and exact CSS tokens automatically.
+2. Keep specs strictly single file with exact Rust/TypeScript/Python signatures via `--api-from` or `--context`.
+3. Never accept a UI wave on `tsc --noEmit` alone. Every Wave 4 and Wave 5 view must pass the static anti slop test gate (`M400`) and be visually inspected via headless Brave `1440x900` screenshots (`M402` and `M403`).
+4. Keep [src/fuzzer_llm/visualizer](../../src/fuzzer_llm/visualizer) (`fuzzerllm view`) completely untouched and decoupled from Arena.

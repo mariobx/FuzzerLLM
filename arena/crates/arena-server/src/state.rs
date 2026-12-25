@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use tokio::sync::{broadcast, Mutex, RwLock};
 
-use arena_core::{ArenaManifest, CampaignStore, LogLine, TelemetryAggregator, WsServerMsg, HostNodeStatus};
-use arena_runner::{PythonBridge, TargetCoverageReport, WorkerPool};
+use arena_core::{ArenaManifest, CampaignStore, LogLine, ProviderStore, TelemetryAggregator, WsServerMsg, HostNodeStatus};
+use arena_runner::{BuildPool, PythonBridge, TargetCoverageReport, WorkerPool};
 
 const LOG_BUF_CAP: usize = 400;
 
@@ -59,6 +59,9 @@ pub struct AppState {
     pub log_buf: Arc<Mutex<Vec<LogLine>>>,
     pub coverage_cache: Arc<RwLock<HashMap<String, TargetCoverageReport>>>,
     pub fleet_hosts: Arc<RwLock<HashMap<String, HostNodeStatus>>>,
+    pub provider_store: Arc<ProviderStore>,
+    #[allow(dead_code)]
+    pub build_pool: Arc<BuildPool>,
     pub max_workers: usize,
     pub mem_limit_mb: u64,
     pub agent_hub: Arc<Mutex<crate::hub_agents::AgentHub>>,

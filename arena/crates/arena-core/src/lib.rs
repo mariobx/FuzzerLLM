@@ -4,10 +4,14 @@ pub mod crash;
 pub mod manifest;
 pub mod metrics;
 pub mod protocol;
+pub mod providers;
+pub mod queue;
 pub mod store;
 
 pub use crash::*;
 pub use manifest::*;
 pub use metrics::*;
 pub use protocol::*;
+pub use providers::*;
+pub use queue::*;
 pub use store::*;

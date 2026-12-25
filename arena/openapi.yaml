@@ -312,7 +312,7 @@ paths:
                 type: object
   /api/v1/crashes/{id}/advisory:
     post:
-      summary: Generate exploitability & security advisory
+      summary: Generate exploitability and security advisory
       description: Scores crash exploitability (CWE, CVSS 3.1 estimate, access type) and renders a GitHub Security Advisory Markdown report via arena-bridge.
       parameters:
         - name: id
@@ -341,7 +341,7 @@ paths:
           description: Crash not found
   /api/v1/crashes/{id}/root-cause:
     post:
-      summary: Analyze crash root cause & patch diff
+      summary: Analyze crash root cause and patch diff
       description: Analyzes a crash to determine its root cause category, associated CWE, and a suggested guard with a unified diff hint for remediation.
       parameters:
         - name: id
@@ -467,8 +467,8 @@ paths:
           description: Unknown target
   /api/v1/corpus/{target_id}/branch-seeds:
     post:
-      summary: Synthesize branch-condition magic & boundary seeds
-      description: Statically extracts magic byte comparisons, length guards, and switch constants from the target's source files and writes targeted boundary seeds directly into its corpus directory.
+      summary: Synthesize branch-condition magic and boundary seeds
+      description: Statically extracts magic byte comparisons, length guards, and switch constants from the target source files and writes targeted boundary seeds directly into its corpus directory.
       parameters:
         - name: target_id
           in: path
@@ -668,7 +668,7 @@ paths:
   /api/v1/scheduler/bandit:
     post:
       summary: Compute Multi-Armed Bandit core allocation
-      description: Computes UCB1 + coverage-velocity CPU core reallocation across active fuzzing targets via arena-bridge.
+      description: Computes UCB1 and coverage-velocity CPU core reallocation across active fuzzing targets via arena-bridge.
       requestBody:
         content:
           application/json:
@@ -693,6 +693,302 @@ paths:
                     type: array
                     items:
                       type: object
+  /api/v1/queue:
+    get:
+      summary: Get queue snapshot
+      description: Returns the current Arena v2 build queue snapshot including sources, items, and scheduler state.
+      responses:
+        "200":
+          description: Queue snapshot
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/QueueSnapshot'
+  /api/v1/queue/sources:
+    post:
+      summary: Add and scan directory source
+      description: Registers a new directory source, scans it for fuzz targets, and begins watching for changes.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/QueueSourceAdd'
+      responses:
+        "200":
+          description: Source added and scanned
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/QueueSource'
+        "409":
+          description: Source already exists
+  /api/v1/queue/sources/{id}:
+    delete:
+      summary: Remove source and cascade items
+      description: Removes a directory source and cascades the deletion to all of its queued items.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Source removed
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  removed_source:
+                    type: string
+                  removed_items:
+                    type: integer
+        "404":
+          description: Source not found
+  /api/v1/queue/sources/{id}/rescan:
+    post:
+      summary: Rescan directory source
+      description: Re-scans an existing directory source and updates its queued items to reflect on-disk changes.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Rescan complete
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/QueueSource'
+        "404":
+          description: Source not found
+  /api/v1/queue/items/{id}:
+    patch:
+      summary: Update queue item
+      description: Updates the priority, enabled flag, pinned workers, or status of a queued build item.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/QueueItemUpdate'
+      responses:
+        "200":
+          description: Item updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/QueueItem'
+        "404":
+          description: Item not found
+  /api/v1/queue/items/{id}/retry:
+    post:
+      summary: Retry failed build
+      description: Re-queues a failed build item for a bounded BuildPool retry attempt.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Retry scheduled
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  item_id:
+                    type: string
+                  queued:
+                    type: boolean
+        "404":
+          description: Item not found
+        "409":
+          description: BuildPool at capacity
+  /api/v1/queue/policy:
+    put:
+      summary: Update queue scheduling policy
+      description: Updates the queue scheduling policy including fair_time_slice, ucb1_adaptive, manual_pin, and build_concurrency.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/QueuePolicy'
+      responses:
+        "200":
+          description: Policy updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/QueuePolicy'
+  /api/v1/fs/browse:
+    get:
+      summary: Browse server directory
+      description: Lists a safe, sandboxed server directory for the folder picker. The path is confined to the allowed root.
+      parameters:
+        - name: path
+          in: query
+          required: false
+          schema:
+            type: string
+            default: /
+      responses:
+        "200":
+          description: Directory listing
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DirectoryListing'
+        "400":
+          description: Path outside allowed root
+  /api/v1/providers:
+    get:
+      summary: List provider status entries
+      description: Lists safe, masked provider status entries without exposing any secret material.
+      responses:
+        "200":
+          description: Provider status list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ProviderStatus'
+    post:
+      summary: Save provider metadata and secret
+      description: Saves provider metadata and a local 0600 secret file. The secret is stored server-side and never returned.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProviderSave'
+      responses:
+        "200":
+          description: Provider saved
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProviderStatus'
+        "409":
+          description: Provider id already exists
+  /api/v1/providers/{id}:
+    delete:
+      summary: Remove provider
+      description: Removes a provider and its local secret file.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Provider removed
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  removed:
+                    type: string
+        "404":
+          description: Provider not found
+  /api/v1/providers/{id}/test:
+    post:
+      summary: Test provider connection
+      description: Runs a server-side live connection and model discovery test against the provider.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Provider test result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProviderTest'
+        "404":
+          description: Provider not found
+  /api/v1/synthesis/{target_id}/recommend:
+    get:
+      summary: Recommend synthesis engine
+      description: Returns the recommended synthesis engine for a target based on its manifest and coverage profile.
+      parameters:
+        - name: target_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Engine recommendation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SynthesisRecommendation'
+        "404":
+          description: Unknown target or no manifest loaded
+  /api/v1/synthesis/{target_id}/run:
+    post:
+      summary: Run unified synthesis
+      description: Runs the unified four-engine synthesis pipeline (branch_magic, concolic_crc32, grammar_infill, llm_g2fuzz) for a target.
+      parameters:
+        - name: target_id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SynthesisRun'
+      responses:
+        "200":
+          description: Synthesis run summary
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SynthesisRunResult'
+        "404":
+          description: Unknown target or no manifest loaded
+  /api/v1/synthesis/history:
+    get:
+      summary: List synthesis history
+      description: Returns persisted synthesis run history.
+      parameters:
+        - name: target_id
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Synthesis history
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/SynthesisHistoryEntry'
   /ws:
     get:
       summary: Telemetry WebSocket
@@ -712,3 +1008,238 @@ components:
     bearerAuth:
       type: http
       scheme: bearer
+  schemas:
+    QueueSnapshot:
+      type: object
+      properties:
+        sources:
+          type: array
+          items:
+            $ref: '#/components/schemas/QueueSource'
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/QueueItem'
+        policy:
+          $ref: '#/components/schemas/QueuePolicy'
+        build_pool:
+          $ref: '#/components/schemas/BuildPoolStatus'
+    QueueSource:
+      type: object
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        path:
+          type: string
+        watched:
+          type: boolean
+        target_count:
+          type: integer
+        item_count:
+          type: integer
+        last_scan_at:
+          type: string
+          format: date-time
+        status:
+          type: string
+          enum: [scanning, ready, error]
+    QueueSourceAdd:
+      type: object
+      required:
+        - name
+        - path
+      properties:
+        name:
+          type: string
+        path:
+          type: string
+        watch:
+          type: boolean
+          default: true
+    QueueItem:
+      type: object
+      properties:
+        id:
+          type: string
+        source_id:
+          type: string
+        target_id:
+          type: string
+        name:
+          type: string
+        priority:
+          type: integer
+        enabled:
+          type: boolean
+        pinned_workers:
+          type: array
+          items:
+            type: string
+        status:
+          type: string
+          enum: [pending, running, succeeded, failed, retrying]
+        attempts:
+          type: integer
+        last_error:
+          type: string
+        updated_at:
+          type: string
+          format: date-time
+    QueueItemUpdate:
+      type: object
+      properties:
+        priority:
+          type: integer
+        enabled:
+          type: boolean
+        pinned_workers:
+          type: array
+          items:
+            type: string
+        status:
+          type: string
+          enum: [pending, running, succeeded, failed, retrying]
+    QueuePolicy:
+      type: object
+      properties:
+        fair_time_slice:
+          type: boolean
+          default: true
+        ucb1_adaptive:
+          type: boolean
+          default: true
+        manual_pin:
+          type: boolean
+          default: false
+        build_concurrency:
+          type: integer
+          default: 4
+    BuildPoolStatus:
+      type: object
+      properties:
+        capacity:
+          type: integer
+        active:
+          type: integer
+        queued:
+          type: integer
+    DirectoryListing:
+      type: object
+      properties:
+        path:
+          type: string
+        parent:
+          type: string
+        entries:
+          type: array
+          items:
+            type: object
+            properties:
+              name:
+                type: string
+              path:
+                type: string
+              type:
+                type: string
+                enum: [directory, file]
+    ProviderStatus:
+      type: object
+      properties:
+        id:
+          type: string
+        kind:
+          type: string
+          enum: [openai, anthropic, gemini, local]
+        display_name:
+          type: string
+        model:
+          type: string
+        ready:
+          type: boolean
+        last_tested_at:
+          type: string
+          format: date-time
+    ProviderSave:
+      type: object
+      required:
+        - id
+        - kind
+      properties:
+        id:
+          type: string
+        kind:
+          type: string
+          enum: [openai, anthropic, gemini, local]
+        display_name:
+          type: string
+        model:
+          type: string
+        endpoint:
+          type: string
+        api_key:
+          type: string
+          description: Secret material. Stored server-side with 0600 permissions and never returned in responses.
+    ProviderTest:
+      type: object
+      properties:
+        ok:
+          type: boolean
+        model:
+          type: string
+        latency_ms:
+          type: integer
+        error:
+          type: string
+    SynthesisRecommendation:
+      type: object
+      properties:
+        engine:
+          type: string
+          enum: [branch_magic, concolic_crc32, grammar_infill, llm_g2fuzz]
+        confidence:
+          type: number
+          format: float
+        reason:
+          type: string
+    SynthesisRun:
+      type: object
+      properties:
+        engine:
+          type: string
+          enum: [branch_magic, concolic_crc32, grammar_infill, llm_g2fuzz]
+        max_seeds:
+          type: integer
+          default: 32
+    SynthesisRunResult:
+      type: object
+      properties:
+        engine:
+          type: string
+        ok:
+          type: boolean
+        constraints_found:
+          type: integer
+        seeds_written:
+          type: integer
+        corpus_dir:
+          type: string
+        seed_filenames:
+          type: array
+          items:
+            type: string
+    SynthesisHistoryEntry:
+      type: object
+      properties:
+        target_id:
+          type: string
+        engine:
+          type: string
+        started_at:
+          type: string
+          format: date-time
+        seeds_written:
+          type: integer
+        ok:
+          type: boolean

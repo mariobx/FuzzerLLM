@@ -263,6 +263,41 @@ pub struct BranchSeedsResponse {
     pub error: Option<String>,
 }
 
+/// Preview of a single synthesized seed returned by the unified synthesis engine.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SynthesisSeedPreview {
+    pub filename: String,
+    pub size_bytes: u64,
+    pub sha256: String,
+    pub hex_preview: String,
+    pub ascii_preview: String,
+    #[serde(default)]
+    pub rationale: String,
+}
+
+/// Unified response from the `synthesize_seeds` bridge action (all 4 engines).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct UnifiedSynthesisResponse {
+    pub ok: bool,
+    #[serde(default)]
+    pub engine: String,
+    #[serde(default)]
+    pub target_id: String,
+    #[serde(default)]
+    pub corpus_before: u64,
+    #[serde(default)]
+    pub corpus_after: u64,
+    #[serde(default)]
+    pub seeds_added: u64,
+    #[serde(default)]
+    pub constraints_found: u64,
+    #[serde(default)]
+    pub seeds: Vec<SynthesisSeedPreview>,
+    #[serde(default)]
+    pub stages: Vec<Value>,
+    pub error: Option<String>,
+}
+
 /// Client for the Python `arena-bridge` subprocess.
 ///
 /// All subprocess output is treated as untrusted: no `unsafe` is used and no
@@ -286,19 +321,37 @@ impl PythonBridge {
         request: &str,
         timeout: Duration,
     ) -> Result<String, RunnerError> {
-        let mut child = Command::new(&self.cfg.bin_path)
-            .args(argv)
+        self.spawn_collect_with_env(argv, request, timeout, &[]).await
+    }
+
+    /// Spawn the bridge binary with the given argv, optional extra environment
+    /// variables, and feed `request` on stdin.
+    ///
+    /// Environment variables are passed ONLY to the child process environment
+    /// and are never placed on argv or serialized into logs.
+    async fn spawn_collect_with_env(
+        &self,
+        argv: &[String],
+        request: &str,
+        timeout: Duration,
+        env_vars: &[(String, String)],
+    ) -> Result<String, RunnerError> {
+        let mut cmd = Command::new(&self.cfg.bin_path);
+        cmd.args(argv)
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(|e| {
-                RunnerError::BridgeError(format!(
-                    "failed to spawn bridge {:?}: {}",
-                    self.cfg.bin_path, e
-                ))
-            })?;
+            .kill_on_drop(true);
+        for (k, v) in env_vars {
+            cmd.env(k, v);
+        }
+
+        let mut child = cmd.spawn().map_err(|e| {
+            RunnerError::BridgeError(format!(
+                "failed to spawn bridge {:?}: {}",
+                self.cfg.bin_path, e
+            ))
+        })?;
 
         let mut stdin = child.stdin.take().ok_or_else(|| {
             RunnerError::BridgeError("bridge stdin was not piped".to_string())
@@ -675,6 +728,90 @@ impl PythonBridge {
 
         let resp: BranchSeedsResponse = serde_json::from_value(value).map_err(|e| {
             RunnerError::BridgeError(format!("failed to deserialize BranchSeedsResponse: {}", e))
+        })?;
+
+        Ok(resp)
+    }
+
+    /// Run the unified 4-engine `synthesize_seeds` bridge action.
+    ///
+    /// SECURITY INVARIANT: provider credentials (`base_url`, `api_key`, `model`,
+    /// `protocol`) are passed ONLY as child process environment variables
+    /// (`FUZZERLLM_SYNTH_BASE_URL`, `FUZZERLLM_SYNTH_API_KEY`,
+    /// `FUZZERLLM_SYNTH_MODEL`, `FUZZERLLM_SYNTH_PROTOCOL`). They are NEVER
+    /// placed on command-line argv and NEVER serialized into the request
+    /// payload or logs.
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    pub async fn synthesize_seeds(
+        &self,
+        target_id: &str,
+        engine: &str,
+        source_files: &[PathBuf],
+        corpus_dir: &Path,
+        max_seeds: u32,
+        blocker_file: Option<&str>,
+        blocker_line: Option<u32>,
+        blocker_kind: Option<&str>,
+        provider_env: Option<(&str, Option<&str>, Option<&str>, Option<&str>)>,
+    ) -> Result<UnifiedSynthesisResponse, RunnerError> {
+        let payload = serde_json::json!({
+            "action": "synthesize_seeds",
+            "target_id": target_id,
+            "engine": engine,
+            "source_files": source_files
+                .iter()
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect::<Vec<_>>(),
+            "corpus_dir": corpus_dir.to_string_lossy(),
+            "max_seeds": max_seeds,
+            "blocker_file": blocker_file,
+            "blocker_line": blocker_line,
+            "blocker_kind": blocker_kind,
+        });
+        let request = serde_json::to_string(&payload)
+            .map_err(|e| RunnerError::BridgeError(format!("failed to serialize request: {}", e)))?;
+
+        // Build child-only environment variables for provider credentials.
+        // These are never placed on argv and never serialized into the payload.
+        let mut env_vars: Vec<(String, String)> = Vec::new();
+        if let Some((base_url, api_key, model, protocol)) = provider_env {
+            env_vars.push((
+                "FUZZERLLM_SYNTH_BASE_URL".to_string(),
+                base_url.to_string(),
+            ));
+            if let Some(key) = api_key {
+                env_vars.push(("FUZZERLLM_SYNTH_API_KEY".to_string(), key.to_string()));
+            }
+            if let Some(m) = model {
+                env_vars.push(("FUZZERLLM_SYNTH_MODEL".to_string(), m.to_string()));
+            }
+            if let Some(p) = protocol {
+                env_vars.push(("FUZZERLLM_SYNTH_PROTOCOL".to_string(), p.to_string()));
+            }
+        }
+
+        let argv = vec!["arena-bridge".to_string()];
+        let stdout = self
+            .spawn_collect_with_env(
+                &argv,
+                &request,
+                Duration::from_secs(self.cfg.boost_timeout_secs),
+                &env_vars,
+            )
+            .await?;
+
+        let value: Value = serde_json::from_str(&stdout).map_err(|e| {
+            RunnerError::BridgeError(format!(
+                "failed to parse bridge JSON response: {}: {}",
+                e, stdout
+            ))
+        })?;
+
+        let resp: UnifiedSynthesisResponse = serde_json::from_value(value).map_err(|e| {
+            RunnerError::BridgeError(format!(
+                "failed to deserialize UnifiedSynthesisResponse: {}",
+                e
+            ))
         })?;
 
         Ok(resp)
@@ -1256,6 +1393,117 @@ print(json.dumps({
         assert_eq!(resp.constraints_found, 5);
         assert_eq!(resp.seeds_written, 3);
         assert_eq!(resp.seed_filenames, vec!["seed1.bin", "seed2.bin", "seed3.bin"]);
+        assert!(resp.error.is_none());
+    }
+
+    #[tokio::test]
+    async fn test_synthesize_seeds_parses_response() {
+        let bin = mock_bin("mock_synthesize_seeds.py");
+        write_mock_script(
+            &bin,
+            r#"#!/usr/bin/env python3
+import sys, json, os
+data = json.load(sys.stdin)
+assert data["action"] == "synthesize_seeds"
+assert data["target_id"] == "target-1"
+assert data["engine"] == "unified"
+assert data["source_files"] == ["src/a.c", "src/b.c"]
+assert data["corpus_dir"] == "/tmp/corpus"
+assert data["max_seeds"] == 7
+assert data["blocker_file"] == "src/a.c"
+assert data["blocker_line"] == 42
+assert data["blocker_kind"] == "branch"
+# Provider credentials must arrive via environment only, never in the payload.
+assert "api_key" not in data
+assert "base_url" not in data
+assert "model" not in data
+assert "protocol" not in data
+assert os.environ.get("FUZZERLLM_SYNTH_BASE_URL") == "https://example.invalid"
+assert os.environ.get("FUZZERLLM_SYNTH_API_KEY") == "sk-test-secret"
+assert os.environ.get("FUZZERLLM_SYNTH_MODEL") == "test-model"
+assert os.environ.get("FUZZERLLM_SYNTH_PROTOCOL") == "openai"
+print(json.dumps({
+    "ok": True,
+    "engine": "unified",
+    "target_id": "target-1",
+    "corpus_before": 4,
+    "corpus_after": 6,
+    "seeds_added": 2,
+    "constraints_found": 3,
+    "seeds": [
+        {
+            "filename": "seed_0001.bin",
+            "size_bytes": 16,
+            "sha256": "abc123",
+            "hex_preview": "41424344",
+            "ascii_preview": "ABCD",
+            "rationale": "covers branch",
+        },
+        {
+            "filename": "seed_0002.bin",
+            "size_bytes": 8,
+            "sha256": "def456",
+            "hex_preview": "45464748",
+            "ascii_preview": "EFGH",
+        },
+    ],
+    "stages": [{"stage": "branch", "seeds": 1}, {"stage": "llm", "seeds": 1}],
+    "error": None,
+}))
+"#,
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&bin, PermissionsExt::from_mode(0o755))
+                .expect("chmod mock script");
+        }
+
+        let cfg = PythonBridgeConfig {
+            bin_path: bin,
+            quick_timeout_secs: 15,
+            boost_timeout_secs: 120,
+        };
+        let bridge = PythonBridge::new(cfg);
+
+        let sources = vec![PathBuf::from("src/a.c"), PathBuf::from("src/b.c")];
+        let result = bridge
+            .synthesize_seeds(
+                "target-1",
+                "unified",
+                &sources,
+                Path::new("/tmp/corpus"),
+                7,
+                Some("src/a.c"),
+                Some(42),
+                Some("branch"),
+                Some((
+                    "https://example.invalid",
+                    Some("sk-test-secret"),
+                    Some("test-model"),
+                    Some("openai"),
+                )),
+            )
+            .await;
+        assert!(result.is_ok(), "expected ok, got {:?}", result);
+        let resp = result.unwrap();
+        assert!(resp.ok);
+        assert_eq!(resp.engine, "unified");
+        assert_eq!(resp.target_id, "target-1");
+        assert_eq!(resp.corpus_before, 4);
+        assert_eq!(resp.corpus_after, 6);
+        assert_eq!(resp.seeds_added, 2);
+        assert_eq!(resp.constraints_found, 3);
+        assert_eq!(resp.seeds.len(), 2);
+        assert_eq!(resp.seeds[0].filename, "seed_0001.bin");
+        assert_eq!(resp.seeds[0].size_bytes, 16);
+        assert_eq!(resp.seeds[0].sha256, "abc123");
+        assert_eq!(resp.seeds[0].hex_preview, "41424344");
+        assert_eq!(resp.seeds[0].ascii_preview, "ABCD");
+        assert_eq!(resp.seeds[0].rationale, "covers branch");
+        assert_eq!(resp.seeds[1].filename, "seed_0002.bin");
+        assert_eq!(resp.seeds[1].rationale, "");
+        assert_eq!(resp.stages.len(), 2);
         assert!(resp.error.is_none());
     }
 }

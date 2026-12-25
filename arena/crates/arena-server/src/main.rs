@@ -3,20 +3,23 @@
 mod assets;
 mod auth;
 mod hub_agents;
+mod providers_routes;
+mod queue_routes;
 mod routes;
 mod state;
 mod ws;
 
-use std::path::PathBuf;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use arena_core::{
-    ArenaManifest, CampaignStore, ControlCommand, CrashSummary, LogLine, TelemetryAggregator,
-    WsServerMsg,
-};
 use arena_core::format_hex_preview;
+use arena_core::{
+    ArenaManifest, CampaignStore, ControlCommand, CrashSummary, LogLine, QueueSource,
+    TelemetryAggregator, WsServerMsg,
+};
 use arena_runner::{
     EnsembleCoordinator, EnsembleLaneDir, PythonBridge, PythonBridgeConfig, RunnerOutputEvent,
     SandboxLimits, WorkerPool,
@@ -74,12 +77,17 @@ struct Cli {
     /// Automatically start the campaign on startup.
     #[arg(long, default_value_t = false)]
     autostart: bool,
+
+    /// Directory to watch and ingest into the Arena target queue (repeatable).
+    #[arg(long = "watch")]
+    watch: Vec<PathBuf>,
 }
 
 /// Validates CLI arguments and determines which server mode to run.
 fn validate_startup(cli: &Cli) -> Result<ServerMode, (i32, String)> {
     let has_manifest = cli.manifest.is_some();
     let has_replay = cli.replay.is_some();
+    let has_watch = !cli.watch.is_empty();
 
     if has_manifest && has_replay {
         return Err((
@@ -88,21 +96,29 @@ fn validate_startup(cli: &Cli) -> Result<ServerMode, (i32, String)> {
         ));
     }
 
-    if !has_manifest && !has_replay {
+    if has_replay && has_watch {
         return Err((
             2,
-            "exactly one of --manifest or --replay is required".to_string(),
+            "specify at most one of --replay or --watch".to_string(),
         ));
     }
 
-    if has_manifest && !cli.dangerously_execute_created_code {
+    if !has_manifest && !has_replay && !has_watch {
         return Err((
             2,
-            "SECURITY REFUSAL: --manifest requires --dangerously-execute-created-code".to_string(),
+            "exactly one of --manifest, --replay, or --watch is required".to_string(),
         ));
     }
 
-    if has_manifest {
+    if (has_manifest || has_watch) && !cli.dangerously_execute_created_code {
+        return Err((
+            2,
+            "SECURITY REFUSAL: --manifest/--watch requires --dangerously-execute-created-code"
+                .to_string(),
+        ));
+    }
+
+    if has_manifest || has_watch {
         Ok(ServerMode::Live)
     } else {
         Ok(ServerMode::Replay)
@@ -233,6 +249,93 @@ async fn serve_until_signal() {
     }
 }
 
+/// Registers a watch directory as a queue source, discovers initial harnesses,
+/// and spawns a lightweight polling loop that rescans for newly created scripts.
+async fn register_watch_source(state: &AppState, dir: &Path) {
+    let dir_str = dir.to_string_lossy().to_string();
+    let corpus_root = dir.to_path_buf();
+
+    let ts = now_ms();
+    let src = QueueSource {
+        id: dir_str.clone(),
+        path: dir_str.clone(),
+        label: dir_str.clone(),
+        watch_enabled: true,
+        last_scan_ms: ts,
+        discovered_count: 0,
+        created_at_ms: ts,
+    };
+
+    {
+        let store = state.store.lock().await;
+        if let Err(err) = store.upsert_queue_source(&src) {
+            tracing::warn!(dir = %dir_str, %err, "failed to register queue source");
+            return;
+        }
+    }
+
+    let initial = arena_runner::discover_harnesses_in_dir(dir, &src.id, &src.label, &corpus_root);
+    let mut known_ids: HashSet<String> = HashSet::new();
+    if !initial.is_empty() {
+        let store = state.store.lock().await;
+        for harness in &initial {
+            known_ids.insert(harness.id.clone());
+            if let Err(err) = store.upsert_queue_item(harness) {
+                tracing::warn!(dir = %dir_str, %err, "failed to upsert initial harness");
+            }
+        }
+    }
+
+    let state_clone = state.clone();
+    let watch_dir = dir.to_path_buf();
+    let source_id = src.id.clone();
+    let source_label = src.label.clone();
+    let corpus_root = corpus_root.clone();
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(5));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        // Skip the immediate first tick; initial discovery already ran.
+        interval.tick().await;
+        loop {
+            interval.tick().await;
+            let discovered = arena_runner::discover_harnesses_in_dir(
+                &watch_dir,
+                &source_id,
+                &source_label,
+                &corpus_root,
+            );
+            if discovered.is_empty() {
+                continue;
+            }
+            let mut new_count = 0usize;
+            {
+                let store = state_clone.store.lock().await;
+                for harness in &discovered {
+                    match store.upsert_queue_item(harness) {
+                        Ok(()) => {
+                            if known_ids.insert(harness.id.clone()) {
+                                new_count += 1;
+                            }
+                        }
+                        Err(err) => {
+                            tracing::warn!(dir = %watch_dir.display(), %err, "failed to upsert discovered harness");
+                        }
+                    }
+                }
+            }
+            if new_count > 0 {
+                let snapshot_opt = {
+                    let store = state_clone.store.lock().await;
+                    store.load_queue_snapshot().ok()
+                };
+                if let Some(snapshot) = snapshot_opt {
+                    state_clone.broadcast(WsServerMsg::QueueUpdated { snapshot });
+                }
+            }
+        }
+    });
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
     tracing_subscriber::fmt()
@@ -271,7 +374,7 @@ async fn main() -> ExitCode {
         }
     }
 
-    let store = match CampaignStore::open(&db_path) {
+    let store = match CampaignStore::open(db_path.as_path()) {
         Ok(store) => store,
         Err(err) => {
             eprintln!("failed to open campaign database at {db_path:?}: {err}");
@@ -298,6 +401,11 @@ async fn main() -> ExitCode {
     let coverage_cache = Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new()));
     let fleet_hosts = Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new()));
 
+    let provider_store = Arc::new(arena_core::ProviderStore::new(
+        arena_core::default_config_dir(),
+    ));
+    let build_pool = Arc::new(arena_runner::BuildPool::new(4));
+
     let mut state = AppState {
         mode,
         auth,
@@ -315,121 +423,128 @@ async fn main() -> ExitCode {
         max_workers: workers,
         mem_limit_mb: cli.mem_limit_mb,
         agent_hub: Arc::new(tokio::sync::Mutex::new(agent_hub)),
+        provider_store,
+        build_pool,
         started_at: std::time::Instant::now(),
     };
 
     if mode == ServerMode::Live {
-        let manifest_path = cli
-            .manifest
-            .clone()
-            .expect("startup validation guarantees a manifest in live mode");
-
-        let manifest = match ArenaManifest::load_from_path(&manifest_path) {
-            Ok(manifest) => Arc::new(manifest),
-            Err(err) => {
-                eprintln!("failed to load manifest: {err}");
-                return ExitCode::from(1);
-            }
-        };
-
-        state.manifest = Some(manifest.clone());
-
-        let cid = match state
-            .store
-            .lock()
-            .await
-            .create_campaign(&manifest, now_ms(), cli.duration)
-        {
-            Ok(id) => id,
-            Err(err) => {
-                eprintln!("failed to create campaign: {err}");
-                return ExitCode::from(1);
-            }
-        };
-        state.set_campaign_id(cid.clone()).await;
-
-        let pool_cfg = arena_runner::PoolConfig {
-            host_id: "local".to_string(),
-            default_workers: workers,
-            limits: SandboxLimits {
-                mem_limit_mb: cli.mem_limit_mb,
-                ..SandboxLimits::default()
-            },
-            work_root: std::env::temp_dir().join("fuzzerllm-arena-work"),
-        };
-
-        let (event_tx, event_rx) = tokio::sync::mpsc::channel::<RunnerOutputEvent>(256);
-
-        let work_root = pool_cfg.work_root.clone();
-        let worker_pool = Arc::new(WorkerPool::new((*manifest).clone(), pool_cfg, event_tx));
-        state.pool = Some(worker_pool.clone());
-
-        let aggregator = state.aggregator.clone();
-        let campaign_id = cid.clone();
-        tokio::spawn(run_event_loop(event_rx, state.clone(), aggregator, campaign_id));
-
-        for target in &manifest.targets {
-            let bundle_dir = work_root.join("bundles").join(&target.id);
-            match hub_agents::AgentHub::build_target_bundle(
-                target,
-                &manifest.source_root,
-                &bundle_dir,
-            ) {
-                Ok((path, sha)) => {
-                    state
-                        .agent_hub
-                        .lock()
-                        .await
-                        .bundle_cache
-                        .insert(target.id.clone(), (path, sha));
-                }
+        if let Some(manifest_path) = cli.manifest.clone() {
+            let manifest = match ArenaManifest::load_from_path(manifest_path.as_path()) {
+                Ok(manifest) => Arc::new(manifest),
                 Err(err) => {
-                    tracing::warn!(target_id = %target.id, %err, "failed to prebuild target bundle; continuing without it");
+                    eprintln!("failed to load manifest: {err}");
+                    return ExitCode::from(1);
                 }
-            }
-        }
+            };
 
-        let has_ensemble = manifest
-            .targets
-            .iter()
-            .any(|t| t.effective_lanes().len() >= 2);
-        if has_ensemble {
-            let lanes: Vec<EnsembleLaneDir> = manifest
-                .targets
-                .iter()
-                .filter(|t| t.effective_lanes().len() >= 2)
-                .flat_map(|t| {
-                    t.effective_lanes().into_iter().map(move |lane| EnsembleLaneDir {
-                        target_id: t.id.clone(),
-                        lane_id: lane.id.clone(),
-                        corpus_dir: t.corpus_dir.clone(),
-                        import_dir: t.corpus_dir.clone(),
-                    })
-                })
-                .collect();
+            state.manifest = Some(manifest.clone());
 
-            let (ens_tx, mut ens_rx) = tokio::sync::mpsc::channel::<WsServerMsg>(64);
-            let (_shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
-            let ws_tx = state.ws_tx.clone();
-            tokio::spawn(async move {
-                while let Some(msg) = ens_rx.recv().await {
-                    if ws_tx.send(msg).is_err() {
-                        break;
+            let cid = match state
+                .store
+                .lock()
+                .await
+                .create_campaign(&manifest, now_ms(), cli.duration)
+            {
+                Ok(id) => id,
+                Err(err) => {
+                    eprintln!("failed to create campaign: {err}");
+                    return ExitCode::from(1);
+                }
+            };
+            state.set_campaign_id(cid.clone()).await;
+
+            let pool_cfg = arena_runner::PoolConfig {
+                host_id: "local".to_string(),
+                default_workers: workers,
+                limits: SandboxLimits {
+                    mem_limit_mb: cli.mem_limit_mb,
+                    ..SandboxLimits::default()
+                },
+                work_root: std::env::temp_dir().join("fuzzerllm-arena-work"),
+            };
+
+            let (event_tx, event_rx) = tokio::sync::mpsc::channel::<RunnerOutputEvent>(256);
+
+            let work_root = pool_cfg.work_root.clone();
+            let worker_pool = Arc::new(WorkerPool::new((*manifest).clone(), pool_cfg, event_tx));
+            state.pool = Some(worker_pool.clone());
+
+            let aggregator = state.aggregator.clone();
+            let campaign_id = cid.clone();
+            tokio::spawn(run_event_loop(event_rx, state.clone(), aggregator, campaign_id));
+
+            for target in &manifest.targets {
+                let bundle_dir = work_root.join("bundles").join(&target.id);
+                match hub_agents::AgentHub::build_target_bundle(
+                    target,
+                    &manifest.source_root,
+                    &bundle_dir,
+                ) {
+                    Ok((path, sha)) => {
+                        state
+                            .agent_hub
+                            .lock()
+                            .await
+                            .bundle_cache
+                            .insert(target.id.clone(), (path, sha));
+                    }
+                    Err(err) => {
+                        tracing::warn!(target_id = %target.id, %err, "failed to prebuild target bundle; continuing without it");
                     }
                 }
-            });
+            }
 
-            let coordinator = EnsembleCoordinator::default_coordinator();
-            coordinator.spawn_sync_loop(lanes, 10, ens_tx, shutdown_rx);
+            let has_ensemble = manifest
+                .targets
+                .iter()
+                .any(|t| t.effective_lanes().len() >= 2);
+            if has_ensemble {
+                let lanes: Vec<EnsembleLaneDir> = manifest
+                    .targets
+                    .iter()
+                    .filter(|t| t.effective_lanes().len() >= 2)
+                    .flat_map(|t| {
+                        t.effective_lanes().into_iter().map(move |lane| EnsembleLaneDir {
+                            target_id: t.id.clone(),
+                            lane_id: lane.id.clone(),
+                            corpus_dir: t.corpus_dir.clone(),
+                            import_dir: t.corpus_dir.clone(),
+                        })
+                    })
+                    .collect();
+
+                let (ens_tx, mut ens_rx) = tokio::sync::mpsc::channel::<WsServerMsg>(64);
+                let (_shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+                let ws_tx = state.ws_tx.clone();
+                tokio::spawn(async move {
+                    while let Some(msg) = ens_rx.recv().await {
+                        if ws_tx.send(msg).is_err() {
+                            break;
+                        }
+                    }
+                });
+
+                let coordinator = EnsembleCoordinator::default_coordinator();
+                coordinator.spawn_sync_loop(lanes, 10, ens_tx, shutdown_rx);
+            }
+
+            if cli.autostart {
+                let _ = worker_pool
+                    .handle_command(ControlCommand::Start {
+                        duration_secs: cli.duration,
+                        workers,
+                    })
+                    .await;
+            }
         }
 
-        if cli.autostart {
-            let _ = worker_pool
-                .handle_command(ControlCommand::Start {
-                    duration_secs: cli.duration,
-                    workers,
-                })
-                .await;
+        for dir in &cli.watch {
+            if dir.exists() {
+                register_watch_source(&state, dir).await;
+            } else {
+                tracing::warn!(dir = %dir.display(), "watch directory does not exist; skipping");
+            }
         }
     }
 
@@ -492,6 +607,7 @@ mod tests {
             mem_limit_mb: 2048,
             db: None,
             autostart: false,
+            watch: Vec::new(),
         }
     }
 

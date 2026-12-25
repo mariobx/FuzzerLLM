@@ -16,7 +16,7 @@ use crate::sandbox::{
     SandboxLimits,
 };
 
-const LOG_TAIL_LINES: usize = 80;
+const LOG_TAIL_LINES: usize = 200;
 
 #[derive(Debug, Clone)]
 pub enum RunnerOutputEvent {
@@ -175,7 +175,7 @@ impl WorkerPool {
                     }
                     let (target_id, lane) = slots[i % slots.len()].clone();
                     let lane_id = lane.id.clone();
-                    let worker_id = format!("{}-{}", target_id, lane_id);
+                    let worker_id = make_worker_id(&target_id, &lane_id, i, slots.len());
                     self.spawn_worker(target_id, lane, worker_id).await?;
                 }
             }
@@ -239,7 +239,7 @@ impl WorkerPool {
                         }
                         let (target_id, lane) = slots[i % slots.len()].clone();
                         let lane_id = lane.id.clone();
-                        let worker_id = format!("{}-{}", target_id, lane_id);
+                        let worker_id = make_worker_id(&target_id, &lane_id, i, slots.len());
                         self.spawn_worker(target_id, lane, worker_id).await?;
                     }
                 } else if target < current {
@@ -401,6 +401,15 @@ impl WorkerPool {
             worker.task_handle.abort();
             let _ = worker.cancel_tx.send(());
         }
+    }
+}
+
+fn make_worker_id(target_id: &str, lane_id: &str, slot_idx: usize, slot_count: usize) -> String {
+    if slot_idx < slot_count {
+        format!("{target_id}-{lane_id}")
+    } else {
+        let replica = (slot_idx / slot_count) + 1;
+        format!("{target_id}-{lane_id}-w{replica}")
     }
 }
 
@@ -881,4 +890,32 @@ fn sanitize_id(id: &str) -> String {
             }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::make_worker_id;
+
+    #[test]
+    fn test_make_worker_id_unique_across_replicas() {
+        // 6 workers across 2 slots: 3 workers per slot, producing 6 distinct IDs.
+        let mut ids: Vec<String> = Vec::new();
+        for slot_idx in 0..6 {
+            let target_id = if slot_idx % 2 == 0 { "t1" } else { "t2" };
+            ids.push(make_worker_id(target_id, "l1", slot_idx, 2));
+        }
+
+        let expected = vec![
+            "t1-l1".to_string(),
+            "t2-l1".to_string(),
+            "t1-l1-w2".to_string(),
+            "t2-l1-w2".to_string(),
+            "t1-l1-w3".to_string(),
+            "t2-l1-w3".to_string(),
+        ];
+        assert_eq!(ids, expected);
+
+        let distinct: std::collections::HashSet<&String> = ids.iter().collect();
+        assert_eq!(distinct.len(), 6);
+    }
 }

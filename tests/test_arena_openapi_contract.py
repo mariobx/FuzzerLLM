@@ -9,7 +9,11 @@ import yaml
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 ARENA_DIR = REPO_ROOT / "arena"
-ROUTES_RS = ARENA_DIR / "crates" / "arena-server" / "src" / "routes.rs"
+ROUTE_FILES = (
+    ARENA_DIR / "crates" / "arena-server" / "src" / "routes.rs",
+    ARENA_DIR / "crates" / "arena-server" / "src" / "queue_routes.rs",
+    ARENA_DIR / "crates" / "arena-server" / "src" / "providers_routes.rs",
+)
 OPENAPI_YAML = ARENA_DIR / "openapi.yaml"
 API_TS = ARENA_DIR / "web" / "src" / "lib" / "api.ts"
 WEB_SRC = ARENA_DIR / "web" / "src"
@@ -17,10 +21,13 @@ CRATES_DIR = ARENA_DIR / "crates"
 
 
 def _extract_rust_routes() -> set[str]:
-    """Extract every `.route("...", ...)` path from routes.rs."""
-    text = ROUTES_RS.read_text(encoding="utf-8")
-    paths = re.findall(r'\.route\(\s*"([^"]+)"', text)
-    return {p for p in paths}
+    """Extract every `.route("...", ...)` path across all arena-server routers."""
+    found: set[str] = set()
+    for route_file in ROUTE_FILES:
+        if route_file.exists():
+            text = route_file.read_text(encoding="utf-8")
+            found.update(re.findall(r'\.route\(\s*"([^"]+)"', text))
+    return found
 
 
 def _load_openapi_paths() -> dict[str, dict]:

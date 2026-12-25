@@ -9,6 +9,9 @@ use uuid::Uuid;
 
 use crate::manifest::ArenaManifest;
 use crate::protocol::{AggregateTelemetry, CampaignState, WorkerTelemetry};
+use crate::queue::{
+    QueueItem, QueueItemStatus, QueueSchedulePolicy, QueueSnapshot, QueueSource,
+};
 
 #[derive(Debug, Error)]
 pub enum StoreError {
@@ -184,6 +187,71 @@ impl CampaignStore {
                 details_json TEXT NOT NULL,
                 FOREIGN KEY(campaign_id) REFERENCES campaigns(id) ON DELETE CASCADE
             )",
+            [],
+        )?;
+
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS queue_sources (
+                id TEXT PRIMARY KEY,
+                path TEXT NOT NULL UNIQUE,
+                label TEXT NOT NULL,
+                watch_enabled INTEGER NOT NULL,
+                last_scan_ms INTEGER NOT NULL,
+                discovered_count INTEGER NOT NULL,
+                created_at_ms INTEGER NOT NULL
+            )",
+            [],
+        )?;
+
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS queue_items (
+                id TEXT PRIMARY KEY,
+                source_id TEXT NOT NULL,
+                batch_label TEXT NOT NULL,
+                target_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                language TEXT NOT NULL,
+                harness_path TEXT NOT NULL UNIQUE,
+                binary_path TEXT,
+                corpus_dir TEXT NOT NULL,
+                source_files_json TEXT NOT NULL,
+                status TEXT NOT NULL,
+                priority INTEGER NOT NULL,
+                enabled INTEGER NOT NULL,
+                pinned_workers INTEGER,
+                build_log TEXT NOT NULL,
+                last_error TEXT,
+                execs_total INTEGER NOT NULL,
+                cov_edges INTEGER NOT NULL,
+                crashes_found INTEGER NOT NULL,
+                updated_at_ms INTEGER NOT NULL,
+                FOREIGN KEY(source_id) REFERENCES queue_sources(id) ON DELETE CASCADE
+            )",
+            [],
+        )?;
+
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS queue_policy (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                policy_json TEXT NOT NULL
+            )",
+            [],
+        )?;
+
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS synthesis_runs (
+                id TEXT PRIMARY KEY,
+                target_id TEXT NOT NULL,
+                engine TEXT NOT NULL,
+                status TEXT NOT NULL,
+                record_json TEXT NOT NULL,
+                created_at_ms INTEGER NOT NULL
+            )",
+            [],
+        )?;
+
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_synthesis_runs_target_ts ON synthesis_runs(target_id, created_at_ms DESC)",
             [],
         )?;
 
@@ -541,6 +609,332 @@ impl CampaignStore {
             compare_peak_cov,
         })
     }
+
+    pub fn upsert_queue_source(&self, src: &QueueSource) -> Result<(), StoreError> {
+        self.conn.execute(
+            "INSERT INTO queue_sources (id, path, label, watch_enabled, last_scan_ms, discovered_count, created_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(id) DO UPDATE SET
+                path = excluded.path,
+                label = excluded.label,
+                watch_enabled = excluded.watch_enabled,
+                last_scan_ms = excluded.last_scan_ms,
+                discovered_count = excluded.discovered_count,
+                created_at_ms = excluded.created_at_ms",
+            params![
+                src.id,
+                src.path,
+                src.label,
+                src.watch_enabled as i64,
+                src.last_scan_ms,
+                src.discovered_count as i64,
+                src.created_at_ms
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_queue_sources(&self) -> Result<Vec<QueueSource>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, path, label, watch_enabled, last_scan_ms, discovered_count, created_at_ms
+             FROM queue_sources ORDER BY created_at_ms ASC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(QueueSource {
+                id: row.get(0)?,
+                path: row.get(1)?,
+                label: row.get(2)?,
+                watch_enabled: row.get::<_, i64>(3)? != 0,
+                last_scan_ms: row.get(4)?,
+                discovered_count: row.get::<_, i64>(5)? as u32,
+                created_at_ms: row.get(6)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn delete_queue_source(&self, id: &str) -> Result<bool, StoreError> {
+        self.conn.execute(
+            "DELETE FROM queue_items WHERE source_id = ?1",
+            params![id],
+        )?;
+        let rows = self.conn.execute(
+            "DELETE FROM queue_sources WHERE id = ?1",
+            params![id],
+        )?;
+        Ok(rows > 0)
+    }
+
+    pub fn upsert_queue_item(&self, item: &QueueItem) -> Result<(), StoreError> {
+        let source_files_json = serde_json::to_string(&item.source_files)?;
+        self.conn.execute(
+            "INSERT INTO queue_items (
+                id, source_id, batch_label, target_id, name, language, harness_path, binary_path,
+                corpus_dir, source_files_json, status, priority, enabled, pinned_workers, build_log,
+                last_error, execs_total, cov_edges, crashes_found, updated_at_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)
+             ON CONFLICT(id) DO UPDATE SET
+                source_id = excluded.source_id,
+                batch_label = excluded.batch_label,
+                target_id = excluded.target_id,
+                name = excluded.name,
+                language = excluded.language,
+                harness_path = excluded.harness_path,
+                binary_path = excluded.binary_path,
+                corpus_dir = excluded.corpus_dir,
+                source_files_json = excluded.source_files_json,
+                status = excluded.status,
+                priority = excluded.priority,
+                enabled = excluded.enabled,
+                pinned_workers = excluded.pinned_workers,
+                build_log = excluded.build_log,
+                last_error = excluded.last_error,
+                execs_total = excluded.execs_total,
+                cov_edges = excluded.cov_edges,
+                crashes_found = excluded.crashes_found,
+                updated_at_ms = excluded.updated_at_ms",
+            params![
+                item.id,
+                item.source_id,
+                item.batch_label,
+                item.target_id,
+                item.name,
+                item.language,
+                item.harness_path,
+                item.binary_path,
+                item.corpus_dir,
+                source_files_json,
+                item.status.to_string().to_lowercase(),
+                item.priority,
+                item.enabled as i64,
+                item.pinned_workers.map(|v| v as i64),
+                item.build_log,
+                item.last_error,
+                item.execs_total as i64,
+                item.cov_edges as i64,
+                item.crashes_found as i64,
+                item.updated_at_ms
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_queue_item(&self, id: &str) -> Result<Option<QueueItem>, StoreError> {
+        let rec: Option<QueueItem> = self.conn
+            .query_row(
+                "SELECT id, source_id, batch_label, target_id, name, language, harness_path, binary_path,
+                        corpus_dir, source_files_json, status, priority, enabled, pinned_workers, build_log,
+                        last_error, execs_total, cov_edges, crashes_found, updated_at_ms
+                 FROM queue_items WHERE id = ?1",
+                params![id],
+                |row| {
+                    let source_files_json: String = row.get(9)?;
+                    let source_files: Vec<String> = serde_json::from_str(&source_files_json)
+                        .map_err(|e| rusqlite::Error::FromSqlConversionFailure(9, rusqlite::types::Type::Text, Box::new(e)))?;
+                    let status_str: String = row.get(10)?;
+                    let status = status_str
+                        .parse::<QueueItemStatus>()
+                        .map_err(|e| rusqlite::Error::FromSqlConversionFailure(10, rusqlite::types::Type::Text, Box::new(std::io::Error::new(std::io::ErrorKind::InvalidData, e))))?;
+                    Ok(QueueItem {
+                        id: row.get(0)?,
+                        source_id: row.get(1)?,
+                        batch_label: row.get(2)?,
+                        target_id: row.get(3)?,
+                        name: row.get(4)?,
+                        language: row.get(5)?,
+                        harness_path: row.get(6)?,
+                        binary_path: row.get(7)?,
+                        corpus_dir: row.get(8)?,
+                        source_files,
+                        status,
+                        priority: row.get(11)?,
+                        enabled: row.get::<_, i64>(12)? != 0,
+                        pinned_workers: row.get::<_, Option<i64>>(13)?.map(|v| v as u32),
+                        build_log: row.get(14)?,
+                        last_error: row.get(15)?,
+                        execs_total: row.get::<_, i64>(16)? as u64,
+                        cov_edges: row.get::<_, i64>(17)? as u64,
+                        crashes_found: row.get::<_, i64>(18)? as u64,
+                        updated_at_ms: row.get(19)?,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(rec)
+    }
+
+    pub fn list_queue_items(&self) -> Result<Vec<QueueItem>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, source_id, batch_label, target_id, name, language, harness_path, binary_path,
+                    corpus_dir, source_files_json, status, priority, enabled, pinned_workers, build_log,
+                    last_error, execs_total, cov_edges, crashes_found, updated_at_ms
+             FROM queue_items ORDER BY priority DESC, updated_at_ms DESC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            let source_files_json: String = row.get(9)?;
+            let source_files: Vec<String> = serde_json::from_str(&source_files_json)
+                .map_err(|e| rusqlite::Error::FromSqlConversionFailure(9, rusqlite::types::Type::Text, Box::new(e)))?;
+            let status_str: String = row.get(10)?;
+            let status = status_str
+                .parse::<QueueItemStatus>()
+                .map_err(|e| rusqlite::Error::FromSqlConversionFailure(10, rusqlite::types::Type::Text, Box::new(std::io::Error::new(std::io::ErrorKind::InvalidData, e))))?;
+            Ok(QueueItem {
+                id: row.get(0)?,
+                source_id: row.get(1)?,
+                batch_label: row.get(2)?,
+                target_id: row.get(3)?,
+                name: row.get(4)?,
+                language: row.get(5)?,
+                harness_path: row.get(6)?,
+                binary_path: row.get(7)?,
+                corpus_dir: row.get(8)?,
+                source_files,
+                status,
+                priority: row.get(11)?,
+                enabled: row.get::<_, i64>(12)? != 0,
+                pinned_workers: row.get::<_, Option<i64>>(13)?.map(|v| v as u32),
+                build_log: row.get(14)?,
+                last_error: row.get(15)?,
+                execs_total: row.get::<_, i64>(16)? as u64,
+                cov_edges: row.get::<_, i64>(17)? as u64,
+                crashes_found: row.get::<_, i64>(18)? as u64,
+                updated_at_ms: row.get(19)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn update_queue_item_build(
+        &self,
+        id: &str,
+        status: QueueItemStatus,
+        binary_path: Option<&str>,
+        build_log: &str,
+        last_error: Option<&str>,
+        updated_at_ms: i64,
+    ) -> Result<(), StoreError> {
+        let rows = self.conn.execute(
+            "UPDATE queue_items SET
+                status = ?2,
+                binary_path = ?3,
+                build_log = ?4,
+                last_error = ?5,
+                updated_at_ms = ?6
+             WHERE id = ?1",
+            params![
+                id,
+                status.to_string().to_lowercase(),
+                binary_path,
+                build_log,
+                last_error,
+                updated_at_ms
+            ],
+        )?;
+        if rows == 0 {
+            return Err(StoreError::NotFound(id.to_string()));
+        }
+        Ok(())
+    }
+
+    pub fn get_queue_policy(&self) -> Result<QueueSchedulePolicy, StoreError> {
+        let policy_json: Option<String> = self.conn
+            .query_row(
+                "SELECT policy_json FROM queue_policy WHERE id = 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match policy_json {
+            Some(json) => {
+                let policy: QueueSchedulePolicy = serde_json::from_str(&json)?;
+                Ok(policy)
+            }
+            None => Ok(QueueSchedulePolicy::default()),
+        }
+    }
+
+    pub fn save_queue_policy(&self, policy: &QueueSchedulePolicy) -> Result<(), StoreError> {
+        let policy_json = serde_json::to_string(policy)?;
+        self.conn.execute(
+            "INSERT INTO queue_policy (id, policy_json) VALUES (1, ?1)
+             ON CONFLICT(id) DO UPDATE SET policy_json = excluded.policy_json",
+            params![policy_json],
+        )?;
+        Ok(())
+    }
+
+    pub fn load_queue_snapshot(&self) -> Result<QueueSnapshot, StoreError> {
+        let sources = self.list_queue_sources()?;
+        let items = self.list_queue_items()?;
+        let policy = self.get_queue_policy()?;
+        Ok(QueueSnapshot::from_parts(sources, items, policy))
+    }
+
+    pub fn insert_synthesis_run(
+        &self,
+        id: &str,
+        target_id: &str,
+        engine: &str,
+        status: &str,
+        record_json: &str,
+        created_at_ms: i64,
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "INSERT INTO synthesis_runs (id, target_id, engine, status, record_json, created_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![id, target_id, engine, status, record_json, created_at_ms],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_synthesis_runs(
+        &self,
+        target_id: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<serde_json::Value>, StoreError> {
+        let mut out = Vec::new();
+        if let Some(tid) = target_id {
+            let mut stmt = self.conn.prepare(
+                "SELECT record_json FROM synthesis_runs
+                 WHERE target_id = ?1
+                 ORDER BY created_at_ms DESC
+                 LIMIT ?2",
+            )?;
+            let rows = stmt.query_map(params![tid, limit as i64], |row| {
+                let record_json: String = row.get(0)?;
+                Ok(record_json)
+            })?;
+            for r in rows {
+                let json_str = r?;
+                let value: serde_json::Value = serde_json::from_str(&json_str)?;
+                out.push(value);
+            }
+        } else {
+            let mut stmt = self.conn.prepare(
+                "SELECT record_json FROM synthesis_runs
+                 ORDER BY created_at_ms DESC
+                 LIMIT ?1",
+            )?;
+            let rows = stmt.query_map(params![limit as i64], |row| {
+                let record_json: String = row.get(0)?;
+                Ok(record_json)
+            })?;
+            for r in rows {
+                let json_str = r?;
+                let value: serde_json::Value = serde_json::from_str(&json_str)?;
+                out.push(value);
+            }
+        }
+        Ok(out)
+    }
 }
 
 #[cfg(test)]
@@ -548,6 +942,7 @@ mod tests {
     use super::*;
     use crate::manifest::{EngineKind, Language, LaneSpec, TargetSpec};
     use crate::protocol::{AnomalyFlag, AnomalyKind, WorkerState};
+    use crate::queue::QueuePolicyMode;
     use std::path::PathBuf;
 
     fn make_manifest() -> ArenaManifest {
@@ -644,6 +1039,43 @@ mod tests {
             payload_hex_preview: "deadbeef".to_string(),
             first_seen_ms: 1000,
             count: 1,
+        }
+    }
+
+    fn make_queue_source(id: &str, path: &str) -> QueueSource {
+        QueueSource {
+            id: id.to_string(),
+            path: path.to_string(),
+            label: format!("label-{id}"),
+            watch_enabled: true,
+            last_scan_ms: 1000,
+            discovered_count: 1,
+            created_at_ms: 500,
+        }
+    }
+
+    fn make_queue_item(id: &str, source_id: &str, harness_path: &str) -> QueueItem {
+        QueueItem {
+            id: id.to_string(),
+            source_id: source_id.to_string(),
+            batch_label: "batch1".to_string(),
+            target_id: "t1".to_string(),
+            name: format!("name-{id}"),
+            language: "rust".to_string(),
+            harness_path: harness_path.to_string(),
+            binary_path: None,
+            corpus_dir: "corpus".to_string(),
+            source_files: vec!["a.rs".to_string()],
+            status: QueueItemStatus::Pending,
+            priority: 0,
+            enabled: true,
+            pinned_workers: None,
+            build_log: String::new(),
+            last_error: None,
+            execs_total: 0,
+            cov_edges: 0,
+            crashes_found: 0,
+            updated_at_ms: 1000,
         }
     }
 
@@ -782,5 +1214,83 @@ mod tests {
         assert_eq!(diff.peak_features_delta, 10);
         assert!((diff.peak_execs_per_sec_delta - 100.0).abs() < f64::EPSILON);
         assert_eq!(diff.unique_crashes_delta, 0);
+    }
+
+    #[test]
+    fn test_queue_source_item_snapshot_and_cascade() {
+        let store = CampaignStore::open_in_memory().expect("should open");
+
+        let src = make_queue_source("s1", "/tmp/src1");
+        store.upsert_queue_source(&src).expect("upsert source");
+
+        let item1 = make_queue_item("i1", "s1", "/tmp/h1");
+        let item2 = make_queue_item("i2", "s1", "/tmp/h2");
+        store.upsert_queue_item(&item1).expect("upsert item1");
+        store.upsert_queue_item(&item2).expect("upsert item2");
+
+        let snapshot = store.load_queue_snapshot().expect("load snapshot");
+        assert_eq!(snapshot.sources.len(), 1);
+        assert_eq!(snapshot.items.len(), 2);
+        assert_eq!(snapshot.policy, QueueSchedulePolicy::default());
+
+        let deleted = store.delete_queue_source("s1").expect("delete source");
+        assert!(deleted);
+
+        let snapshot2 = store.load_queue_snapshot().expect("load snapshot 2");
+        assert_eq!(snapshot2.sources.len(), 0);
+        assert_eq!(snapshot2.items.len(), 0);
+    }
+
+    #[test]
+    fn test_queue_policy_roundtrip() {
+        let store = CampaignStore::open_in_memory().expect("should open");
+
+        let default_policy = store.get_queue_policy().expect("default policy");
+        assert_eq!(default_policy, QueueSchedulePolicy::default());
+
+        let policy = QueueSchedulePolicy {
+            mode: QueuePolicyMode::Ucb1Adaptive,
+            time_slice_secs: 600,
+            build_concurrency: 8,
+            max_fuzz_workers: 4,
+        };
+        store.save_queue_policy(&policy).expect("save policy");
+
+        let loaded = store.get_queue_policy().expect("load policy");
+        assert_eq!(loaded, policy);
+    }
+
+    #[test]
+    fn test_synthesis_runs_filter_and_limit() {
+        let store = CampaignStore::open_in_memory().expect("should open");
+
+        store
+            .insert_synthesis_run("r1", "t1", "cargo_fuzz", "completed", r#"{"id":"r1"}"#, 1000)
+            .expect("insert r1");
+        store
+            .insert_synthesis_run("r2", "t1", "cargo_fuzz", "completed", r#"{"id":"r2"}"#, 2000)
+            .expect("insert r2");
+        store
+            .insert_synthesis_run("r3", "t2", "cargo_fuzz", "failed", r#"{"id":"r3"}"#, 3000)
+            .expect("insert r3");
+
+        let all = store.list_synthesis_runs(None, 10).expect("list all");
+        assert_eq!(all.len(), 3);
+        assert_eq!(all[0]["id"], "r3");
+        assert_eq!(all[1]["id"], "r2");
+        assert_eq!(all[2]["id"], "r1");
+
+        let t1 = store.list_synthesis_runs(Some("t1"), 10).expect("list t1");
+        assert_eq!(t1.len(), 2);
+        assert_eq!(t1[0]["id"], "r2");
+        assert_eq!(t1[1]["id"], "r1");
+
+        let t1_limited = store.list_synthesis_runs(Some("t1"), 1).expect("list t1 limited");
+        assert_eq!(t1_limited.len(), 1);
+        assert_eq!(t1_limited[0]["id"], "r2");
+
+        let t2 = store.list_synthesis_runs(Some("t2"), 10).expect("list t2");
+        assert_eq!(t2.len(), 1);
+        assert_eq!(t2[0]["id"], "r3");
     }
 }

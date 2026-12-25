@@ -7,11 +7,22 @@ import type {
   CrashSummary,
   CorpusMinimizeResult,
   FleetStatus,
+  FsBrowseResponse,
   HexRow,
   HistoryCampaign,
   MinimizeReport,
+  ProviderStatusEntry,
+  ProviderTestResult,
+  QueueItem,
+  QueueItemStatus,
+  QueueSchedulePolicy,
+  QueueSnapshot,
+  QueueSource,
   ReplayReport,
   SeedEntry,
+  SynthesisEngineId,
+  SynthesisRecommendation,
+  SynthesisRunRecord,
   TargetCoverageReport,
 } from "../types/protocol";
 
@@ -496,4 +507,143 @@ export async function synthesizeBranchSeeds(
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ max_seeds: maxSeeds }),
   });
+}
+
+/* Queue and folder picker endpoints */
+
+export async function fetchQueue(): Promise<QueueSnapshot> {
+  return request("/queue");
+}
+
+export async function addQueueSource(payload: {
+  path: string;
+  label?: string;
+  watch_enabled?: boolean;
+}): Promise<QueueSource> {
+  return request("/queue/sources", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function removeQueueSource(sourceId: string): Promise<{ ok: boolean }> {
+  return request(`/queue/sources/${encodeURIComponent(sourceId)}`, { method: "DELETE" });
+}
+
+export async function rescanQueueSource(sourceId: string): Promise<QueueSnapshot> {
+  return request(`/queue/sources/${encodeURIComponent(sourceId)}/rescan`, { method: "POST" });
+}
+
+export async function patchQueueItem(
+  itemId: string,
+  patch: {
+    priority?: number;
+    enabled?: boolean;
+    pinned_workers?: number | null;
+    status?: QueueItemStatus;
+  }
+): Promise<QueueItem> {
+  return request(`/queue/items/${encodeURIComponent(itemId)}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(patch),
+  });
+}
+
+export async function retryQueueItem(itemId: string): Promise<QueueItem> {
+  return request(`/queue/items/${encodeURIComponent(itemId)}/retry`, { method: "POST" });
+}
+
+export async function updateQueuePolicy(
+  policy: Partial<QueueSchedulePolicy>
+): Promise<QueueSchedulePolicy> {
+  return request("/queue/policy", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(policy),
+  });
+}
+
+export async function browseServerFs(path?: string): Promise<FsBrowseResponse> {
+  return request(`/fs/browse${path ? `?path=${encodeURIComponent(path)}` : ""}`);
+}
+
+/* BYOK provider endpoints. API keys are sent in request bodies only and are never logged. */
+
+export async function fetchProviders(): Promise<ProviderStatusEntry[]> {
+  const raw = await request<ProviderStatusEntry[] | { providers?: ProviderStatusEntry[] }>(
+    "/providers"
+  );
+  if (Array.isArray(raw)) {
+    return raw;
+  }
+  return raw.providers ?? [];
+}
+
+export async function saveProvider(payload: {
+  id: string;
+  label: string;
+  base_url: string;
+  protocol: string;
+  default_model?: string | null;
+  api_key?: string;
+}): Promise<ProviderStatusEntry> {
+  return request("/providers", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function deleteProvider(providerId: string): Promise<{ ok: boolean }> {
+  return request(`/providers/${encodeURIComponent(providerId)}`, { method: "DELETE" });
+}
+
+export async function testProvider(
+  providerId: string,
+  payload?: { base_url?: string; api_key?: string }
+): Promise<ProviderTestResult> {
+  return request(`/providers/${encodeURIComponent(providerId)}/test`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload ?? {}),
+  });
+}
+
+/* Unified seed synthesis endpoints */
+
+export async function runSeedSynthesis(
+  targetId: string,
+  payload: {
+    engine: SynthesisEngineId;
+    max_seeds?: number;
+    provider_id?: string;
+    model?: string;
+    blocker_file?: string;
+    blocker_line?: number;
+    blocker_kind?: string;
+  }
+): Promise<SynthesisRunRecord> {
+  return request(`/synthesis/${encodeURIComponent(targetId)}/run`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function fetchSynthesisRecommendation(
+  targetId: string
+): Promise<SynthesisRecommendation> {
+  return request(`/synthesis/${encodeURIComponent(targetId)}/recommend`);
+}
+
+export async function fetchSynthesisHistory(targetId?: string): Promise<SynthesisRunRecord[]> {
+  const raw = await request<SynthesisRunRecord[] | { runs?: SynthesisRunRecord[] }>(
+    `/synthesis/history${targetId ? `?target_id=${encodeURIComponent(targetId)}` : ""}`
+  );
+  if (Array.isArray(raw)) {
+    return raw;
+  }
+  return raw.runs ?? [];
 }

@@ -279,8 +279,8 @@ def test_embedded_spa_security_headers_and_zero_cdn(
                 js_bundles.append(body)
 
         combined_js = "\n".join(js_bundles)
-        assert "Compare & Diff" in combined_js
-        assert "FuzzerLLM Arena" in combined_js
+        for label in ("Overview", "Queue", "Seed Synthesis", "Compare", "Nodes", "FuzzerLLM Arena"):
+            assert label in combined_js, f"Arena v2 label {label!r} missing from embedded JS bundle"
 
         spa_source = "\n".join(
             path.read_text(encoding="utf-8", errors="replace")

@@ -6,6 +6,14 @@ export type CampaignState = "idle" | "running" | "paused" | "stopping" | "comple
 
 export type WorkerState = "starting" | "running" | "paused" | "stopped" | "crashed" | "error";
 
+export type QueueItemStatus = "pending" | "building" | "ready" | "running" | "paused" | "completed" | "failed";
+
+export type QueuePolicyMode = "fair_time_slice" | "ucb1_adaptive" | "manual_pin";
+
+export type ProviderProtocol = "open_ai" | "anthropic" | "gemini";
+
+export type SynthesisEngineId = "branch_magic" | "concolic_crc32" | "grammar_infill" | "llm_g2fuzz";
+
 export type AnomalyKind = "plateau" | "oom_spike" | "timeout_spike" | "leak_detected" | "low_stability" | "worker_crash_loop";
 
 export interface AnomalyFlag {
@@ -354,6 +362,9 @@ export interface TargetSpec {
   workers: number;
   corpus_path: string | null;
   seed_paths: string[];
+  id?: string;
+  name?: string;
+  coverage?: TargetCoverageReport | null;
 }
 
 export interface LaneSpec {
@@ -424,4 +435,143 @@ export interface CorpusPageResponse {
 export interface HexSliceResponse {
   total_bytes: number;
   hex_rows: HexRow[];
+}
+
+export interface QueueSource {
+  id: string;
+  path: string;
+  label: string;
+  watch_enabled: boolean;
+  last_scan_ms: number;
+  discovered_count: number;
+  created_at_ms: number;
+}
+
+export interface QueueItem {
+  id: string;
+  source_id: string;
+  batch_label: string;
+  target_id: string;
+  name: string;
+  language: string;
+  harness_path: string;
+  binary_path: string | null;
+  corpus_dir: string;
+  source_files: string[];
+  status: QueueItemStatus;
+  priority: number;
+  enabled: boolean;
+  pinned_workers: number | null;
+  build_log: string;
+  last_error: string | null;
+  execs_total: number;
+  cov_edges: number;
+  crashes_found: number;
+  updated_at_ms: number;
+}
+
+export interface QueueSchedulePolicy {
+  mode: QueuePolicyMode;
+  time_slice_secs: number;
+  build_concurrency: number;
+  max_fuzz_workers: number;
+}
+
+export interface QueueSnapshot {
+  sources: QueueSource[];
+  items: QueueItem[];
+  policy: QueueSchedulePolicy;
+  building_count: number;
+  ready_count: number;
+  running_count: number;
+  failed_count: number;
+}
+
+export interface FsBrowseEntry {
+  name: string;
+  path: string;
+  is_dir: boolean;
+  harness_count?: number;
+}
+
+export interface FsBrowseResponse {
+  current_path: string;
+  parent_path: string | null;
+  entries: FsBrowseEntry[];
+}
+
+export interface ProviderStatusEntry {
+  id: string;
+  label: string;
+  base_url: string;
+  protocol: ProviderProtocol | string;
+  category: string;
+  description: string;
+  requires_key: boolean;
+  configured: boolean;
+  key_detected: boolean;
+  key_source: string;
+  key_hint: string | null;
+  default_model: string | null;
+  is_custom: boolean;
+}
+
+export interface ProviderTestResult {
+  ok: boolean;
+  provider_id: string;
+  http_status?: number;
+  latency_ms: number;
+  models: string[];
+  error?: string | null;
+}
+
+export interface SynthesisSeedPreview {
+  filename: string;
+  size_bytes: number;
+  sha256: string;
+  hex_preview: string;
+  ascii_preview: string;
+  rationale?: string;
+}
+
+export type SynthesisSeed = SynthesisSeedPreview;
+
+export interface SynthesisStageEvent {
+  job_id: string;
+  target_id: string;
+  engine: SynthesisEngineId | string;
+  stage: string;
+  progress_pct: number;
+  message: string;
+  ts_ms: number;
+}
+
+export interface SynthesisRunRecord {
+  id: string;
+  target_id: string;
+  engine: SynthesisEngineId | string;
+  status: string;
+  provider_id?: string | null;
+  model?: string | null;
+  blocker_file?: string | null;
+  blocker_line?: number | null;
+  corpus_before?: number;
+  corpus_after?: number;
+  seeds_added: number;
+  constraints_found?: number;
+  coverage_delta_edges?: number;
+  duration_ms: number;
+  created_at_ms: number;
+  error?: string | null;
+  seeds: SynthesisSeedPreview[];
+  stages?: SynthesisStageEvent[];
+}
+
+export interface SynthesisRecommendation {
+  target_id: string;
+  recommended_engine: SynthesisEngineId;
+  reason: string;
+  plateau_secs: number;
+  blocker_count: number;
+  has_llm_provider: boolean;
 }

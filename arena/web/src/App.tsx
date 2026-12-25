@@ -1,69 +1,252 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import type { ReactElement } from "react";
 
+import { useWorkspace } from "./lib/workspaceContext";
+import type { TabId } from "./lib/glossary";
 import { arenaWs } from "./lib/wsClient";
-import { UnauthorizedError, fetchCampaign, setAuthToken } from "./lib/api";
-import type { CampaignSnapshot } from "./types/protocol";
+import {
+  UnauthorizedError,
+  fetchCampaign,
+  fetchCrashes,
+  fetchFleet,
+  fetchQueue,
+  setAuthToken,
+} from "./lib/api";
+import type {
+  AggregateTelemetry,
+  CampaignSnapshot,
+  CrashSummary,
+  FleetStatus,
+  QueueSnapshot,
+  TargetSpec,
+  TelemetryPoint,
+  WorkerTelemetry,
+} from "./types/protocol";
 
-import CommandCenter from "./views/CommandCenter";
-import IntrospectorView from "./views/IntrospectorView";
-import CrashWarRoom from "./views/CrashWarRoom";
-import CorpusWorkbench from "./views/CorpusWorkbench";
-import FleetTopologyView from "./views/FleetTopologyView";
-import CompareView from "./views/CompareView";
-import TopBar from "./components/TopBar";
-import ConsoleBoostDrawer from "./views/ConsoleBoostDrawer";
+import { TopHeader } from "./components/TopHeader";
+import { WorkspaceRail } from "./components/WorkspaceRail";
+import type { RailTargetSummary } from "./components/WorkspaceRail";
+import { ErrorBoundary } from "./components/ErrorBoundary";
+import { LogsDrawer } from "./components/LogsDrawer";
+import { GlossaryModal } from "./components/GlossaryModal";
 import AuthModal from "./components/AuthModal";
+import { OverviewView } from "./components/OverviewView";
+import { QueueView } from "./components/QueueView";
+import { CoverageView } from "./components/CoverageView";
+import { CrashesView } from "./components/CrashesView";
+import { CorpusView } from "./components/CorpusView";
+import { SeedSynthesisView } from "./components/SeedSynthesisView";
+import { CompareView } from "./components/CompareView";
+import { NodesView } from "./components/NodesView";
 
-type ActiveTab = "command" | "introspector" | "crashes" | "corpus" | "fleet" | "compare";
-
-const NAV_ITEMS: { id: ActiveTab; label: string }[] = [
-  { id: "command", label: "Command Center" },
-  { id: "introspector", label: "Introspector & Coverage" },
-  { id: "crashes", label: "Crash War Room" },
-  { id: "corpus", label: "Corpus & Ensembles" },
-  { id: "fleet", label: "Fleet Topology" },
-  { id: "compare", label: "Compare & Diff" },
+const TAB_ORDER: TabId[] = [
+  "overview",
+  "queue",
+  "coverage",
+  "crashes",
+  "corpus",
+  "synthesis",
+  "compare",
+  "nodes",
 ];
 
+const RAIL_STORAGE_KEY = "arena_rail_collapsed";
+const TIME_SERIES_LIMIT = 600;
+const DEFAULT_MAX_WORKERS = 8;
+const DEFAULT_MEM_LIMIT_MB = 2048;
+
+function readText(source: object, key: string, fallback = ""): string {
+  const value = (source as Record<string, unknown>)[key];
+  return typeof value === "string" && value.length > 0 ? value : fallback;
+}
+
+function readNumber(source: object, key: string): number {
+  const value = (source as Record<string, unknown>)[key];
+  return typeof value === "number" && Number.isFinite(value) ? value : 0;
+}
+
+function readRailCollapsed(): boolean {
+  try {
+    return window.localStorage.getItem(RAIL_STORAGE_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!target || !(target instanceof HTMLElement)) {
+    return false;
+  }
+  const tag = target.tagName;
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable;
+}
+
 export default function App(): ReactElement {
-  const [activeTab, setActiveTab] = useState<ActiveTab>("command");
+  const workspace = useWorkspace();
+  const {
+    activeTab,
+    setActiveTab,
+    selectedTargetId,
+    setSelectedTargetId,
+    surface,
+    setSurface,
+    accent,
+    setAccent,
+    logsOpen,
+    setLogsOpen,
+    logsWorkerFilter,
+  } = workspace;
+
   const [campaignMeta, setCampaignMeta] = useState<CampaignSnapshot | null>(null);
+  const [queueSnapshot, setQueueSnapshot] = useState<QueueSnapshot | null>(null);
   const [isReplay, setIsReplay] = useState(false);
-  const [maxWorkers, setMaxWorkers] = useState(8);
-  const [memLimitMb, setMemLimitMb] = useState(2048);
-  const [targets, setTargets] = useState<CampaignSnapshot["targets"]>([]);
-  const [activeWorkers, setActiveWorkers] = useState(0);
+  const [maxWorkers, setMaxWorkers] = useState(DEFAULT_MAX_WORKERS);
+  const [memLimitMb, setMemLimitMb] = useState(DEFAULT_MEM_LIMIT_MB);
+  const [targets, setTargets] = useState<TargetSpec[]>([]);
+  const [workers, setWorkers] = useState<WorkerTelemetry[]>([]);
   const [wsStatus, setWsStatus] = useState("disconnected");
   const [elapsedSecs, setElapsedSecs] = useState(0);
   const [durationLimitSecs, setDurationLimitSecs] = useState(0);
-  const [drawerOpen, setDrawerOpen] = useState(false);
-  const [drawerTab, setDrawerTab] = useState<"console" | "boost">("boost");
-  const [boostTargetId, setBoostTargetId] = useState<string | null>(null);
   const [authOpen, setAuthOpen] = useState(false);
-  const [authError, setAuthError] = useState("");
-  const [shortcutsOpen, setShortcutsOpen] = useState(false);
-  const [covEdges, setCovEdges] = useState(0);
-  const [plateauSecs, setPlateauSecs] = useState(0);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [glossaryOpen, setGlossaryOpen] = useState(false);
+  const [railCollapsed, setRailCollapsed] = useState<boolean>(readRailCollapsed);
+  const [selectedBatch, setSelectedBatch] = useState("all");
+  const [hostCpuCores, setHostCpuCores] = useState(0);
+  const [hostRamUsedMb, setHostRamUsedMb] = useState(0);
+  const [hostRamTotalMb, setHostRamTotalMb] = useState(0);
+  const [aggregate, setAggregate] = useState<AggregateTelemetry | null>(null);
+  const [crashes, setCrashes] = useState<CrashSummary[]>([]);
+  const [timeSeries, setTimeSeries] = useState<TelemetryPoint[]>([]);
 
-  const lastEdgeCountRef = useRef(0);
-  const lastEdgeGainMsRef = useRef(0);
+  const headerRecord: object = campaignMeta?.campaign ?? {};
+  const campaignName =
+    readText(headerRecord, "name") ||
+    readText(headerRecord, "campaign_name") ||
+    readText(headerRecord, "target_id") ||
+    "FuzzerLLM Arena";
+  const campaignId = readText(headerRecord, "campaign_id") || null;
+  const runnerState = campaignMeta?.campaign?.state ?? (isReplay ? "replaying" : "idle");
+  const activeWorkers = workers.length;
 
-  const header = campaignMeta?.campaign;
-  const selectTab = (tab: ActiveTab): void => setActiveTab(tab);
-  const openDrawer = (tab: "console" | "boost"): void => {
-    setDrawerTab(tab);
-    setDrawerOpen(true);
-  };
+  const effectiveHostCpuCores =
+    hostCpuCores > 0
+      ? hostCpuCores
+      : Math.max(
+          maxWorkers,
+          activeWorkers,
+          typeof navigator !== "undefined" && navigator.hardwareConcurrency
+            ? navigator.hardwareConcurrency
+            : 4,
+        );
+  const effectiveMaxWorkers = maxWorkers > 0 ? maxWorkers : Math.max(activeWorkers, 1);
 
-  const selectBoostTarget = (tid: string | null): void => {
-    setBoostTargetId(tid);
-    openDrawer("boost");
-  };
+  const railTargets = useMemo<RailTargetSummary[]>(() => {
+    const workerByTarget = new Map<string, WorkerTelemetry>();
+    for (const worker of workers) {
+      const tid = readText(worker, "target_id");
+      if (tid) {
+        workerByTarget.set(tid, worker);
+      }
+    }
 
-  const handleAuthSuccess = async (token: string): Promise<void> => {
+    const queueByTarget = new Map<string, object>();
+    for (const item of queueSnapshot?.items ?? []) {
+      const tid = readText(item, "target_id");
+      if (tid && !queueByTarget.has(tid)) {
+        queueByTarget.set(tid, item);
+      }
+    }
+
+    const seen = new Set<string>();
+    const result: RailTargetSummary[] = [];
+
+    const pushTarget = (tid: string, spec: object | undefined, queueItem: object | undefined): void => {
+      if (!tid || seen.has(tid)) {
+        return;
+      }
+      seen.add(tid);
+      const worker = workerByTarget.get(tid);
+      const source: object = spec ?? queueItem ?? {};
+      const batchSource: object = queueItem ?? source;
+      result.push({
+        target_id: tid,
+        name: readText(source, "name", tid),
+        language: readText(source, "language", "unknown"),
+        batch_label: readText(batchSource, "batch", "Unbatched"),
+        status: worker ? readText(worker, "state", "running") : readText(source, "status", "idle"),
+        execs_per_sec: worker ? readNumber(worker, "execs_per_sec") : 0,
+        cov_edges: worker ? readNumber(worker, "cov_edges") : 0,
+        crashes: worker ? readNumber(worker, "crashes") : 0,
+        workers: worker ? 1 : 0,
+      } as RailTargetSummary);
+    };
+
+    for (const spec of targets) {
+      const tid = readText(spec, "target_id");
+      pushTarget(tid, spec, queueByTarget.get(tid));
+    }
+    for (const [tid, item] of queueByTarget) {
+      pushTarget(tid, undefined, item);
+    }
+    for (const [tid, worker] of workerByTarget) {
+      pushTarget(tid, undefined, undefined);
+      void worker;
+    }
+
+    return result;
+  }, [targets, workers, queueSnapshot]);
+
+  const batches = useMemo<string[]>(() => {
+    const labels = new Set<string>();
+    for (const target of railTargets) {
+      labels.add(target.batch_label ?? "Unbatched");
+    }
+    return Array.from(labels).sort();
+  }, [railTargets]);
+
+  const overviewAggregate = useMemo(
+    () =>
+      aggregate
+        ? {
+            ...aggregate,
+            anomalies: aggregate.anomalies?.map((a) => ({
+              ...a,
+              worker_id: a.worker_id ?? "",
+            })),
+          }
+        : null,
+    [aggregate],
+  );
+
+  const overviewWorkers = useMemo(
+    () => workers.map((w) => ({ ...w, lane: w.lane_id })),
+    [workers],
+  );
+
+  const overviewCrashes = useMemo(
+    () => crashes.map((c) => ({ ...c, crash_id: c.id })),
+    [crashes],
+  );
+
+  const overviewTimeSeries = useMemo(
+    () =>
+      timeSeries.map((p) => ({
+        ...p,
+        t: p.ts_ms / 1000,
+        total_execs: aggregate?.total_execs ?? 0,
+      })),
+    [timeSeries, aggregate],
+  );
+
+  const corpusNodesTargets = useMemo(
+    () => targets.map((t) => ({ ...t, id: t.target_id, name: t.target_id })),
+    [targets],
+  );
+
+  const handleAuthSubmit = useCallback(async (token: string): Promise<void> => {
     setAuthToken(token);
-    setAuthError("");
+    setAuthError(null);
     try {
       const snapshot = await fetchCampaign();
       setCampaignMeta(snapshot);
@@ -77,48 +260,94 @@ export default function App(): ReactElement {
         setAuthError(err instanceof Error ? err.message : "Authentication failed");
       }
     }
-  };
+  }, []);
 
   useEffect(() => {
+    let cancelled = false;
+
     fetchCampaign()
-      .then(setCampaignMeta)
-      .catch((err) => {
-        if (err instanceof UnauthorizedError) {
+      .then((snapshot) => {
+        if (!cancelled) {
+          setCampaignMeta(snapshot);
+          setAggregate(snapshot.aggregate ?? null);
+        }
+      })
+      .catch((err: unknown) => {
+        if (!cancelled && err instanceof UnauthorizedError) {
           setAuthOpen(true);
         }
       });
+
+    fetchQueue()
+      .then((snapshot) => {
+        if (!cancelled) {
+          setQueueSnapshot(snapshot);
+        }
+      })
+      .catch(() => undefined);
+
+    fetchFleet()
+      .then((fleet: FleetStatus) => {
+        if (cancelled) {
+          return;
+        }
+        const hostInfo: object = (fleet as unknown as { host?: object }).host ?? fleet;
+        setHostCpuCores(readNumber(hostInfo, "cpu_cores"));
+        setHostRamUsedMb(readNumber(hostInfo, "ram_used_mb"));
+        setHostRamTotalMb(readNumber(hostInfo, "ram_total_mb"));
+      })
+      .catch(() => undefined);
+
+    fetchCrashes()
+      .then((list) => {
+        if (!cancelled) {
+          setCrashes(list);
+        }
+      })
+      .catch(() => undefined);
+
     arenaWs.connect();
     const offStatus = arenaWs.onStatus((status) => setWsStatus(status));
-    const offTelemetry = arenaWs.onTelemetry(({ aggregate, workers }) => {
-      setActiveWorkers(workers.length);
-      if (aggregate) {
-        const elapsed = aggregate.elapsed_secs ?? 0;
-        setElapsedSecs(elapsed);
-        setDurationLimitSecs(aggregate.duration_limit_secs ?? 0);
-
-        const edges = (aggregate as any).cov_edges ?? 0;
-        const now = Date.now();
-        const prevEdges = lastEdgeCountRef.current;
-        const prevGainMs = lastEdgeGainMsRef.current;
-
-        if (edges > prevEdges) {
-          lastEdgeCountRef.current = edges;
-          lastEdgeGainMsRef.current = now;
-          setPlateauSecs(0);
-        } else if (prevEdges > 0 && prevGainMs > 0) {
-          const plateau = Math.floor((now - prevGainMs) / 1000);
-          setPlateauSecs(plateau);
-        }
-        setCovEdges(edges);
+    const offTelemetry = arenaWs.onTelemetry((payload) => {
+      setWorkers(payload.workers);
+      if (payload.aggregate) {
+        setAggregate(payload.aggregate);
+        setElapsedSecs(payload.aggregate.elapsed_secs ?? 0);
+        setDurationLimitSecs(payload.aggregate.duration_limit_secs ?? 0);
+        const point = { ...payload.aggregate, ts: Date.now() } as unknown as TelemetryPoint;
+        setTimeSeries((prev) => {
+          const next = [...prev, point];
+          return next.length > TIME_SERIES_LIMIT
+            ? next.slice(next.length - TIME_SERIES_LIMIT)
+            : next;
+        });
       }
     });
 
-    const handleUnauthorized = () => setAuthOpen(true);
+    const handleQueueUpdated = (): void => {
+      fetchQueue()
+        .then((snapshot) => setQueueSnapshot(snapshot))
+        .catch(() => undefined);
+    };
+
+    const handleCrashDiscovered = (): void => {
+      fetchCrashes()
+        .then((list) => setCrashes(list))
+        .catch(() => undefined);
+    };
+
+    const handleUnauthorized = (): void => setAuthOpen(true);
+
+    document.addEventListener("queue_updated", handleQueueUpdated);
+    document.addEventListener("crash_discovered", handleCrashDiscovered);
     window.addEventListener("arena:unauthorized", handleUnauthorized);
 
     return () => {
+      cancelled = true;
       offStatus();
       offTelemetry();
+      document.removeEventListener("queue_updated", handleQueueUpdated);
+      document.removeEventListener("crash_discovered", handleCrashDiscovered);
       window.removeEventListener("arena:unauthorized", handleUnauthorized);
       arenaWs.disconnect();
     };
@@ -131,176 +360,160 @@ export default function App(): ReactElement {
   }, [wsStatus]);
 
   useEffect(() => {
-    if (!campaignMeta) return;
-    setMaxWorkers(campaignMeta.max_workers ?? 8);
-    setMemLimitMb(campaignMeta.mem_limit_mb ?? 2048);
+    if (!campaignMeta) {
+      return;
+    }
+    setMaxWorkers(campaignMeta.max_workers ?? DEFAULT_MAX_WORKERS);
+    setMemLimitMb(campaignMeta.mem_limit_mb ?? DEFAULT_MEM_LIMIT_MB);
     setTargets(campaignMeta.targets ?? []);
-    if (campaignMeta.mode === "replay") setIsReplay(true);
+    if (campaignMeta.mode === "replay") {
+      setIsReplay(true);
+    }
   }, [campaignMeta]);
 
   useEffect(() => {
+    try {
+      window.localStorage.setItem(RAIL_STORAGE_KEY, railCollapsed ? "1" : "0");
+    } catch {
+      /* ignore storage failures */
+    }
+  }, [railCollapsed]);
+
+  useEffect(() => {
     const handler = (e: KeyboardEvent): void => {
-      const target = e.target as HTMLElement | null;
-      if (target) {
-        const tag = target.tagName;
-        if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable) {
-          return;
-        }
+      if (isEditableTarget(e.target)) {
+        return;
       }
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.metaKey || e.ctrlKey || e.altKey) {
+        return;
+      }
 
       const key = e.key;
-      if (key >= "1" && key <= "6") {
-        const idx = Number(key) - 1;
-        const item = NAV_ITEMS[idx];
-        if (item) {
-          setActiveTab(item.id);
+      if (/^[1-8]$/.test(key)) {
+        const tab = TAB_ORDER[Number(key) - 1];
+        if (tab) {
+          setActiveTab(tab);
         }
-      } else if (key === "b") {
-        setDrawerOpen((o) => !o);
+        return;
+      }
+      if (key === "[") {
+        setRailCollapsed((prev) => !prev);
+      } else if (key === "l") {
+        setLogsOpen(!logsOpen);
       } else if (key === "?") {
-        setShortcutsOpen((o) => !o);
+        setGlossaryOpen((prev) => !prev);
       } else if (key === "Escape") {
-        setShortcutsOpen(false);
-        setDrawerOpen(false);
+        setGlossaryOpen(false);
+        setLogsOpen(false);
       }
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, []);
+  }, [logsOpen, setActiveTab, setLogsOpen]);
 
-  const durationLimitSecsValue = useMemo(() => durationLimitSecs, [durationLimitSecs]);
+  const renderActiveView = (): ReactElement | null => {
+    switch (activeTab) {
+      case "overview":
+        return (
+          <OverviewView
+            aggregate={overviewAggregate}
+            workers={overviewWorkers}
+            crashes={overviewCrashes}
+            timeSeries={overviewTimeSeries}
+            selectedTargetId={selectedTargetId}
+          />
+        );
+      case "queue":
+        return (
+          <QueueView
+            isReplay={isReplay}
+            onQueueChanged={() => {
+              fetchQueue()
+                .then((snapshot) => setQueueSnapshot(snapshot))
+                .catch(() => undefined);
+            }}
+          />
+        );
+      case "coverage":
+        return <CoverageView targets={targets} isReplay={isReplay} />;
+      case "crashes":
+        return <CrashesView isReplay={isReplay} />;
+      case "corpus":
+        return <CorpusView targets={corpusNodesTargets} isReplay={isReplay} />;
+      case "synthesis":
+        return <SeedSynthesisView targets={targets} isReplay={isReplay} />;
+      case "compare":
+        return <CompareView currentCampaignId={campaignId} />;
+      case "nodes":
+        return <NodesView targets={corpusNodesTargets} isReplay={isReplay} />;
+      default:
+        return null;
+    }
+  };
 
   return (
-    <div className="min-h-screen bg-[#0B0B0D] text-[#F4F4F5]">
-      <TopBar
-        campaignName={(campaignMeta?.campaign as any)?.name ?? (campaignMeta?.campaign as any)?.campaign_name ?? campaignMeta?.campaign?.target_id ?? "FuzzerLLM Arena"}
-        campaignState={header?.state ?? campaignMeta?.campaign?.state ?? (isReplay ? "replaying" : "idle")}
+    <div
+      className="flex min-h-screen flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)]"
+      data-mem-limit-mb={memLimitMb}
+    >
+      <TopHeader
+        activeTab={activeTab}
+        onSelectTab={setActiveTab}
+        campaignName={campaignName}
+        runnerState={runnerState}
         isReplay={isReplay}
         wsStatus={wsStatus}
         elapsedSecs={elapsedSecs}
-        durationLimitSecs={durationLimitSecsValue}
+        durationLimitSecs={durationLimitSecs}
         activeWorkers={activeWorkers}
-        maxWorkers={maxWorkers}
+        maxWorkers={effectiveMaxWorkers}
+        hostCpuCores={effectiveHostCpuCores}
+        crashCount={crashes.length}
+        queueBuildingCount={
+          (queueSnapshot?.items ?? []).filter((item) => String(readText(item, "status")) === "building")
+            .length
+        }
+        surface={surface}
+        accent={accent}
+        onChangeSurface={setSurface}
+        onChangeAccent={setAccent}
+        onOpenHelp={() => setGlossaryOpen(true)}
+        onToggleLogs={() => setLogsOpen(!logsOpen)}
+        logsOpen={logsOpen}
         onReplayLoaded={() => setIsReplay(true)}
       />
-      <nav className="flex items-center gap-1 border-b border-[#26262C] bg-[#131317] px-4">
-        {NAV_ITEMS.map((item, idx) => (
-          <button
-            key={item.id}
-            onClick={() => selectTab(item.id)}
-            className={`flex items-center gap-1.5 px-4 py-3 text-sm font-medium border-b-2 transition-colors ${
-              activeTab === item.id
-                ? "border-[#E11D48] text-[#FB7185] font-semibold"
-                : "border-transparent text-[#9CA3AF] hover:text-[#F4F4F5]"
-            }`}
-          >
-            <span className="font-mono text-[10px] text-[#6B7280] select-none">{idx + 1}</span>
-            {item.label}
-          </button>
-        ))}
-        <div className="ml-auto flex items-center gap-2">
-          {elapsedSecs > 0 && plateauSecs >= 45 ? (
-            <button
-              onClick={() => openDrawer("boost")}
-              className="flex items-center gap-1.5 rounded-full border border-[#F59E0B]/40 bg-[#F59E0B]/10 px-3 py-1 text-xs font-semibold text-[#F59E0B] transition-colors hover:bg-[#F59E0B]/20"
-            >
-              <span>PLATEAU {plateauSecs}s</span>
-              <span className="text-[10px] font-bold text-[#E11D48]">AI Boost</span>
-            </button>
-          ) : activeWorkers > 0 ? (
-            <span className="flex items-center gap-1.5 rounded-full border border-[#10B981]/40 bg-[#10B981]/10 px-3 py-1 text-xs font-semibold text-[#10B981]">
-              <span className="inline-block h-1.5 w-1.5 rounded-full bg-[#10B981] animate-pulse" />
-              ACTIVE · {covEdges} edges
-            </span>
-          ) : null}
-          <button
-            onClick={() => setShortcutsOpen((o) => !o)}
-            className="flex h-6 w-6 items-center justify-center rounded-full border border-[#3F3F46] bg-[#1C1C21] text-xs font-bold text-[#9CA3AF] transition-colors hover:border-[#E11D48] hover:text-[#FB7185]"
-            title="Keyboard Shortcuts"
-          >
-            ?
-          </button>
-        </div >
-      </nav>
-      <main className="p-4">
-        {activeTab === "command" && (
-          <CommandCenter
-            isReplay={isReplay}
-            memLimitMb={memLimitMb}
-            onNavigate={(tab) => selectTab(tab as ActiveTab)}
-            onOpenBoost={(tid) => {
-              if (tid) setBoostTargetId(tid);
-              openDrawer("boost");
-            }}
-          />
-        )}
-        {activeTab === "introspector" && (
-          <IntrospectorView targets={targets} isReplay={isReplay} onBoostBlocker={(tid) => selectBoostTarget(tid)} />
-        )}
-        {activeTab === "crashes" && <CrashWarRoom isReplay={isReplay} />}
-        {activeTab === "corpus" && <CorpusWorkbench targets={targets} isReplay={isReplay} />}
-        {activeTab === "fleet" && <FleetTopologyView targets={targets} isReplay={isReplay} />}
-        {activeTab === "compare" && <CompareView currentCampaignId={header?.campaign_id ?? (header as any)?.id ?? null} />}
-      </main>
-      <ConsoleBoostDrawer
-        open={drawerOpen}
-        initialTab={drawerTab}
-        initialTargetId={boostTargetId ?? targets[0]?.target_id}
-        targets={targets}
-        isReplay={isReplay}
-        onToggle={() => setDrawerOpen((o) => !o)}
+      <div className="flex flex-1 min-h-0">
+        <WorkspaceRail
+          collapsed={railCollapsed}
+          onToggleCollapse={() => setRailCollapsed((prev) => !prev)}
+          targets={railTargets}
+          batches={batches}
+          selectedBatch={selectedBatch}
+          onSelectBatch={setSelectedBatch}
+          selectedTargetId={selectedTargetId}
+          onSelectTarget={setSelectedTargetId}
+          onAddFolder={() => setActiveTab("queue")}
+          activeWorkers={activeWorkers}
+          hostCpuCores={effectiveHostCpuCores}
+          hostRamUsedMb={hostRamUsedMb}
+          hostRamTotalMb={hostRamTotalMb}
+          isReplay={isReplay}
+        />
+        <main className="flex-1 min-w-0 overflow-auto p-4 lg:p-5">
+          <ErrorBoundary viewName={activeTab} resetKey={activeTab}>{renderActiveView()}</ErrorBoundary>
+        </main>
+      </div>
+      <LogsDrawer
+        open={logsOpen}
+        onToggle={() => setLogsOpen(!logsOpen)}
+        initialWorkerFilter={logsWorkerFilter}
       />
-      <AuthModal open={authOpen} error={authError} onSubmit={(tok) => void handleAuthSuccess(tok)} />
-      {shortcutsOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm"
-          onClick={() => setShortcutsOpen(false)}
-        >
-          <div
-            className="w-[420px] rounded-xl border border-[#26262C] bg-[#131317] p-6 shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="mb-4 flex items-center justify-between">
-              <h2 className="text-lg font-bold text-[#F4F4F5]">Keyboard Shortcuts</h2>
-              <button
-                onClick={() => setShortcutsOpen(false)}
-                className="flex h-7 w-7 items-center justify-center rounded-full border border-[#3F3F46] text-sm text-[#9CA3AF] transition-colors hover:border-[#E11D48] hover:text-[#FB7185]"
-              >
-                ×
-              </button>
-            </div>
-            <ul className="space-y-3">
-              {NAV_ITEMS.map((item, idx) => (
-                <li key={item.id} className="flex items-center justify-between text-sm">
-                  <span className="text-[#9CA3AF]">{item.label}</span>
-                  <kbd className="rounded border border-[#3F3F46] bg-[#1C1C21] px-2 py-0.5 font-mono text-xs text-[#FB7185]">
-                    {idx + 1}
-                  </kbd>
-                </li>
-              ))}
-              <li className="flex items-center justify-between text-sm">
-                <span className="text-[#9CA3AF]">Toggle Console &amp; Boost Drawer</span>
-                <kbd className="rounded border border-[#3F3F46] bg-[#1C1C21] px-2 py-0.5 font-mono text-xs text-[#FB7185]">
-                  b
-                </kbd>
-              </li>
-              <li className="flex items-center justify-between text-sm">
-                <span className="text-[#9CA3AF]">Toggle this Shortcuts HUD</span>
-                <kbd className="rounded border border-[#3F3F46] bg-[#1C1C21] px-2 py-0.5 font-mono text-xs text-[#FB7185]">
-                  ?
-                </kbd>
-              </li>
-              <li className="flex items-center justify-between text-sm">
-                <span className="text-[#9CA3AF]">Close overlays</span>
-                <kbd className="rounded border border-[#3F3F46] bg-[#1C1C21] px-2 py-0.5 font-mono text-xs text-[#FB7185]">
-                  Esc
-                </kbd>
-              </li>
-            </ul>
-          </div>
-        </div>
-      )}
+      <GlossaryModal open={glossaryOpen} onOpenChange={setGlossaryOpen} />
+      <AuthModal
+        open={authOpen}
+        error={authError}
+        onSubmit={(token: string) => void handleAuthSubmit(token)}
+      />
     </div>
   );
 }

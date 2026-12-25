@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use arena_core::manifest::{Language, TargetSpec};
@@ -10,6 +10,15 @@ use serde_json::Value;
 
 use crate::sandbox::{find_binary, BwrapConfig, RunnerError, SandboxLimits};
 
+/// Maximum size of a source file that will be read for display.
+const MAX_SOURCE_BYTES: u64 = 512 * 1024;
+/// Maximum number of source lines retained per file.
+const MAX_SOURCE_LINES: usize = 2_000;
+/// Maximum number of characters retained per source line.
+const MAX_LINE_CHARS: usize = 240;
+/// Maximum number of lines seeded into an overlay that had no coverage data.
+const MAX_SEEDED_LINES: usize = 400;
+
 // ---------------------------------------------------------------------------
 // Public data structures
 // ---------------------------------------------------------------------------
@@ -18,6 +27,8 @@ use crate::sandbox::{find_binary, BwrapConfig, RunnerError, SandboxLimits};
 pub struct LineHeat {
     pub line: u32,
     pub hits: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -78,6 +89,72 @@ pub struct StaticBlockerInput {
 }
 
 // ---------------------------------------------------------------------------
+// Source line attachment
+// ---------------------------------------------------------------------------
+
+/// Attaches real source text to coverage overlays, strictly confined to `source_root`.
+///
+/// - Symlinks are never followed for the candidate file itself.
+/// - The canonicalized file must live under the canonicalized `source_root`.
+/// - If an overlay already has lines, each line receives its source text.
+/// - If an overlay has no lines, it is seeded with zero-hit lines from the source.
+pub fn attach_source_lines(overlays: &mut [FileCoverageOverlay], source_root: &Path) {
+    let Ok(canon_root) = std::fs::canonicalize(source_root) else {
+        return;
+    };
+
+    for overlay in overlays.iter_mut() {
+        let candidate: PathBuf = if Path::new(&overlay.file).is_absolute() {
+            PathBuf::from(&overlay.file)
+        } else {
+            source_root.join(&overlay.file)
+        };
+
+        let Ok(meta) = std::fs::symlink_metadata(&candidate) else {
+            continue;
+        };
+        if !meta.file_type().is_file() || meta.len() > MAX_SOURCE_BYTES {
+            continue;
+        }
+
+        let Ok(canon_file) = std::fs::canonicalize(&candidate) else {
+            continue;
+        };
+        if !canon_file.starts_with(&canon_root) {
+            continue;
+        }
+
+        let Ok(content) = std::fs::read_to_string(&canon_file) else {
+            continue;
+        };
+
+        let source_lines: Vec<String> = content
+            .lines()
+            .take(MAX_SOURCE_LINES)
+            .map(|l| l.chars().take(MAX_LINE_CHARS).collect::<String>())
+            .collect();
+
+        if overlay.lines.is_empty() {
+            overlay.lines = source_lines
+                .iter()
+                .take(MAX_SEEDED_LINES)
+                .enumerate()
+                .map(|(idx, text)| LineHeat {
+                    line: (idx + 1) as u32,
+                    hits: 0,
+                    text: Some(text.clone()),
+                })
+                .collect();
+        } else {
+            for lh in overlay.lines.iter_mut() {
+                let idx = lh.line.saturating_sub(1) as usize;
+                lh.text = source_lines.get(idx).cloned();
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Parsers
 // ---------------------------------------------------------------------------
 
@@ -124,7 +201,11 @@ pub fn parse_llvm_cov_export(json_str: &str) -> Result<Vec<FileCoverageOverlay>,
                         None => continue,
                     };
                     let count = seg.get("count").and_then(|c| c.as_u64()).unwrap_or(0);
-                    line_heats.push(LineHeat { line, hits: count });
+                    line_heats.push(LineHeat {
+                        line,
+                        hits: count,
+                        text: None,
+                    });
                 }
             }
 
@@ -167,7 +248,11 @@ pub fn parse_lcov(lcov_str: &str) -> Vec<FileCoverageOverlay> {
             let parts: Vec<&str> = rest.splitn(2, ',').collect();
             if parts.len() == 2 {
                 if let (Ok(l), Ok(h)) = (parts[0].parse::<u32>(), parts[1].parse::<u64>()) {
-                    current_lines.push(LineHeat { line: l, hits: h });
+                    current_lines.push(LineHeat {
+                        line: l,
+                        hits: h,
+                        text: None,
+                    });
                 }
             }
         } else if line == "end_of_record" {
@@ -264,7 +349,11 @@ pub fn parse_go_coverprofile(profile: &str) -> Vec<FileCoverageOverlay> {
             current_lines.clear();
         }
 
-        current_lines.push(LineHeat { line: start_line, hits: count });
+        current_lines.push(LineHeat {
+            line: start_line,
+            hits: count,
+            text: None,
+        });
     }
 
     // Flush last file
@@ -332,10 +421,18 @@ pub fn parse_python_coverage_json(json_str: &str) -> Result<Vec<FileCoverageOver
 
         let mut lines: Vec<LineHeat> = Vec::with_capacity(executable as usize);
         for l in &executed {
-            lines.push(LineHeat { line: *l, hits: 1 });
+            lines.push(LineHeat {
+                line: *l,
+                hits: 1,
+                text: None,
+            });
         }
         for l in &missing {
-            lines.push(LineHeat { line: *l, hits: 0 });
+            lines.push(LineHeat {
+                line: *l,
+                hits: 0,
+                text: None,
+            });
         }
         lines.sort_by_key(|lh| lh.line);
 
@@ -532,12 +629,31 @@ pub async fn collect_target_coverage_in_bwrap(
     let stdout = String::from_utf8_lossy(&output.stdout).to_string();
 
     // Parse based on language
-    let files = match target.language {
+    let mut files = match target.language {
         Language::C | Language::Cpp | Language::Rust => parse_llvm_cov_export(&stdout).unwrap_or_default(),
         Language::Go => parse_go_coverprofile(&stdout),
         Language::Python => parse_python_coverage_json(&stdout).unwrap_or_default(),
         _ => Vec::new(),
     };
+
+    // Fallback: no dynamic coverage yet (e.g. no .profraw). Seed from static
+    // target sources with zero hits so the Coverage view still shows real code.
+    if files.is_empty() {
+        files = target
+            .source_files
+            .iter()
+            .map(|f| FileCoverageOverlay {
+                file: f.to_string_lossy().to_string(),
+                covered_lines: 0,
+                executable_lines: 0,
+                coverage_pct: 0.0,
+                blocker_count: 0,
+                lines: Vec::new(),
+            })
+            .collect();
+    }
+
+    attach_source_lines(&mut files, source_root);
 
     let static_blockers: Vec<StaticBlockerInput> = target
         .static_blockers
@@ -651,10 +767,10 @@ mod tests {
             coverage_pct: 50.0,
             blocker_count: 0,
             lines: vec![
-                LineHeat { line: 10, hits: 5 },
-                LineHeat { line: 11, hits: 0 },
-                LineHeat { line: 12, hits: 3 },
-                LineHeat { line: 13, hits: 0 },
+                LineHeat { line: 10, hits: 5, text: None },
+                LineHeat { line: 11, hits: 0, text: None },
+                LineHeat { line: 12, hits: 3, text: None },
+                LineHeat { line: 13, hits: 0, text: None },
             ],
         }];
 
@@ -754,5 +870,58 @@ mod tests {
         assert_eq!(summaries[0].blocker_count, 2);
         assert_eq!(summaries[1].file, "b.c");
         assert_eq!(summaries[1].blocker_count, 1);
+    }
+
+    #[test]
+    fn test_attach_source_lines_reads_contained_file_and_rejects_traversal() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let root = std::env::temp_dir().join(format!(
+            "arena_coverage_test_{}_{}",
+            std::process::id(),
+            unique
+        ));
+        let src = root.join("src");
+        std::fs::create_dir_all(&src).expect("create source dirs");
+        std::fs::write(src.join("main.c"), "int main() { return 0; }\n").expect("write source");
+
+        let mut overlays = vec![
+            FileCoverageOverlay {
+                file: "src/main.c".to_string(),
+                covered_lines: 0,
+                executable_lines: 1,
+                coverage_pct: 0.0,
+                blocker_count: 0,
+                lines: vec![LineHeat {
+                    line: 1,
+                    hits: 1,
+                    text: None,
+                }],
+            },
+            FileCoverageOverlay {
+                file: "../../etc/passwd".to_string(),
+                covered_lines: 0,
+                executable_lines: 1,
+                coverage_pct: 0.0,
+                blocker_count: 0,
+                lines: vec![LineHeat {
+                    line: 1,
+                    hits: 0,
+                    text: None,
+                }],
+            },
+        ];
+
+        attach_source_lines(&mut overlays, &root);
+
+        assert_eq!(
+            overlays[0].lines[0].text,
+            Some("int main() { return 0; }".into())
+        );
+        assert!(overlays[1].lines[0].text.is_none());
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

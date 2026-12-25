@@ -309,6 +309,16 @@ pub enum WsServerMsg {
         summary: Option<String>,
     },
     FleetStatus { hosts: Vec<HostNodeStatus> },
+    QueueUpdated { snapshot: crate::queue::QueueSnapshot },
+    SynthesisProgress {
+        job_id: String,
+        target_id: String,
+        engine: String,
+        stage: String,
+        progress_pct: u8,
+        message: String,
+        ts_ms: i64,
+    },
 }
 
 #[cfg(test)]
@@ -444,5 +454,36 @@ mod tests {
         assert!(j4.contains(r#""cmd":"pause_all""#), "inner cmd must be pause_all: {j4}");
         let b4: AgentWireMsg = serde_json::from_str(&j4).expect("deserialize");
         assert_eq!(ctrl, b4);
+    }
+
+    #[test]
+    fn queue_updated_and_synthesis_progress_round_trip() {
+        let queue_msg = WsServerMsg::QueueUpdated {
+            snapshot: crate::queue::QueueSnapshot::default(),
+        };
+        let qjson = serde_json::to_string(&queue_msg).expect("serialize");
+        assert!(
+            qjson.contains(r#""type":"queue_updated""#),
+            "tag must be queue_updated: {qjson}"
+        );
+        let qback: WsServerMsg = serde_json::from_str(&qjson).expect("deserialize");
+        assert_eq!(queue_msg, qback);
+
+        let synth_msg = WsServerMsg::SynthesisProgress {
+            job_id: "job-1".into(),
+            target_id: "t1".into(),
+            engine: "libfuzzer".into(),
+            stage: "generating".into(),
+            progress_pct: 42,
+            message: "synthesizing harness".into(),
+            ts_ms: 1_700_000_000_500,
+        };
+        let sjson = serde_json::to_string(&synth_msg).expect("serialize");
+        assert!(
+            sjson.contains(r#""type":"synthesis_progress""#),
+            "tag must be synthesis_progress: {sjson}"
+        );
+        let sback: WsServerMsg = serde_json::from_str(&sjson).expect("deserialize");
+        assert_eq!(synth_msg, sback);
     }
 }

@@ -147,46 +147,30 @@ pub fn parse_crash_trace(raw_log: &str) -> ParsedCrash {
     }
 }
 
+fn strip_pid_prefix(s: &str) -> &str {
+    let s = s.trim_start();
+    if let Some(rest) = s.strip_prefix("==") {
+        let after_digits = rest.trim_start_matches(|c: char| c.is_ascii_digit());
+        if let Some(after_close) = after_digits.strip_prefix("==") {
+            return after_close.trim_start();
+        }
+    }
+    s
+}
+
 fn extract_error_kind(raw_log: &str) -> String {
     let lines: Vec<&str> = raw_log.lines().collect();
 
     // a) ASan / MSan / TSan / LSan / libFuzzer
-    for line in &lines {
-        let trimmed = line.trim();
-        if trimmed.starts_with("ERROR: AddressSanitizer:")
-            || trimmed.starts_with("ERROR: MemorySanitizer:")
-            || trimmed.starts_with("ERROR: ThreadSanitizer:")
-            || trimmed.starts_with("ERROR: LeakSanitizer:")
-            || trimmed.starts_with("ERROR: libFuzzer:")
-        {
-            let after_san = if let Some(pos) = trimmed.find("AddressSanitizer:") {
-                trimmed[pos + "AddressSanitizer:".len()..].trim()
-            } else if let Some(pos) = trimmed.find("MemorySanitizer:") {
-                trimmed[pos + "MemorySanitizer:".len()..].trim()
-            } else if let Some(pos) = trimmed.find("ThreadSanitizer:") {
-                trimmed[pos + "ThreadSanitizer:".len()..].trim()
-            } else if let Some(pos) = trimmed.find("LeakSanitizer:") {
-                trimmed[pos + "LeakSanitizer:".len()..].trim()
-            } else if let Some(pos) = trimmed.find("libFuzzer:") {
-                trimmed[pos + "libFuzzer:".len()..].trim()
-            } else {
-                ""
-            };
-            if after_san.starts_with("deadly signal") {
-                return "deadly signal".to_string();
-            }
-            if let Some(first_token) = after_san.split_whitespace().next() {
-                if !first_token.is_empty() {
-                    return first_token.to_string();
-                }
-            }
-        }
+    let asan_kind = for_sanitizer_kind(&lines);
+    if let Some(kind) = asan_kind {
+        return kind;
     }
 
     // b) UBSan
     for line in &lines {
         let trimmed = line.trim();
-        if trimmed.starts_with("runtime error:") {
+        if trimmed.contains("runtime error:") && !trimmed.starts_with("panic:") {
             let after = trimmed
                 .split_once("runtime error:")
                 .map(|x| x.1)
@@ -341,6 +325,59 @@ fn extract_error_kind(raw_log: &str) -> String {
     "unknown crash".to_string()
 }
 
+fn for_sanitizer_kind(lines: &[&str]) -> Option<String> {
+    let markers = [
+        "AddressSanitizer",
+        "MemorySanitizer",
+        "ThreadSanitizer",
+        "LeakSanitizer",
+        "libFuzzer",
+    ];
+
+    let mut summary_kind: Option<String> = None;
+
+    for &marker in &markers {
+        let error_prefix = format!("ERROR: {marker}:");
+        let summary_prefix = format!("SUMMARY: {marker}:");
+
+        for line in lines {
+            let trimmed = line.trim();
+            let clean = strip_pid_prefix(trimmed);
+
+            if clean.starts_with(&error_prefix) {
+                let after_san = if let Some(pos) = clean.find(&format!("{marker}:")) {
+                    clean[pos + marker.len() + 1..].trim()
+                } else {
+                    ""
+                };
+                if after_san.starts_with("deadly signal") {
+                    return Some("deadly signal".to_string());
+                }
+                if let Some(first_token) = after_san.split_whitespace().next() {
+                    if !first_token.is_empty() {
+                        return Some(first_token.to_string());
+                    }
+                }
+            } else if clean.starts_with(&summary_prefix) && summary_kind.is_none() {
+                let after_san = if let Some(pos) = clean.find(&format!("{marker}:")) {
+                    clean[pos + marker.len() + 1..].trim()
+                } else {
+                    ""
+                };
+                if after_san.starts_with("deadly signal") {
+                    summary_kind = Some("deadly signal".to_string());
+                } else if let Some(first_token) = after_san.split_whitespace().next() {
+                    if !first_token.is_empty() {
+                        summary_kind = Some(first_token.to_string());
+                    }
+                }
+            }
+        }
+    }
+
+    summary_kind
+}
+
 fn extract_frames(raw_log: &str) -> Vec<String> {
     let lines: Vec<&str> = raw_log.lines().collect();
     let mut frames: Vec<String> = Vec::new();
@@ -395,6 +432,18 @@ fn parse_numbered_frame(trimmed: &str) -> Option<String> {
     let after_hash = trimmed.trim_start_matches('#');
     let after_num = after_hash.trim_start_matches(|c: char| c.is_ascii_digit());
     let after_num = after_num.trim_start();
+    // Reject libFuzzer status ticker lines (e.g. "#13\tINITED cov: 5 ...")
+    if after_num.starts_with("INITED")
+        || after_num.starts_with("NEW")
+        || after_num.starts_with("REDUCE")
+        || after_num.starts_with("DONE")
+        || after_num.starts_with("pulse")
+        || after_num.starts_with("RELOAD")
+        || after_num.starts_with("READ")
+        || (after_num.contains("cov:") && (after_num.contains("exec/s:") || after_num.contains("corp:")))
+    {
+        return None;
+    }
     // Strip 0x[0-9a-fA-F]+
     let stripped = strip_hex_address(after_num);
     // Strip leading "in "
@@ -896,6 +945,41 @@ java.lang.NullPointerException: Cannot invoke method on null object
         assert_eq!(parsed.error_kind, "FuzzerSecurityIssueCritical");
         assert_eq!(parsed.severity, CrashSeverity::Critical);
         assert!(parsed.is_security_impact);
+    }
+
+    #[test]
+    fn test_parse_pid_prefixed_asan_segv_ignores_inited_ticker() {
+        let log = r#"#13\tINITED cov: 5 ft: 5 corp: 2/10b exec/s: 0 rss: 43Mb
+==2==ERROR: AddressSanitizer: SEGV on unknown address 0x0 (pc 0x562b sp 0x7ffd12345678 stack 0x7ffd12345000)
+    #0 0x562b in parse_packet_header /src/buggy_packet.c:17:22
+SUMMARY: AddressSanitizer: SEGV /src/buggy_packet.c:17:22 in parse_packet_header
+"#;
+        let parsed = parse_crash_trace(log);
+        assert_eq!(parsed.error_kind, "SEGV");
+        assert_eq!(parsed.severity, CrashSeverity::High);
+        assert!(parsed.is_security_impact);
+        assert!(parsed.top_frame.contains("parse_packet_header"));
+        assert!(!parsed.top_frame.contains("INITED"));
+    }
+
+    #[test]
+    fn test_parse_pid_prefixed_libfuzzer_deadly_signal() {
+        let log = r#"#206693\tREDUCE cov: 53 ft: 10 corp: 5/20b exec/s: 100 rss: 50Mb
+==2== ERROR: libFuzzer: deadly signal
+SUMMARY: libFuzzer: deadly signal
+"#;
+        let parsed = parse_crash_trace(log);
+        assert_eq!(parsed.error_kind, "deadly signal");
+        assert_eq!(parsed.severity, CrashSeverity::High);
+    }
+
+    #[test]
+    fn test_parse_ubsan_file_line_prefixed() {
+        let log = r#"target.c:42:11: runtime error: signed integer overflow: 2147483647 + 1 cannot be represented in an 'i32'
+"#;
+        let parsed = parse_crash_trace(log);
+        assert_eq!(parsed.severity, CrashSeverity::Medium);
+        assert!(parsed.error_kind.contains("signed integer overflow"));
     }
 
     #[test]
