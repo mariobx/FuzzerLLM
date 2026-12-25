@@ -58,7 +58,6 @@ def _find_harness_file(bundle_dir: Path, lang: str) -> str | None:
         candidates = [
             bundle_dir / "fuzz_target.rs",
             bundle_dir / "fuzz_target.cpp",
-            bundle_dir / "fuzz_target.cpp",
         ]
         for path in candidates:
             if path.is_file():
@@ -379,8 +378,20 @@ def register_evolve_cmd(app: typer.Typer) -> None:
             if candidate is None:
                 return None
 
-            if not is_python and "LLVMFuzzerTestOneInput" not in candidate:
-                return None
+            if not is_python:
+                entry_guards = {
+                    "c": "LLVMFuzzerTestOneInput",
+                    "cpp": "LLVMFuzzerTestOneInput",
+                    "swift": "LLVMFuzzerTestOneInput",
+                    "rust": "fuzz_target!",
+                    "go": "func Fuzz",
+                    "js": "function fuzz",
+                    "ts": "function fuzz",
+                    "kotlin": "fuzzerTestOneInput",
+                }
+                guard = entry_guards.get(lang)
+                if guard is not None and guard not in candidate:
+                    return None
 
             target_name = _load_target_name(bundle_path, lang)
             if not check_fake_definitions(lang, candidate, target_name).clean:

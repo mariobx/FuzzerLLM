@@ -33,7 +33,7 @@ def build_crash_sarif(
             level = "note"
 
         location_str = val.get("top_frame_location", "")
-        match = location_pattern.match(location_str)
+        match = location_pattern.match(location_str) if isinstance(location_str, str) else None
 
         locations: list[dict[str, Any]] = []
         if match:
@@ -41,8 +41,6 @@ def build_crash_sarif(
             # Strip leading /src/ for GitHub relative resolution
             if file_path.startswith("/src/"):
                 file_path = file_path[5:]
-            elif file_path.startswith("src/"):
-                file_path = file_path[4:]
 
             loc_obj: dict[str, Any] = {
                 "physicalLocation": {
@@ -60,7 +58,7 @@ def build_crash_sarif(
         spec_message = f"{error_kind or 'crash'}: {'; '.join(reasons)}"
 
         result: dict[str, Any] = {
-            "ruleId": val.get("signature_hash", "unknown_crash"),
+            "ruleId": "crash_detection",
             "level": level,
             "message": {
                 "text": spec_message,
@@ -118,7 +116,8 @@ def export_run_crashes_sarif(
         try:
             with target_file.open("r", encoding="utf-8") as f:
                 data: dict[str, Any] = json.load(f)
-                validations.extend(data.get("validations", []))
+                if isinstance(data, dict):
+                    validations.extend(data.get("validations", []))
         except (json.JSONDecodeError, OSError):
             return 0
     else:
@@ -127,10 +126,11 @@ def export_run_crashes_sarif(
             try:
                 with report_file.open("r", encoding="utf-8") as f:
                     data: dict[str, Any] = json.load(f)
-                    if "validations" in data:
-                        validations.extend(data["validations"])
-                    elif isinstance(data, dict) and data.get("signature_hash"):
-                        validations.append(data)
+                    if isinstance(data, dict):
+                        if "validations" in data:
+                            validations.extend(data["validations"])
+                        elif data.get("signature_hash"):
+                            validations.append(data)
             except (json.JSONDecodeError, OSError):
                 continue
 

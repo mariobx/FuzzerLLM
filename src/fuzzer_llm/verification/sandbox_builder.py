@@ -47,6 +47,46 @@ def _resolve_build_system(src_dir: Path, build_system: str) -> tuple[str, str]:
     return detected.kind, ""
 
 
+def _merge_cmake_flags(
+    extras: list[str],
+    sanitize: bool,
+) -> list[str]:
+    cmake_args = [
+        "cmake",
+        "-S",
+        "/work/src",
+        "-B",
+        "/work/build",
+        "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
+        "-DBUILD_SHARED_LIBS=OFF",
+        "-DCMAKE_C_COMPILER=clang",
+        "-DCMAKE_CXX_COMPILER=clang++",
+    ]
+    if sanitize:
+        has_c_flags = any(arg.startswith("-DCMAKE_C_FLAGS=") for arg in extras)
+        has_cxx_flags = any(arg.startswith("-DCMAKE_CXX_FLAGS=") for arg in extras)
+        if not has_c_flags:
+            cmake_args.append(
+                "-DCMAKE_C_FLAGS=-fsanitize=fuzzer-no-link,address,undefined"
+            )
+        if not has_cxx_flags:
+            cmake_args.append(
+                "-DCMAKE_CXX_FLAGS=-fsanitize=fuzzer-no-link,address,undefined"
+            )
+    return cmake_args + extras
+
+
+def _merge_make_env_flags(
+    env_extras: dict[str, str],
+    sanitize: bool,
+) -> dict[str, str]:
+    merged = dict(env_extras)
+    if sanitize:
+        merged["CFLAGS"] = "-fsanitize=fuzzer-no-link,address,undefined"
+        merged["CXXFLAGS"] = "-fsanitize=fuzzer-no-link,address,undefined"
+    return merged
+
+
 def _configure_argv(
     build_system: str,
     extra_args: list[str] | None,
@@ -58,25 +98,7 @@ def _configure_argv(
     if build_system == "cmake":
         if shutil.which("cmake") is None:
             return None, "cmake unavailable", None
-        cmake_args = [
-            "cmake",
-            "-S",
-            "/work/src",
-            "-B",
-            "/work/build",
-            "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
-            "-DBUILD_SHARED_LIBS=OFF",
-            "-DCMAKE_C_COMPILER=clang",
-            "-DCMAKE_CXX_COMPILER=clang++",
-        ]
-        if sanitize:
-            has_c_flags = any(arg.startswith("-DCMAKE_C_FLAGS=") for arg in extras)
-            has_cxx_flags = any(arg.startswith("-DCMAKE_CXX_FLAGS=") for arg in extras)
-            if not has_c_flags:
-                cmake_args.append("-DCMAKE_C_FLAGS=-fsanitize=fuzzer-no-link,address,undefined")
-            if not has_cxx_flags:
-                cmake_args.append("-DCMAKE_CXX_FLAGS=-fsanitize=fuzzer-no-link,address,undefined")
-        return cmake_args + extras, None, None
+        return _merge_cmake_flags(extras, sanitize), None, None
 
     if build_system == "meson":
         if shutil.which("meson") is None:
@@ -90,8 +112,8 @@ def _configure_argv(
         ]
         if sanitize:
             meson_args.append("-Db_sanitize=address,undefined")
-            meson_args.append("-Dc_args=-fsanitize-coverage=trace-pc-guard")
-            meson_args.append("-Dcpp_args=-fsanitize-coverage=trace-pc-guard")
+            meson_args.append("-Dc_args=-fsanitize=fuzzer-no-link")
+            meson_args.append("-Dcpp_args=-fsanitize=fuzzer-no-link")
         return meson_args + extras, None, None
 
     if build_system == "autotools":
@@ -100,12 +122,11 @@ def _configure_argv(
                 "CFLAGS": "-fsanitize=fuzzer-no-link,address,undefined",
                 "CXXFLAGS": "-fsanitize=fuzzer-no-link,address,undefined",
             }
-        return [
-            "sh",
-            "-c",
+        configure_cmd = (
             "cd /work/build && /work/src/configure --disable-shared "
-            "--enable-static && make -j",
-        ], None, env_extras
+            "--enable-static"
+        )
+        return ["sh", "-c", configure_cmd], None, env_extras
 
     # Default to make
     make_args = ["make", "-C", "/work/src"] + extras
@@ -119,9 +140,13 @@ def _configure_argv(
 
 def _build_argv(build_system: str) -> list[str] | None:
     if build_system == "cmake":
-        return ["cmake", "--build", "/work/build", "-j"]
+        return ["cmake", "--build", "/work/build", "-j4"]
     if build_system == "meson":
         return ["meson", "compile", "-C", "/work/build"]
+    if build_system == "autotools":
+        return ["make", "-C", "/work/build", "-j4"]
+    if build_system == "make":
+        return ["make", "-C", "/work/src", "-j4"]
     return None
 
 
@@ -135,9 +160,9 @@ def _collect_artifacts(out_dir: Path) -> tuple[str, list[str]]:
             compile_commands_path = str(candidate)
             break
     static_libs: list[str] = []
-    for root in (out_dir / "build", out_dir / "src"):
-        if root.is_dir():
-            static_libs.extend(str(path) for path in root.rglob("*.a"))
+    build_root = out_dir / "build"
+    if build_root.is_dir():
+        static_libs.extend(str(path) for path in build_root.rglob("*.a"))
     return compile_commands_path, sorted(static_libs)
 
 
@@ -170,6 +195,21 @@ def _run_bwrap(
     )
 
 
+def _sanitize_symlinks(src_dir: Path, work_src: Path) -> None:
+    src_resolved = src_dir.resolve()
+    for entry in work_src.rglob("*"):
+        if entry.is_symlink():
+            try:
+                target = entry.resolve()
+            except OSError:
+                entry.unlink()
+                continue
+            try:
+                target.relative_to(src_resolved)
+            except ValueError:
+                entry.unlink()
+
+
 def build_project_in_bwrap(
     src_dir: Path,
     out_dir: Path,
@@ -191,6 +231,24 @@ def build_project_in_bwrap(
             build_dir=str(out_dir),
             error="bwrap unavailable",
         )
+
+    if shutil.which("clang") is None:
+        return SandboxBuildResult(
+            ok=False,
+            build_system=build_system,
+            build_dir=str(out_dir),
+            error="clang unavailable",
+        )
+    if shutil.which("make") is None:
+        return SandboxBuildResult(
+            ok=False,
+            build_system=build_system,
+            build_dir=str(out_dir),
+            error="make unavailable",
+        )
+
+    if not active_policy.allow_network:
+        active_policy = active_policy
 
     resolved_system, detect_error = _resolve_build_system(src_dir, build_system)
     if detect_error:
@@ -221,13 +279,18 @@ def build_project_in_bwrap(
 
     work_src = out_dir / "src"
     try:
+        if work_src.is_symlink() or work_src.exists():
+            shutil.rmtree(work_src)
         shutil.copytree(
             src_dir,
             work_src,
             ignore=shutil.ignore_patterns(".git"),
-            dirs_exist_ok=True,
+            symlinks=True,
         )
-        build_dir.mkdir(parents=True, exist_ok=True)
+        _sanitize_symlinks(src_dir, work_src)
+        if build_dir.is_dir():
+            shutil.rmtree(build_dir)
+        build_dir.mkdir(parents=True)
     except OSError as exc:
         return SandboxBuildResult(
             ok=False,

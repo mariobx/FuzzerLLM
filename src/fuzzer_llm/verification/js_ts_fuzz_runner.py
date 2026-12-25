@@ -17,6 +17,7 @@ from fuzzer_llm.verification.sandbox import (
 from fuzzer_llm.verification.smoke_runner import SmokeResult
 
 _TS_ERROR_RE = re.compile(r"error TS\d+: (.+)")
+_TS_VERSION_RE = re.compile(r"(?:Version|TypeScript)\s+(\d+)")
 _MAX_DIAGNOSTICS = 20
 
 
@@ -33,10 +34,11 @@ def find_ts_target(bundle_dir: Path) -> Path | None:
 
 def locate_real_jazzer_node_modules() -> Path | None:
     """Return node_modules dir if @jazzer.js/core is installed there."""
-    candidates = [
-        Path(os.environ.get("FUZZERLLM_TOOLS_DIR", "")) / "node_modules",
-        Path.home() / ".local" / "share" / "fuzzerllm-tools" / "node_modules",
-    ]
+    env_dir = os.environ.get("FUZZERLLM_TOOLS_DIR", "").strip()
+    candidates: list[Path] = []
+    if env_dir:
+        candidates.append(Path(env_dir) / "node_modules")
+    candidates.append(Path.home() / ".local" / "share" / "fuzzerllm-tools" / "node_modules")
     for node_modules in candidates:
         if node_modules.is_dir() and (node_modules / "@jazzer.js" / "core").is_dir():
             return node_modules
@@ -69,6 +71,7 @@ def _smoke_result(
     error_kind: str = "",
     error_summary: str = "",
     stderr_tail: str = "",
+    stdout_tail: str = "",
 ) -> SmokeResult:
     return SmokeResult(
         status=status,
@@ -83,6 +86,7 @@ def _smoke_result(
         error_kind=error_kind,
         error_summary=error_summary,
         stderr_tail=stderr_tail,
+        stdout_tail=stdout_tail,
     )
 
 
@@ -117,7 +121,7 @@ def _detect_tsc_major() -> int:
         )
     except (OSError, subprocess.TimeoutExpired):
         return 0
-    match = re.search(r"(?:Version|TypeScript)\s+(\d+)", proc.stdout + "\n" + proc.stderr)
+    match = _TS_VERSION_RE.search(proc.stdout + "\n" + proc.stderr)
     if match is None:
         return 0
     try:
@@ -185,7 +189,9 @@ def run_ts_smoke_in_bwrap(
 
         ro_binds: list[tuple[Path, str]] = []
         if src_dir is not None:
-            ro_binds.append((src_dir, "/src"))
+            src_dir_resolved = src_dir.resolve()
+            if src_dir_resolved.is_dir():
+                ro_binds.append((src_dir_resolved, "/src"))
 
         real_node_modules = locate_real_jazzer_node_modules()
         if real_node_modules is not None:
@@ -258,6 +264,7 @@ def run_ts_smoke_in_bwrap(
             execs=1,
             cov_edges=1,
             diagnostics=["tsc type-check passed"],
+            stdout_tail=stdout[-2000:],
         )
 
     return _smoke_result(
@@ -271,6 +278,7 @@ def run_ts_smoke_in_bwrap(
         error_kind="tsc_error",
         error_summary="tsc reported errors",
         stderr_tail=stderr[-2000:],
+        stdout_tail=stdout[-2000:],
     )
 
 
@@ -305,13 +313,40 @@ def run_js_jazzer_smoke_in_bwrap(
 
         ro_binds: list[tuple[Path, str]] = []
         if src_dir is not None:
-            ro_binds.append((src_dir, "/src"))
+            src_dir_resolved = src_dir.resolve()
+            if src_dir_resolved.is_dir():
+                ro_binds.append((src_dir_resolved, "/src"))
 
         real_node_modules = locate_real_jazzer_node_modules()
         if real_node_modules is not None:
             ro_binds.append((real_node_modules, "/work/node_modules"))
 
-        node_cmd = ["node", js_target.name]
+        node_bin = shutil.which("node")
+        bwrap_bin = shutil.which("bwrap")
+
+        if bwrap_bin is None:
+            return _smoke_result(
+                "sandbox_unavailable",
+                language="js",
+                bundle_dir=bundle_dir,
+                sandbox_tier="none",
+                error_kind="missing_bwrap",
+                error_summary="bwrap not found",
+                duration=time.monotonic() - started,
+            )
+
+        if node_bin is None:
+            return _smoke_result(
+                "unsupported_language",
+                language="js",
+                bundle_dir=bundle_dir,
+                sandbox_tier="none",
+                error_kind="missing_node",
+                error_summary="node not found",
+                duration=time.monotonic() - started,
+            )
+
+        node_cmd = [node_bin, js_target.name]
         bwrap_cmd = build_bwrap_cmd(
             node_cmd,
             work_dir=work_dir,
@@ -365,6 +400,7 @@ def run_js_jazzer_smoke_in_bwrap(
             execs=1,
             cov_edges=1,
             diagnostics=["js fuzz target passed"],
+            stdout_tail=stdout[-2000:],
         )
 
     return _smoke_result(
@@ -378,4 +414,5 @@ def run_js_jazzer_smoke_in_bwrap(
         error_kind="runtime_error",
         error_summary="JS fuzz target exited non-zero",
         stderr_tail=stderr[-2000:],
+        stdout_tail=stdout[-2000:],
     )

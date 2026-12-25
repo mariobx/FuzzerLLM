@@ -1,19 +1,17 @@
 # FuzzerLLM Package Architecture
 
-Canonical package layout for `src/fuzzer_llm/`. The v1 packages are retained only
-for compatibility with existing Python-only tests; new code targets the canonical
-packages below.
+Canonical package layout for `src/fuzzer_llm/`. The v1 packages are retained only for compatibility with existing Python-only tests; new code targets the canonical packages below.
 
 ## Canonical packages
 
 | Package | Purpose |
 |---------|---------|
 | `ir/` | Declarative harness spec (targets, fuzzing strategy, inputs). |
-| `ingestion/` | Parse/transform source into a machine-agnostic IR (`ckg_models.py` breaks the 3-way lazy import cycle with `kotlin_ckg.py` and `swift_ckg.py`). |
+| `ingestion/` | Parse/transform source into a machine-agnostic IR (`ckg_models.py` breaks the 3-way lazy import cycle with `kotlin_ckg.py` and `swift_ckg.py`; also includes `build_system_detector.py` and `compile_commands.py`). |
 | `backends/` | Language-specific fuzz harness generation (9 languages: Python, C, C++, Rust, Go, JS, TS, Kotlin, Swift). |
 | `verification/` | Static checks and anti-cheat validation. |
 | `export/` | Harness/spec emission and packaging. |
-| `cli/` | Command-line entry points (`doctor_cmd.py` imports `PYTHON_VALID_FDP_METHODS` from `backends/python/validator.py`). |
+| `cli/` | Command-line entry points (`doctor_cmd.py` imports `PYTHON_VALID_FDP_METHODS` from `backends/python/validator.py`; includes `build_cmd.py`, `compare_cmd.py`, `corpus_cmd.py`, `evolve_cmd.py`, `lint_cmd.py`, `pr_prep_cmd.py`). |
 | `kb/` | Knowledge base / reusable rules (`_bm25.py` provides the shared pure-Python BM25 core). |
 | `visualizer/` | Pipeline output visualization. |
 
@@ -42,5 +40,7 @@ Kept solely so existing Python-only tests keep passing. No new code should targe
 ## Invariants
 
 - Zero target execution lives inside `src/fuzzer_llm/`.
+- Default `fuzzerllm` commands (`fuzz`, `rank`, `audit`, `diff`, `compare`, `corpus-health`, `triage`, `oss-fuzz-export`, `lint-oss-fuzz`, `audit-bundles`, `set-contact`, `view`) are strictly zero-execution.
+- Opt-in sandboxed build/verification/evolution runners (`sandbox_builder.py`, `static_lib_linker.py`, `smoke_runner.py`, `go_fuzz_runner.py`, `rust_fuzz_runner.py`, `js_ts_fuzz_runner.py`, `kotlin_fuzz_runner.py`, `swift_fuzz_runner.py`, `seed_synth.py`, `uncovered_lines.py`, `crash_validator.py`) live in `verification/` and require explicit `--dangerously-execute-created-code` inside zero-network `bwrap`.
 - The package is machine-agnostic: no personal hosts, IPs, or backends.
 - PEP 561 compliant: ships a `py.typed` marker.

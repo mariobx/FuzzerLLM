@@ -32,6 +32,9 @@ def validate_seed_generator_ast(script_src: str) -> list[str]:
         "eval",
         "exec",
         "__import__",
+        "symlink_to",
+        "hardlink_to",
+        "importlib",
     }
     forbidden_modules = {"subprocess", "socket", "urllib", "http", "shutil", "os"}
     errors: list[str] = []
@@ -155,11 +158,18 @@ def run_seed_generator_in_bwrap(
         final_seed_paths: list[str] = []
         count = 0
 
+        gen_seeds_resolved = gen_seeds_dir.resolve()
+
         for seed_file in sorted(gen_seeds_dir.iterdir()):
+            if seed_file.is_symlink():
+                continue
             if not seed_file.is_file():
                 continue
             if count >= max_seeds:
                 break
+            resolved_path = seed_file.resolve()
+            if not resolved_path.is_relative_to(gen_seeds_resolved):
+                continue
             file_size = seed_file.stat().st_size
             if file_size == 0 or file_size > max_seed_bytes:
                 continue

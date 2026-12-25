@@ -12,14 +12,14 @@ from fuzzer_llm.verification.smoke_runner import SmokeResult
 
 def find_go_fuzz_target(bundle_dir: Path) -> tuple[str, Path] | None:
     """Return (fuzz_func_name, go_test_file) matching `func Fuzz[A-Za-z0-9_]+`."""
-    go_files = list(bundle_dir.glob("*.go"))
+    go_files = sorted(bundle_dir.glob("*.go"))
     if not go_files:
         return None
 
     pattern = re.compile(r"func\s+(Fuzz[A-Za-z0-9_]+)\s*\(")
 
     for go_file in go_files:
-        content = go_file.read_text()
+        content = go_file.read_text(encoding="utf-8", errors="replace")
         match = pattern.search(content)
         if match:
             return match.group(1), go_file
@@ -31,13 +31,13 @@ def parse_go_fuzz_output(output: str) -> dict[str, int]:
     """Parse `go test -fuzz` output for execs and new interesting corpus count."""
     results = {"execs": 0, "new_interesting": 0}
 
-    execs_match = re.search(r"execs:\s+(\d+)", output)
-    if execs_match:
-        results["execs"] = int(execs_match.group(1))
+    execs_matches = re.findall(r"execs:\s+(\d+)", output)
+    if execs_matches:
+        results["execs"] = int(execs_matches[-1])
 
-    interesting_match = re.search(r"(?:new interesting|corpus):\s+(\d+)", output)
-    if interesting_match:
-        results["new_interesting"] = int(interesting_match.group(1))
+    interesting_matches = re.findall(r"(?:new interesting|corpus):\s+(\d+)", output)
+    if interesting_matches:
+        results["new_interesting"] = int(interesting_matches[-1])
 
     return results
 
@@ -49,11 +49,25 @@ def run_go_fuzz_in_bwrap(
     seconds: int = 5,
     policy: SandboxPolicy | None = None,
 ) -> SmokeResult:
-    """Run `go test -fuzz=<name> -fuzztime=<seconds>s` strictly inside zero-network bwrap."""
+    """Run `go test -fuzz` output for execs and new interesting corpus count."""
     if not shutil.which("bwrap"):
-        raise RuntimeError("bwrap not found in PATH")
+        return SmokeResult(
+            status="sandbox_unavailable",
+            language="go",
+            bundle_dir=str(bundle_dir),
+            sandbox_tier="bwrap",
+            error_kind="missing_bwrap",
+            error_summary="bwrap not found in PATH",
+        )
     if not shutil.which("go"):
-        raise RuntimeError("go not found in PATH")
+        return SmokeResult(
+            status="unsupported_language",
+            language="go",
+            bundle_dir=str(bundle_dir),
+            sandbox_tier="bwrap",
+            error_kind="missing_go",
+            error_summary="go not found in PATH",
+        )
 
     target_info = find_go_fuzz_target(bundle_dir)
     if not target_info:
@@ -92,8 +106,7 @@ def run_go_fuzz_in_bwrap(
             else:
                 shutil.copy2(item, dest)
 
-        if not (repo_dir / go_test_file.name).exists():
-            shutil.copy2(go_test_file, repo_dir / go_test_file.name)
+        shutil.copy2(go_test_file, repo_dir / go_test_file.name)
 
         seed_dir = bundle_dir / "seeds"
         if seed_dir.is_dir():
@@ -166,6 +179,28 @@ def run_go_fuzz_in_bwrap(
 
             if "Failing input written to" in combined_output or "panic:" in combined_output or "--- FAIL:" in combined_output:
                 metrics = parse_go_fuzz_output(combined_output)
+                crash_artifact = ""
+                failing_line = next(
+                    (line for line in combined_output.splitlines() if "Failing input written to" in line),
+                    "",
+                )
+                if failing_line:
+                    match = re.search(r"Failing input written to\s+(.+)", failing_line)
+                    if match:
+                        raw_path = Path(match.group(1).strip())
+                        if raw_path.is_absolute():
+                            candidate = raw_path
+                        else:
+                            candidate = work_dir / raw_path
+                        if (
+                            candidate.exists()
+                            and not candidate.is_symlink()
+                            and work_dir in candidate.parents
+                        ):
+                            crash_artifact = str(candidate)
+                        else:
+                            crash_artifact = str(raw_path)
+
                 return SmokeResult(
                     status="crash_candidate",
                     language="go",
@@ -181,6 +216,7 @@ def run_go_fuzz_in_bwrap(
                     peak_rss_mb=0,
                     error_kind="crash_candidate",
                     error_summary="Fuzzing found a crash or failure",
+                    crash_artifact=crash_artifact,
                     stdout_tail=stdout[-2000:],
                     stderr_tail=stderr[-2000:],
                     diagnostics=[],
@@ -199,7 +235,13 @@ def run_go_fuzz_in_bwrap(
                 diagnostics=[],
             )
 
-        except subprocess.TimeoutExpired:
+        except subprocess.TimeoutExpired as exc:
+            stdout_partial = exc.stdout or ""
+            stderr_partial = exc.stderr or ""
+            if isinstance(stdout_partial, bytes):
+                stdout_partial = stdout_partial.decode("utf-8", errors="replace")
+            if isinstance(stderr_partial, bytes):
+                stderr_partial = stderr_partial.decode("utf-8", errors="replace")
             return SmokeResult(
                 status="timeout",
                 language="go",
@@ -207,8 +249,8 @@ def run_go_fuzz_in_bwrap(
                 sandbox_tier="bwrap",
                 error_kind="timeout",
                 error_summary="Fuzzing timed out",
-                stdout_tail="",
-                stderr_tail="",
+                stdout_tail=stdout_partial[-2000:],
+                stderr_tail=stderr_partial[-2000:],
                 diagnostics=[],
             )
         except Exception as e:

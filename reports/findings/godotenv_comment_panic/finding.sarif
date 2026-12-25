@@ -1,0 +1,42 @@
+{
+  "$schema": "https://raw.githubusercontent.com/oasis-tcs/sarif-spec/main/sarif-2.1/schema/sarif-schema-2.1.0.json",
+  "version": "2.1.0",
+  "runs": [
+    {
+      "tool": {
+        "driver": {
+          "name": "FuzzerLLM",
+          "rules": [
+            {
+              "id": "go-panic-index-oob",
+              "shortDescription": {
+                "text": "Unrecovered panic: index out of range [-1]"
+              }
+            }
+          ]
+        }
+      },
+      "results": [
+        {
+          "ruleId": "go-panic-index-oob",
+          "level": "error",
+          "message": {
+            "text": "github.com/joho/godotenv.Unmarshal(\"a=#\") triggers panic: runtime error: index out of range [-1] in extractVarValue (v1.6.0-pre.4, commit 97a2850). HUMAN REVIEW REQUIRED before disclosure."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "parser.go"
+                },
+                "region": {
+                  "startLine": 158
+                }
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

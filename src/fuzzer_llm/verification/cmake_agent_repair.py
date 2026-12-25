@@ -35,9 +35,9 @@ def suggest_build_repair_args(
 
     if bs_lower == "cmake":
         # 1. Testing failures
-        test_patterns = [r"build_testing", r"unity", r"gtest", r"ctest", r"test"]
+        test_patterns = [r"\b(?:build_testing|unity|gtest|ctest|tests?)\b"]
         if any(re.search(p, err_lower) for p in test_patterns):
-            for flag in ["-DBUILD_TESTING=OFF", "-DENABLE_CJSON_TEST=OFF"]:
+            for flag in ["-DBUILD_TESTING=OFF"]:
                 if flag not in existing:
                     suggested.append(flag)
             reasons.append("Detected testing/unit-test failure; disabling tests.")
@@ -57,7 +57,7 @@ def suggest_build_repair_args(
             reasons.append("Detected CMake policy version incompatibility.")
 
         # 4. Examples failures
-        if "examples" in err_lower:
+        if re.search(r"\bbuild_examples\b|\bexamples/", err_lower):
             flag = "-DBUILD_EXAMPLES=OFF"
             if flag not in existing:
                 suggested.append(flag)
@@ -78,7 +78,7 @@ def suggest_build_repair_args(
                 suggested.append(flag)
             reasons.append("Detected Meson werror failure; disabling werror.")
 
-    elif bs_lower in ("autotools", "make") and "werror" in err_lower:
+    elif bs_lower in ("autotools", "make") and ("werror" in err_lower or "treated as error" in err_lower):
         # 1. Werror failures
         flag = "CFLAGS=-Wno-error"
         if flag not in existing:

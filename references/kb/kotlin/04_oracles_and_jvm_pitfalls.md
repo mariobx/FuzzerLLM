@@ -1,75 +1,58 @@
-from __future__ import annotations
-
-import os
-
-def write_milestone() -> None:
-    """
-    Writes the milestone file for Kotlin/JVM Oracles and Pitfalls.
-    """
-    content = """# Kotlin/JVM Oracles and Jazzer Pitfalls
+# Kotlin/JVM Oracles and Jazzer Pitfalls
 
 ## 1. Exception Classification (Oracles)
-To avoid "noise" in fuzzing, distinguish between expected domain errors and genuine bugs.
+To minimize noise and maximize signal, distinguish between expected domain errors and genuine software defects.
 
-### Expected Exceptions (Handle/Catch)
-These represent invalid input and should not crash the fuzzer:
+### Expected Exceptions (Catch/Ignore)
+These represent validly handled "bad input" and should not trigger a fuzzer failure:
 - `IllegalArgumentException`, `NumberFormatException`
-- Domain-specific parsing exceptions (e.g., `InvalidFormatException`)
-- `IOException` (if simulating external input)
+- Domain-specific parsing exceptions (e.g., `JsonParseException`, `InvalidFormat`)
+- `IOException` (when simulating external I/O boundaries)
 
 ### Genuine Bugs (Fail the Fuzzer)
-These indicate logic errors or resource exhaustion:
+These indicate logic errors, contract violations, or resource exhaustion:
 - `NullPointerException` (NPE)
 - `IndexOutOfBoundsException` / `ArrayIndexOutOfBoundsException`
 - `ClassCastException`
 - `AssertionError`
-- `StackOverflowError` / `OutOfMemoryError` (Resource exhaustion)
+- `StackOverflowError` (Recursion depth issues)
+- `OutOfMemoryError` (Unbounded allocation)
 
 ## 2. Jazzer Entry Points (Kotlin/JVM)
-Jazzer requires a static entry point. In Kotlin, use `@JvmStatic`.
+Jazzer requires a static entry point. Because Kotlin functions are not natively static, use `@JvmStatic`.
 
-### Pattern A: Companion Object (Recommended)
+### Pattern A: Companion Object (Standard)
 ```kotlin
 class MyFuzzer {
     companion object {
         @JvmStatic
-        @JvmName("fuzzerTestOneInput")
         fun fuzzerTestOneInput(data: FuzzedDataProvider) {
-            val input = data.consumeString(100)
-            // Test logic
+            val input = data.consumeString(1024)
+            // Target logic
         }
     }
 }
 ```
 
 ### Pattern B: Top-level Function
-Requires `@file:JvmName("FuzzerEntry")` at the top of the file to ensure the class name is predictable for the Jazzer CLI.
+If using top-level functions, use `@file:JvmName("FuzzerEntry")` at the top of the file to provide a predictable class name for the Jazzer CLI.
 
 ## 3. Testing Oracles & Invariants
-### Round-trip Invariant
-For parsers/serializers: `parse(toString(obj)) == obj`.
+### Round-trip Invariants
+For serializers/parsers: `parse(obj.toString()) == obj`.
+
 ### Algebraic Invariants
-- `equals`/`hashCode`: If `a == b`, then `a.hashCode() == b.hashCode()`.
-- `compareTo`: Transitivity (`a < b && b < c => a < c`) and antisymmetry.
-- `Set`/`Map`: Adding an element and removing it should return the collection to its original state.
+- **Equality**: If `a == b`, then `a.hashCode() == b.hashCode()`.
+- **Comparison**: `compareTo` must satisfy transitivity (`a < b && b < c => a < c`) and antisymmetry.
+- **Set/Map**: Adding and then removing an element must return the collection to its original state.
 
 ## 4. Kotlin-Specific Pitfalls
-- **The `!!` Operator**: Using `!!` in a harness converts a potential logic error into a `NullPointerException`. While technically a bug, it often masks the *root cause* of why the data was null.
-- **`lateinit` Uninitialized**: Accessing an uninitialized `lateinit var` throws `UninitializedPropertyAccessException`. This is a harness bug, not a target bug.
-- **Regex Backtracking**: `kotlin.text.Regex` is susceptible to catastrophic backtracking. Use `data.consumeString()` with length limits to prevent ReDoS.
-- **Unbounded Allocation**: Avoid `data.consumeInt()` to size collections or `StringBuilder` without a maximum bound. This triggers `OutOfMemoryError` easily.
+- **The `!!` Operator**: Using `!!` in a harness often converts a logic error into a `NullPointerException`. While technically a bug, it can mask the actual state of the system that led to the nullity.
+- **`lateinit` Access**: Accessing an uninitialized `lateinit var` throws `UninitializedPropertyAccessException`. This is typically a harness setup error, not a target bug.
+- **Regex Backtracking**: `kotlin.text.Regex` is vulnerable to catastrophic backtracking (ReDoS). Always bound input lengths when fuzzing regex-heavy code.
+- **Unbounded Allocation**: Never use `data.consumeInt()` directly to size a `StringBuilder`, `ArrayList`, or `ByteArray`. This leads to trivial `OutOfMemoryError` crashes. Always use `min(data.consumeInt(), MAX_SAFE_SIZE)`.
 
 ## 5. JVM & OSS-Fuzz Packaging
-- **Instrumentation**: Use `--instrumentation_includes` to limit coverage to your target package, preventing the fuzzer from wasting time in standard libraries.
-- **Classpath**: Ensure the target JAR and its dependencies are on the classpath. Avoid conflicts between `kotlin-stdlib` versions.
-- **Autofuzz**: When using OSS-Fuzz, ensure your harness is optimized for the specific target architecture and doesn't include heavy framework initialization (e.g., Spring/Ktor) inside the loop.
-"""
-
-    file_path = "references/kb/kotlin/04_oracles_and_jvm_pitfalls.md"
-    os.makedirs(os.path.dirname(file_path), exist_ok=True)
-    
-    with open(file_path, "w", encoding="utf-8") as f:
-        f.write(content.strip())
-
-if __name__ == "__main__":
-    write_milestone()
+- **Instrumentation**: Use `--instrumentation_includes` to restrict coverage to your target package. This prevents the fuzzer from wasting cycles instrumenting the entire `kotlin-stdlib` or `java.*` packages.
+- **Classpath Conflicts**: Ensure the `kotlin-stdlib` version in your harness matches the target library to avoid `NoSuchMethodError` or `ClassCastException` during fuzzing.
+- **Autofuzz Caveats**: When using OSS-Fuzz, avoid heavy framework initialization (e.g., Spring, Ktor) inside the `fuzzerTestOneInput` loop. Move setup to a static block or constructor.

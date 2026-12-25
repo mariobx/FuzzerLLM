@@ -1,66 +1,60 @@
-def write_file():
-    content = """# Go Fuzzing: Oracles and Pitfalls
+# Go Fuzzing: Oracles and Pitfalls
 
 ## 1. Native Fuzzing Rules
-Go fuzzing uses `func FuzzXxx(f *testing.F)`. The `f.Fuzz` function accepts only specific types:
-- **Primitive types:** `bool`, `byte`, `rune`, `int`, `int8`...`int64`, `uint`, `uint8`...`uint64`, `float32`, `float64`.
-- **Composite types:** `[]byte`, `string`.
-- **Note:** You cannot fuzz structs, maps, or slices of complex types directly. Use `[]byte` and unmarshal/parse into target types.
+Go fuzzing is defined via `func FuzzXxx(f *testing.F)`. The `f.Fuzz` callback signature is strictly limited to the following types:
+- **Primitives:** `bool`, `byte`, `rune`, `int`, `int8`, `int16`, `int32`, `int64`, `uint`, `uint8`, `uint16`, `uint32`, `uint64`, `float32`, `float64`.
+- **Slices/Strings:** `[]byte`, `string`.
+- **Constraint:** You cannot pass structs, maps, or complex slices directly to `f.Fuzz`. You must fuzz a `[]byte` or `string` and manually deserialize it into your target structure.
 
-## 2. Defining the Oracle (What is a "Bug"?)
-A fuzz test must distinguish between "expected error rejection" and "genuine bugs."
+## 2. Defining the Oracle
+An oracle determines if a result is "correct." You must distinguish between valid error handling and actual crashes.
 
-### Expected Rejection (Do NOT fail)
-If the input is invalid and the function returns an error, the test should pass:
+### Expected Error Rejection
+If the target function returns an error because the input is malformed, this is **correct behavior**. Do not fail the test.
 ```go
-func FuzzParser(f *testing.F) {
-    f.Fuzz(func(t *testing.T, data []byte) {
-        obj, err := Parse(data)
-        if err != nil {
-            return // Valid rejection: the parser correctly identified bad input
-        }
-        // ... proceed to property testing
-    })
-}
+f.Fuzz(func(t *testing.T, data []byte) {
+    res, err := TargetFunction(data)
+    if err != nil {
+        return // Correctly rejected invalid input
+    }
+    // Proceed to property validation...
+})
 ```
 
-### Genuine Bugs (The Fuzzer should catch these)
-- **Panics:** Nil pointer dereferences, slice bounds out of range, integer division by zero.
+### Genuine Bugs (Target Failures)
+The fuzzer is designed to catch:
+- **Panics:** Nil pointer dereferences, index out of range, integer division by zero.
 - **Data Races:** Detected by running `go test -fuzz=FuzzXxx -race`.
-- **Non-determinism:** The same input producing different outputs across iterations.
-- **Resource Exhaustion:** OOM (Out of Memory) or unbounded recursion/allocation.
+- **Non-determinism:** The same input yielding different results in different runs.
+- **Resource Exhaustion:** Unbounded memory allocation (OOM) or infinite loops/recursion.
 
 ## 3. Common Oracle Patterns
 
 ### Round-trip Oracle
-Ensures `Marshal(Unmarshal(x)) == x`.
-*Caveat:* Be careful with `reflect.DeepEqual`. It treats `[]int(nil)` and `[]int{}` as different. Use a custom comparison or normalize slices.
+Validates that encoding and decoding are inverse operations: `Unmarshal(Marshal(x)) == x`.
+- **`reflect.DeepEqual` Caveats:** 
+    - **Nil vs. Empty:** `reflect.DeepEqual` treats `[]int(nil)` and `[]int{}` as **not equal**. Normalize slices before comparison.
+    - **NaNs:** `NaN != NaN`. Use `math.IsNaN()` or specialized comparison logic for floats.
 
 ### Differential Oracle
-Compare the output of a new implementation against a "gold standard" (e.g., a slow but proven library).
+Compares a new implementation against a "gold standard" (e.g., a legacy library or a highly-vetted reference implementation).
 ```go
-res1 := NewImplementation(data)
-res2 := LegacyImplementation(data)
-if !reflect.DeepEqual(res1, res2) {
-    t.Errorf("mismatch: %v != %v", res1, res2)
+out1 := NewParser(data)
+out2 := LegacyParser(data)
+if !reflect.DeepEqual(out1, out2) {
+    t.Errorf("divergence detected")
 }
 ```
 
-## 4. Avoiding False Positives & Harness Pitfalls
+## 4. Pitfalls and Best Practices
 
-### Harness Stability
-- **Never call `t.Fatal` on valid input rejection.** This stops the fuzzer prematurely.
-- **Cap Input Size:** If the target has a maximum document size, check `len(data)` early to avoid unnecessary OOMs in the harness.
-- **Limit Recursion:** If testing recursive structures, ensure the harness doesn't trigger stack overflows that aren't bugs in the target.
+### Avoiding False Positives
+- **Don't `t.Fatal` on errors:** Only use `t.Error` or `t.Fatal` when the logic is actually broken.
+- **Input Constraints:** If the target has a maximum capacity (e.g., a 1MB limit), check `len(data)` at the start of the harness. This prevents the fuzzer from wasting cycles on inputs that are guaranteed to be rejected by the transport layer.
+- **Recursion Depth:** For recursive parsers, implement a depth limit in the harness to prevent stack overflows that are artifacts of the test setup rather than the target.
 
-### Runtime Pitfalls
-- **Signature Mismatch:** `f.Fuzz` arguments must exactly match the types provided in `f.Add(...)`.
-- **Shared Mutable State:** Fuzz iterations run in parallel. Avoid global variables or shared caches; they cause non-deterministic failures and data races.
-- **Leaking Resources:** Ensure every iteration closes files, stops goroutines, or clears buffers. Leaks will eventually cause the fuzzer to crash via OOM.
-- **Seed Format:** Seed corpus is stored in `testdata/fuzz/FuzzXxx`. Manual edits to these files must follow the Go-specific binary format.
-"""
-    with open("references/kb/go/04_oracle_and_pitfalls.md", "w", encoding="utf-8") as f:
-        f.write(content)
-
-if __name__ == "__main__":
-    write_file()
+### Runtime & Compile Pitfalls
+- **Signature Mismatch:** The arguments in `f.Fuzz(func(t *testing.T, ...))` must match the types provided in `f.Add(...)`.
+- **Shared Mutable State:** Fuzzing runs multiple workers in parallel. **Never** use global variables, shared caches, or package-level state without synchronization. This leads to non-deterministic "flaky" crashes.
+- **Resource Leaks:** Every iteration must clean up. If you open a file or start a goroutine, ensure it is closed/stopped. Leaks will eventually trigger an OOM crash.
+- **Seed Corpus:** The `testdata/fuzz/FuzzXxx` directory contains the corpus. These files use a specific Go-internal format; do not attempt to manually edit them as plain text unless you follow the exact encoding rules.

@@ -118,7 +118,7 @@ def _check_balanced_delimiters(code: str) -> list[ValidationIssue]:
                 issues.append(
                     ValidationIssue(
                         code="unbalanced_delimiters",
-                        message=f"Unbalanced {ch!r} at line {code.count(chr(10), 0, i).count(chr(10)) + 1}.",
+                        message=f"Unbalanced {ch!r} at line {code.count(chr(10), 0, i) + 1}.",
                         line=code.count("\n", 0, i) + 1,
                         column=i - (code.rfind("\n", 0, i) + 1) + 1,
                     )
@@ -131,7 +131,7 @@ def _check_balanced_delimiters(code: str) -> list[ValidationIssue]:
                     issues.append(
                         ValidationIssue(
                             code="unbalanced_delimiters",
-                            message=f"Mismatched {opener!r} and {ch!r} at line {code.count(chr(10), 0, i).count(chr(10)) + 1}.",
+                            message=f"Mismatched {opener!r} and {ch!r} at line {code.count(chr(10), 0, i) + 1}.",
                             line=code.count("\n", 0, i) + 1,
                             column=i - (code.rfind("\n", 0, i) + 1) + 1,
                         )

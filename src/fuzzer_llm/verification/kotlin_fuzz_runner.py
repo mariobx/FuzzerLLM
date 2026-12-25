@@ -16,14 +16,14 @@ def find_kotlin_fuzz_target(bundle_dir: Path) -> Path | None:
         return None
 
     # Check bundle_dir directly
-    targets = list(bundle_dir.glob("*.kt"))
+    targets = sorted(list(bundle_dir.glob("*.kt")))
     if targets:
         return targets[0]
 
     # Check harness/ subdirectory
     harness_dir = bundle_dir / "harness"
     if harness_dir.is_dir():
-        targets = list(harness_dir.glob("*.kt"))
+        targets = sorted(list(harness_dir.glob("*.kt")))
         if targets:
             return targets[0]
 
@@ -38,6 +38,15 @@ def run_kotlin_smoke_in_bwrap(
     policy: SandboxPolicy | None = None,
 ) -> SmokeResult:
     """Compile Kotlin fuzz target with kotlinc inside zero-network bwrap."""
+    if not shutil.which("bwrap"):
+        return SmokeResult(
+            status="sandbox_unavailable",
+            language="kotlin",
+            bundle_dir=str(bundle_dir),
+            sandbox_tier="none",
+            error_kind="missing_bwrap",
+        )
+
     kotlinc_path_str = shutil.which("kotlinc")
     if not kotlinc_path_str:
         return SmokeResult(
@@ -64,9 +73,6 @@ def run_kotlin_smoke_in_bwrap(
         ro_binds.append((src_dir.resolve(), "/src"))
 
     # Fix for OpenJDK security symlinks on Arch/Linux.
-    # The error "Error loading java.security file" occurs because the symlink 
-    # inside the JVM directory points to a path not present in the sandbox.
-    # We bind the common locations where these security/cert files reside.
     seen: set[str] = set()
     for java_dir in sorted(Path("/etc").glob("*java*")):
         if java_dir.is_dir() and str(java_dir) not in seen:
@@ -80,6 +86,10 @@ def run_kotlin_smoke_in_bwrap(
     env = build_scrubbed_env(
         extra={"HOME": "/work", "JAVA_TOOL_OPTIONS": "-Djava.io.tmpdir=/work"}
     )
+
+    # Enforce no network
+    if policy is not None:
+        policy.allow_network = False
 
     start_time = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="fuzzerllm-kt-") as tmp_dir:
@@ -124,38 +134,17 @@ def run_kotlin_smoke_in_bwrap(
                     duration_seconds=duration,
                 )
 
-            stderr = process.stderr
-            stderr_tail = stderr[-2000:]
+            # Compilation failed (non-zero exit)
+            combined_output = process.stdout + "\n" + process.stderr
+            stderr_tail = process.stderr[-2000:]
 
             # Extract meaningful error summary
-            # Prefer "Caused by:" or "error:" lines
-            error_summary = stderr.strip()[:200]
-            for line in stderr.splitlines():
+            error_summary = combined_output.strip()[:200]
+            for line in combined_output.splitlines():
                 clean_line = line.strip()
                 if "Caused by:" in clean_line or "error:" in clean_line.lower():
                     error_summary = clean_line
                     break
-
-            syntax_error_indicators = ["expecting", "syntax error", "unexpected token"]
-            has_syntax_error = any(ind in stderr.lower() for ind in syntax_error_indicators)
-
-            # Check if it's just missing classpath/Jazzer references
-            is_missing_classpath = (
-                "unresolved reference" in stderr.lower()
-                or "cannot find symbol" in stderr.lower()
-            )
-
-            if not has_syntax_error and is_missing_classpath:
-                return SmokeResult(
-                    status="passed_with_cov",
-                    language="kotlin",
-                    bundle_dir=str(bundle_dir),
-                    sandbox_tier="bwrap",
-                    exit_code=process.returncode,
-                    duration_seconds=duration,
-                    stderr_tail=stderr_tail,
-                    diagnostics=["syntax checked; Jazzer/project classpath unavailable in offline sandbox"],
-                )
 
             return SmokeResult(
                 status="compile_error",
@@ -168,14 +157,20 @@ def run_kotlin_smoke_in_bwrap(
                 error_summary=error_summary,
             )
 
-        except subprocess.TimeoutExpired:
+        except subprocess.TimeoutExpired as e:
+            duration = time.monotonic() - start_time
+            # Capture partial output if available
+            stdout_tail = (e.stdout.decode() if e.stdout else "")[-1000:]
+            stderr_tail = (e.stderr.decode() if e.stderr else "")[-1000:]
             return SmokeResult(
                 status="timeout",
                 language="kotlin",
                 bundle_dir=str(bundle_dir),
                 sandbox_tier="bwrap",
-                duration_seconds=timeout_seconds,
+                duration_seconds=duration,
                 error_summary=f"Compilation timed out after {timeout_seconds}s",
+                stdout_tail=stdout_tail,
+                stderr_tail=stderr_tail,
             )
         except Exception as e:
             return SmokeResult(

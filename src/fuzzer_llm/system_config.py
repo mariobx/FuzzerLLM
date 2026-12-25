@@ -29,7 +29,7 @@ DEFAULT_OLLAMA_API_BASE = "http://localhost:11434"
 DEFAULT_NOUS_API_BASE = "https://inference-api.nousresearch.com/v1"
 DEFAULT_KIMI_API_BASE = "https://api.kimi.ai/coding/v1"
 
-_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "0.0.0.0"})
+_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 _CGNAT_NETWORK = ipaddress.ip_network("100.64.0.0/10")
 
 
@@ -180,7 +180,7 @@ class SystemEnvironmentConfig(BaseSettings):
         elif api_base:
             routed_model = f"openai/{asked_model}"
             resolved_base = api_base
-            resolved_key = default_local_key
+            resolved_key = default_local_key if _is_local_url(api_base) else None
             is_local = _is_local_url(resolved_base)
         else:
             routed_model = asked_model

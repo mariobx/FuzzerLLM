@@ -38,7 +38,7 @@ def load_compile_commands(path: Path) -> CompileDatabaseSummary:
     try:
         with path.open("r", encoding="utf-8") as f:
             data = json.load(f)
-    except (json.JSONDecodeError, OSError, TypeError):
+    except (json.JSONDecodeError, OSError, TypeError, UnicodeDecodeError):
         return CompileDatabaseSummary(path=str(path), entry_count=0)
 
     if not isinstance(data, list):
@@ -55,14 +55,24 @@ def load_compile_commands(path: Path) -> CompileDatabaseSummary:
 
         file_path = item["file"]
         directory = item["directory"]
+
+        if not isinstance(file_path, str) or not isinstance(directory, str):
+            continue
+
         args: list[str] = []
 
         if "arguments" in item and isinstance(item["arguments"], list):
             args = item["arguments"]
         elif "command" in item and isinstance(item["command"], str):
-            args = shlex.split(item["command"])
+            try:
+                args = shlex.split(item["command"])
+            except ValueError:
+                continue
 
         if not args:
+            continue
+
+        if not all(isinstance(a, str) for a in args):
             continue
 
         inc_dirs: list[str] = []
@@ -74,33 +84,21 @@ def load_compile_commands(path: Path) -> CompileDatabaseSummary:
         while idx < len(args):
             arg = args[idx]
 
-            # Handle -I and -isystem
-            if arg.startswith("-I") or arg == "-isystem":
-                if arg.startswith("-I") and len(arg) > 2:
-                    # Case: -I/path/to/dir
-                    inc_dirs.append(arg[2:])
-                    idx += 1
-                elif idx + 1 < len(args):
-                    # Case: -I /path/to/dir or -isystem /path/to/dir
-                    inc_dirs.append(args[idx + 1])
-                    idx += 2
-                else:
-                    extras.append(arg)
-                    idx += 1
-            # Handle -D
-            elif arg.startswith("-D"):
-                if len(arg) > 2:
-                    # Case: -DDEBUG
-                    defs.append(arg[2:])
-                    idx += 1
-                elif idx + 1 < len(args):
-                    # Case: -D DEBUG
-                    defs.append(args[idx + 1])
-                    idx += 2
-                else:
-                    extras.append(arg)
-                    idx += 1
-            # Handle -std=
+            if arg.startswith("-I") and len(arg) > 2:
+                inc_dirs.append(arg[2:])
+                idx += 1
+            elif arg.startswith("-isystem") and len(arg) > len("-isystem"):
+                inc_dirs.append(arg[len("-isystem"):])
+                idx += 1
+            elif arg == "-isystem" and idx + 1 < len(args):
+                inc_dirs.append(args[idx + 1])
+                idx += 2
+            elif arg.startswith("-D") and len(arg) > 2:
+                defs.append(arg[2:])
+                idx += 1
+            elif arg == "-D" and idx + 1 < len(args):
+                defs.append(args[idx + 1])
+                idx += 2
             elif arg.startswith("-std="):
                 stds.append(arg.split("=", 1)[1])
                 extras.append(arg)

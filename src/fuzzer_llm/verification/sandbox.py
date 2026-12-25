@@ -178,7 +178,7 @@ def select_sandbox(
         )
     if requested in _TIERS:
         info = _info_for(requested)
-        if info.available:
+        if info.available and _is_backend_usable(requested):
             return info
         raise SandboxUnavailableError(
             f"Sandbox tier {requested!r} is not available on this host.",
@@ -363,7 +363,7 @@ def build_bwrap_cmd(
         if src and Path(src).exists():
             cmd += ["--ro-bind", str(src), str(dst)]
     merged_env: dict[str, str] = dict(_DEFAULT_SAFE_ENV)
-    merged_env.update(env or {})
+    merged_env.update(build_scrubbed_env(env))
     for key, value in merged_env.items():
         cmd += ["--setenv", key, str(value)]
     cmd += ["--"]
@@ -392,7 +392,7 @@ def build_container_cmd(
         name = instance if instance is not None else "fuzzerllm-sandbox"
         cmd: list[str] = ["incus", "exec", name, "--cwd", "/work"]
         merged_env: dict[str, str] = dict(_DEFAULT_SAFE_ENV)
-        merged_env.update(env or {})
+        merged_env.update(build_scrubbed_env(env))
         for key, value in merged_env.items():
             cmd += ["--env", f"{key}={value}"]
         cmd += ["--"]
@@ -406,8 +406,8 @@ def build_container_cmd(
         "--read-only",
         "--tmpfs",
         "/tmp:rw,noexec,nosuid,size=64m",
-        f"--memory {active_policy.max_memory_mb}m",
-        f"--pids-limit {active_policy.max_procs}",
+        f"--memory={active_policy.max_memory_mb}m",
+        f"--pids-limit={active_policy.max_procs}",
         "--cap-drop",
         "ALL",
         "--security-opt",
@@ -420,7 +420,9 @@ def build_container_cmd(
         if src and Path(src).exists():
             cmd += ["-v", f"{src}:{dst}:ro"]
     if env:
-        for key, value in env.items():
+        for key, value in build_scrubbed_env(env).items():
+            if key in _DEFAULT_SAFE_ENV:
+                continue
             cmd += ["-e", f"{key}={value}"]
     cmd += [image, *argv]
     return cmd

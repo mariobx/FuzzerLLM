@@ -4,6 +4,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 
 from fuzzer_llm.verification.sandbox import (
@@ -18,13 +19,9 @@ def find_swift_fuzz_target(bundle_dir: Path) -> Path | None:
     candidates = [
         bundle_dir / "fuzz_target.swift",
         bundle_dir / "harness" / "fuzz_target.swift",
-        bundle_dir / "Sources",
     ]
-    if candidates[2].is_dir():
-        candidates.append(candidates[2])
-    for pattern in ("fuzz_*.swift",):
+    for pattern in ("Sources/*/*.swift", "Sources/*.swift"):
         candidates.extend(sorted(bundle_dir.glob(pattern)))
-        candidates.extend(sorted((bundle_dir / "harness").glob(pattern)))
     for candidate in candidates:
         if candidate.is_file():
             return candidate
@@ -32,12 +29,12 @@ def find_swift_fuzz_target(bundle_dir: Path) -> Path | None:
 
 
 def parse_swift_crash_kind(stderr: str) -> str:
+    if "ERROR: libFuzzer: timeout" in stderr or "ALARM: working on the last Unit" in stderr:
+        return "timeout"
     if "stack-overflow" in stderr:
         return "stack_overflow"
     if "AddressSanitizer" in stderr:
         return "asan"
-    if "alarm" in stderr or "timeout" in stderr:
-        return "timeout"
     if "Fatal error: Unexpectedly found nil" in stderr:
         return "force_unwrap"
     if "Unexpectedly found nil while unwrapping" in stderr:
@@ -50,11 +47,11 @@ def parse_swift_crash_kind(stderr: str) -> str:
         return "integer_overflow"
     if "Division by zero" in stderr:
         return "integer_overflow"
-    if "Fatal error:" in stderr:
-        return "fatal_error"
     if "preconditionFailure" in stderr:
         return "fatal_error"
     if "assertionFailure" in stderr:
+        return "fatal_error"
+    if "Fatal error:" in stderr:
         return "fatal_error"
     return "unknown"
 
@@ -75,21 +72,17 @@ def parse_swift_package_manifest(src_dir: Path) -> dict[str, object]:
     except OSError:
         return result
 
-    # 1. swift-tools-version
     version_match = re.search(r"//\s*swift-tools-version:\s*([0-9.]+)", content)
     if version_match:
         result["swift_tools_version"] = version_match.group(1)
 
-    # 2. Package name
     name_match = re.search(r"\bPackage\s*\(\s*name:\s*\"([^\"]+)\"", content, re.DOTALL)
     if name_match:
         result["name"] = name_match.group(1)
 
-    # 3. Libraries
     lib_matches = re.findall(r"\.library\s*\(\s*name:\s*\"([^\"]+)\"", content, re.DOTALL)
     result["libraries"] = lib_matches
 
-    # 4. Targets
     target_matches = re.findall(
         r"\.(?:target|executableTarget|testTarget)\s*\(\s*name:\s*\"([^\"]+)\"",
         content,
@@ -122,7 +115,6 @@ def run_swift_smoke_in_bwrap(
         diagnostics = []
         if src_dir is not None and (src_dir / "Package.swift").is_file():
             manifest = parse_swift_package_manifest(src_dir)
-            # Include name and non-empty lists in diagnostics
             diag_parts = [
                 f"present={manifest['present']}",
                 f"name={manifest['name']}",
@@ -149,102 +141,135 @@ def run_swift_smoke_in_bwrap(
             error_kind="missing_bwrap",
             error_summary="bwrap not installed",
         )
-    with tempfile.TemporaryDirectory() as tmp:
-        work_dir = Path(tmp)
-        fuzz_target = work_dir / "fuzz_target.swift"
-        shutil.copy2(target, fuzz_target)
-        ro_binds: list[tuple[Path, str]] = []
-        if src_dir is not None:
-            ro_binds.append((src_dir, "/src"))
-        env = build_scrubbed_env()
-        cmd = build_bwrap_cmd(
-            [
-                "/work/fuzz_bin",
-                f"-max_total_time={seconds}",
-                "-print_final_stats=1",
-            ],
-            work_dir=work_dir,
-            read_only_binds=ro_binds,
-            env=env,
-            policy=policy,
-        )
-        compile_cmd = [
-            "swiftc",
-            "-sanitize=fuzzer,address",
-            str(fuzz_target),
-            "-o",
-            "/work/fuzz_bin",
-        ]
-        compile_result = subprocess.run(
-            compile_cmd,
-            cwd=work_dir,
-            capture_output=True,
-            text=True,
-            timeout=timeout_seconds,
-        )
-        if compile_result.returncode != 0:
-            stderr_tail = compile_result.stderr[-2000:]
-            return SmokeResult(
-                status="compile_error",
-                language="swift",
-                bundle_dir=str(bundle_dir),
-                sandbox_tier="bwrap",
-                exit_code=compile_result.returncode,
-                duration_seconds=0.0,
-                error_kind="compile_error",
-                error_summary="swiftc compilation failed",
-                stderr_tail=stderr_tail,
-            )
-        run_result = subprocess.run(
-            cmd,
-            cwd=work_dir,
-            capture_output=True,
-            text=True,
-            timeout=timeout_seconds,
-        )
-        stderr = run_result.stderr
-        stdout = run_result.stdout
-        cov_match = re.search(r"cov:(\d+)", stdout)
-        ft_match = re.search(r"ft:(\d+)", stdout)
-        exec_match = re.search(r"exec/s:([\d.]+)", stdout)
-        runs_match = re.search(r"runs:(\d+)", stdout)
-        cov_edges = int(cov_match.group(1)) if cov_match else 0
-        features = int(ft_match.group(1)) if ft_match else 0
-        execs = int(runs_match.group(1)) if runs_match else 0
-        exec_per_sec = float(exec_match.group(1)) if exec_match else 0.0
-        crash_kind = parse_swift_crash_kind(stderr)
-        if run_result.returncode != 0 or crash_kind != "unknown":
-            return SmokeResult(
-                status="crash_candidate",
-                language="swift",
-                bundle_dir=str(bundle_dir),
-                sandbox_tier="bwrap",
-                exit_code=run_result.returncode,
-                duration_seconds=0.0,
-                execs=execs,
-                exec_per_sec=exec_per_sec,
-                cov_edges=cov_edges,
-                features=features,
-                new_units=0,
-                slowest_unit_sec=0.0,
-                peak_rss_mb=0,
-                error_kind=crash_kind,
-                error_summary=f"Swift crash detected: {crash_kind}",
-                stdout_tail=stdout[-2000:],
-                stderr_tail=stderr[-2000:],
-            )
-        if cov_edges > 0:
-            status = "passed_with_cov"
-        else:
-            status = "passed_blind"
-        blind_warning = cov_edges == 0
+
+    ro_binds: list[tuple[Path, str]] = []
+    if src_dir is not None:
+        resolved_src = src_dir.resolve()
+        if resolved_src.is_dir():
+            ro_binds.append((resolved_src, "/src"))
+
+    env = build_scrubbed_env()
+    work_dir = Path(tempfile.mkdtemp(prefix="swift_fuzz_"))
+    fuzz_target = work_dir / "fuzz_target.swift"
+    shutil.copy2(target, fuzz_target)
+
+    compile_cmd = [
+        "swiftc",
+        "-sanitize=fuzzer,address",
+        str(fuzz_target),
+        "-o",
+        "/work/fuzz_bin",
+    ]
+    compile_result = subprocess.run(
+        compile_cmd,
+        cwd=work_dir,
+        capture_output=True,
+        text=True,
+        timeout=timeout_seconds,
+    )
+    if compile_result.returncode != 0:
+        stderr_tail = compile_result.stderr[-2000:]
+        shutil.rmtree(work_dir, ignore_errors=True)
         return SmokeResult(
-            status=status,
+            status="compile_error",
             language="swift",
             bundle_dir=str(bundle_dir),
             sandbox_tier="bwrap",
-            exit_code=run_result.returncode,
+            exit_code=compile_result.returncode,
             duration_seconds=0.0,
+            error_kind="compile_error",
+            error_summary="swiftc compilation failed",
+            stderr_tail=stderr_tail,
+        )
+
+    fuzz_cmd = build_bwrap_cmd(
+        [
+            "/work/fuzz_bin",
+            f"-max_total_time={seconds}",
+            "-print_final_stats=1",
+            "-artifact_prefix=/work/",
+        ],
+        work_dir=work_dir,
+        read_only_binds=ro_binds,
+        env=env,
+        policy=policy,
+    )
+
+    start_time = time.monotonic()
+    try:
+        run_result = subprocess.run(
+            fuzz_cmd,
+            cwd=work_dir,
+            capture_output=True,
+            text=True,
+            timeout=timeout_seconds,
+        )
+    except subprocess.TimeoutExpired:
+        shutil.rmtree(work_dir, ignore_errors=True)
+        return SmokeResult(
+            status="timeout",
+            language="swift",
+            bundle_dir=str(bundle_dir),
+            sandbox_tier="bwrap",
+            exit_code=None,
+            duration_seconds=time.monotonic() - start_time,
+            error_kind="timeout",
+            error_summary="Fuzz run timed out",
+        )
+    except OSError:
+        shutil.rmtree(work_dir, ignore_errors=True)
+        return SmokeResult(
+            status="sandbox_unavailable",
+            language="swift",
+            bundle_dir=str(bundle_dir),
+            sandbox_tier="bwrap",
+            exit_code=None,
+            duration_seconds=time.monotonic() - start_time,
+            error_kind="os_error",
+            error_summary="Failed to execute fuzz binary",
+        )
+
+    duration_seconds = time.monotonic() - start_time
+    stderr = run_result.stderr
+    stdout = run_result.stdout
+    combined_output = stdout + "\n" + stderr
+
+    cov_match = re.search(r"cov:(\d+)", combined_output)
+    ft_match = re.search(r"ft:(\d+)", combined_output)
+    exec_match = re.search(r"exec/s:([\d.]+)", combined_output)
+    runs_match = re.search(r"stat::number_of_executed_units:(\d+)", combined_output)
+    runs_match_stdout = re.search(r"runs:(\d+)", stdout)
+
+    cov_edges = int(cov_match.group(1)) if cov_match else 0
+    features = int(ft_match.group(1)) if ft_match else 0
+    execs = int(runs_match.group(1)) if runs_match else (int(runs_match_stdout.group(1)) if runs_match_stdout else 0)
+    exec_per_sec = float(exec_match.group(1)) if exec_match else 0.0
+
+    artifact_path: Path | None = None
+    for line in combined_output.splitlines():
+        if "Test unit written to" in line:
+            match = re.search(r"Test unit written to\s+(\S+)", line)
+            if match:
+                candidate = Path(match.group(1))
+                if candidate.is_symlink():
+                    continue
+                try:
+                    candidate.resolve().relative_to(work_dir.resolve())
+                    artifact_path = candidate
+                except (ValueError, OSError):
+                    continue
+
+    crash_kind = parse_swift_crash_kind(stderr)
+    returncode = run_result.returncode
+
+    if returncode != 0 or crash_kind != "unknown":
+        return SmokeResult(
+            status="crash_candidate",
+            language="swift",
+            bundle_dir=str(bundle_dir),
+            sandbox_tier="bwrap",
+            exit_code=returncode,
+            duration_seconds=duration_seconds,
             execs=execs,
             exec_per_sec=exec_per_sec,
             cov_edges=cov_edges,
@@ -252,7 +277,35 @@ def run_swift_smoke_in_bwrap(
             new_units=0,
             slowest_unit_sec=0.0,
             peak_rss_mb=0,
-            blind_warning=blind_warning,
+            error_kind=crash_kind,
+            error_summary=f"Swift crash detected: {crash_kind}",
             stdout_tail=stdout[-2000:],
             stderr_tail=stderr[-2000:],
+            crash_artifact=str(artifact_path) if artifact_path else "",
         )
+
+    if cov_edges > 0:
+        status = "passed_with_cov"
+    else:
+        status = "passed_blind"
+    blind_warning = cov_edges == 0
+
+    return SmokeResult(
+        status=status,
+        language="swift",
+        bundle_dir=str(bundle_dir),
+        sandbox_tier="bwrap",
+        exit_code=returncode,
+        duration_seconds=duration_seconds,
+        execs=execs,
+        exec_per_sec=exec_per_sec,
+        cov_edges=cov_edges,
+        features=features,
+        new_units=0,
+        slowest_unit_sec=0.0,
+        peak_rss_mb=0,
+        blind_warning=blind_warning,
+        stdout_tail=stdout[-2000:],
+        stderr_tail=stderr[-2000:],
+        crash_artifact=str(artifact_path) if artifact_path else "",
+    )

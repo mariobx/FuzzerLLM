@@ -33,17 +33,25 @@ _KOTLIN_SCOPE_METHODS: frozenset[str] = frozenset({
     "toString", "hashCode", "equals",
 })
 
+_KOTLIN_STRING_PATTERN = re.compile(
+    r'"""(?:.|\n)*?"""'
+    r'|"(?:\\.|[^"\\])*"'
+    r"|'(?:\\.|[^'\\])*'"
+    r"|/\*.*?\*/"
+    r"|//.*",
+    re.DOTALL,
+)
+
+
 def _strip_comments_and_strings(code: str) -> str:
-    # Remove block comments
-    code = re.sub(r"/\*.*?\*/", "", code, flags=re.DOTALL)
-    # Remove line comments
-    code = re.sub(r"//.*", "", code)
-    # Remove raw triple-quoted strings before regular double-quoted strings
-    code = re.sub(r'""".*?"""', "", code, flags=re.DOTALL)
-    # Remove strings (handle single and double quotes)
-    code = re.sub(r"\"(?:\\.|[^\"\\])*\"", "", code)
-    code = re.sub(r"'(?:\\.|[^'\\])*'", "", code)
-    return code
+    def _replace(match: re.Match[str]) -> str:
+        token = match.group(0)
+        if token.startswith('"""') or token.startswith('"') or token.startswith("'"):
+            return " " * len(token)
+        return " " * len(token)
+
+    return _KOTLIN_STRING_PATTERN.sub(_replace, code)
+
 
 def _check_syntax(code: str) -> list[ValidationIssue]:
     issues: list[ValidationIssue] = []
@@ -94,6 +102,7 @@ def _check_syntax(code: str) -> list[ValidationIssue]:
 
     return issues
 
+
 def _check_stub_harness(stripped_code: str) -> list[ValidationIssue]:
     issues: list[ValidationIssue] = []
     # Flag TODO( or NotImplementedError
@@ -109,6 +118,7 @@ def _check_stub_harness(stripped_code: str) -> list[ValidationIssue]:
     # like a function that contains nothing but whitespace/comments.
     # For this milestone, we focus on the explicit TODO/NotImplemented requirement.
     return issues
+
 
 def validate_kotlin_code(spec: HarnessSpec, emitted_code: str) -> StaticAuditReport:
     steps: list[StaticCheckStep] = []
@@ -274,6 +284,7 @@ def validate_kotlin_code(spec: HarnessSpec, emitted_code: str) -> StaticAuditRep
         error_count=err_cnt,
         warning_count=warn_cnt
     )
+
 
 def validate_kotlin_spec(spec: HarnessSpec) -> StaticAuditReport:
     spec_issues: list[ValidationIssue] = []

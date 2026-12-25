@@ -353,6 +353,8 @@ async def _api_tab(request: web.Request) -> web.Response:
         return web.Response(status=404, text="tab out of bounds")
 
     run: dict[str, Any] = runs[tab_index - 1]
+    if not isinstance(run, dict):
+        return web.json_response({"error": "invalid run entry"}, status=500)
     slug = str(run.get("slug", ""))
     run_root_resolved = Path(run_root_dir).resolve()
 

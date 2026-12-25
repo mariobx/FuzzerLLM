@@ -1,19 +1,19 @@
 from __future__ import annotations
 
-import inspect
 import os
-import re
 import shutil
 import subprocess
 import tempfile
 import time
-from dataclasses import fields as dataclass_fields
-from dataclasses import is_dataclass
 from pathlib import Path
 from typing import Any
 
 from fuzzer_llm.verification.js_rust_smoke import run_rust_smoke_in_bwrap
-from fuzzer_llm.verification.sandbox import SandboxPolicy, build_bwrap_cmd
+from fuzzer_llm.verification.sandbox import (
+    SandboxPolicy,
+    build_bwrap_cmd,
+    build_scrubbed_env,
+)
 from fuzzer_llm.verification.smoke_runner import (
     SmokeResult,
     parse_libfuzzer_output,
@@ -34,7 +34,7 @@ _OFFLINE_FAILURE_MARKERS = (
     "attempting to make an HTTP request",
 )
 
-_ARTIFACT_PREFIX_RE = re.compile(r"artifact_prefix='(?P<prefix>[^']+)'")
+_TAIL_LIMIT = 4000
 
 
 def find_rust_fuzz_target(bundle_dir: Path) -> tuple[str, Path] | None:
@@ -83,7 +83,9 @@ def run_rust_cargo_fuzz_in_bwrap(
         missing.append("nightly toolchain")
 
     cargo_home = Path(os.environ.get("CARGO_HOME", str(Path.home() / ".cargo"))).expanduser()
-    rustup_home = Path(os.environ.get("RUSTUP_HOME", str(Path.home() / ".rustup"))).expanduser()
+    rustup_home = Path(
+        os.environ.get("RUSTUP_HOME", str(Path.home() / ".rustup"))
+    ).expanduser()
 
     if not (cargo_home / "registry").is_dir():
         missing.append("pre-cached cargo registry")
@@ -96,17 +98,18 @@ def run_rust_cargo_fuzz_in_bwrap(
             + ", ".join(missing)
             + "); fell back to rustc smoke check"
         )
-        return _with_note(
-            run_rust_smoke_in_bwrap(bundle_dir, src_dir=src_dir, policy=policy),
-            note,
-        )
+        fallback = run_rust_smoke_in_bwrap(bundle_dir, src_dir=src_dir, policy=policy)
+        fallback.diagnostics.append(note)
+        return fallback
 
     target_name, _target_path = target
+    timeout_seconds = max(30, seconds + 30)
     with tempfile.TemporaryDirectory(prefix="fuzzer_llm_cargo_fuzz_") as tmp:
         work_dir = Path(tmp)
         crate_dir = work_dir / "crate"
         _copy_tree(src_dir, crate_dir)
-        _copy_tree(bundle_dir / "fuzz", crate_dir / "fuzz")
+        if (bundle_dir / "fuzz").is_dir():
+            _copy_tree(bundle_dir / "fuzz", crate_dir / "fuzz")
 
         corpus_dir = crate_dir / "fuzz" / "corpus" / target_name
         corpus_dir.mkdir(parents=True, exist_ok=True)
@@ -114,14 +117,28 @@ def run_rust_cargo_fuzz_in_bwrap(
         if seeds_dir.is_dir():
             _copy_tree(seeds_dir, corpus_dir)
 
-        env = dict(os.environ)
-        env["CARGO_HOME"] = str(cargo_home)
-        env["RUSTUP_HOME"] = str(rustup_home)
-        env["HOME"] = str(work_dir)
-        env["CARGO_NET_OFFLINE"] = "true"
-        env["PATH"] = str(cargo_home / "bin") + os.pathsep + env.get("PATH", os.defpath)
+        env = build_scrubbed_env(
+            extra={
+                "CARGO_HOME": str(cargo_home),
+                "RUSTUP_HOME": str(rustup_home),
+                "HOME": str(work_dir),
+                "CARGO_NET_OFFLINE": "true",
+                "PATH": str(cargo_home / "bin")
+                + os.pathsep
+                + os.environ.get("PATH", os.defpath),
+            }
+        )
 
-        ro_binds = [(cargo_home, str(cargo_home)), (rustup_home, str(rustup_home))]
+        # Never bind ~/.cargo wholesale: it may contain credentials.toml.
+        # Only bind the registry/git cache subdirs, and only when present.
+        ro_binds: list[tuple[Path, str]] = []
+        for sub in ("registry", "git"):
+            subdir = cargo_home / sub
+            if subdir.is_dir():
+                ro_binds.append((subdir, str(subdir)))
+        if rustup_home.is_dir():
+            ro_binds.append((rustup_home, str(rustup_home)))
+
         argv = [
             "cargo",
             "+nightly",
@@ -133,13 +150,23 @@ def run_rust_cargo_fuzz_in_bwrap(
             f"-max_len={max_len}",
             "-print_final_stats=1",
         ]
-        bwrap_argv = _build_bwrap_argv(argv, policy, crate_dir, ro_binds, env)
+        active_policy = SandboxPolicy(
+            timeout_seconds=timeout_seconds,
+            allow_network=False,
+        )
+        bwrap_argv = build_bwrap_cmd(
+            argv,
+            work_dir=crate_dir,
+            read_only_binds=ro_binds,
+            env=env,
+            policy=active_policy,
+        )
 
         start = time.monotonic()
         timed_out = False
         stdout = ""
         stderr = ""
-        exit_code = 0
+        exit_code: int | None = 0
         try:
             completed = subprocess.run(
                 bwrap_argv,
@@ -147,7 +174,7 @@ def run_rust_cargo_fuzz_in_bwrap(
                 env=env,
                 capture_output=True,
                 text=True,
-                timeout=max(30, seconds + 30),
+                timeout=timeout_seconds,
                 check=False,
             )
         except subprocess.TimeoutExpired as exc:
@@ -157,10 +184,9 @@ def run_rust_cargo_fuzz_in_bwrap(
             exit_code = -9
         except OSError as exc:
             note = f"cargo-fuzz launch failed ({exc}); fell back to rustc smoke check"
-            return _with_note(
-                run_rust_smoke_in_bwrap(bundle_dir, src_dir=src_dir, policy=policy),
-                note,
-            )
+            fallback = run_rust_smoke_in_bwrap(bundle_dir, src_dir=src_dir, policy=policy)
+            fallback.diagnostics.append(note)
+            return fallback
         else:
             stdout = completed.stdout or ""
             stderr = completed.stderr or ""
@@ -178,35 +204,54 @@ def run_rust_cargo_fuzz_in_bwrap(
                 "offline cargo-fuzz run failed (missing pre-cached crates such as "
                 "libfuzzer-sys/arbitrary); fell back to rustc smoke check"
             )
-            return _with_note(
-                run_rust_smoke_in_bwrap(bundle_dir, src_dir=src_dir, policy=policy),
-                note,
-            )
+            fallback = run_rust_smoke_in_bwrap(bundle_dir, src_dir=src_dir, policy=policy)
+            fallback.diagnostics.append(note)
+            return fallback
 
         stats = _parse_libfuzzer_stats(output)
         classification = _classify_output(output)
-        crash_artifact = stats.get("crash_artifact") or _extract_artifact(output)
+        crash_artifact = _extract_crash_artifact(output)
 
-        values: dict[str, Any] = {
-            "passed": classification is None and (exit_code == 0 or timed_out),
-            "runner": "cargo-fuzz",
-            "exit_code": exit_code,
-            "stdout": stdout,
-            "stderr": stderr,
-            "duration_s": round(duration_s, 3),
-            "cov_edges": stats.get("cov_edges"),
-            "features": stats.get("features"),
-            "execs": stats.get("execs"),
-            "exec_per_sec": stats.get("exec_per_sec"),
-            "peak_rss_mb": stats.get("peak_rss_mb"),
-            "blind_warning": stats.get("blind_warning"),
-            "crash_artifact": crash_artifact,
-            "timed_out": timed_out,
-            "note": "",
-        }
+        blind_warning = bool(stats.get("blind_warning"))
+        diagnostics: list[str] = []
         if classification is not None:
-            values["classification"] = classification
-        return _make_smoke_result(**values)
+            status = "crash_candidate"
+            error_kind = classification
+            error_summary = _first_marker_hit(output) or classification
+        elif timed_out:
+            # A timeout is never a pass.
+            status = "timeout"
+            error_kind = "timeout"
+            error_summary = f"cargo-fuzz exceeded {timeout_seconds}s sandbox limit"
+        elif exit_code != 0:
+            status = "runtime_error"
+            error_kind = "nonzero_exit"
+            error_summary = _tail(stderr) or f"cargo-fuzz exited with code {exit_code}"
+        else:
+            status = "passed_blind" if blind_warning else "passed_with_cov"
+            error_kind = ""
+            error_summary = ""
+
+        return SmokeResult(
+            status=status,
+            language="rust",
+            bundle_dir=str(bundle_dir),
+            sandbox_tier="bwrap",
+            exit_code=exit_code,
+            duration_seconds=round(duration_s, 3),
+            execs=int(stats.get("execs") or 0),
+            exec_per_sec=float(stats.get("exec_per_sec") or 0.0),
+            cov_edges=int(stats.get("cov_edges") or 0),
+            features=int(stats.get("features") or 0),
+            peak_rss_mb=int(stats.get("peak_rss_mb") or 0),
+            blind_warning=blind_warning,
+            error_kind=error_kind,
+            error_summary=error_summary,
+            crash_artifact=crash_artifact,
+            stdout_tail=_tail(stdout),
+            stderr_tail=_tail(stderr),
+            diagnostics=diagnostics,
+        )
 
 
 def _nightly_toolchain_available() -> bool:
@@ -242,6 +287,12 @@ def _as_text(value: str | bytes | None) -> str:
     return value
 
 
+def _tail(text: str, limit: int = _TAIL_LIMIT) -> str:
+    if len(text) <= limit:
+        return text
+    return text[-limit:]
+
+
 def _classify_output(output: str) -> str | None:
     for marker in _CRASH_MARKERS:
         if marker in output:
@@ -249,26 +300,33 @@ def _classify_output(output: str) -> str | None:
     return None
 
 
-def _extract_artifact(output: str) -> str | None:
+def _first_marker_hit(output: str) -> str:
     for line in output.splitlines():
-        if "Test unit written to" in line:
-            return line.split("Test unit written to", 1)[1].strip().strip("'\"")
-    match = _ARTIFACT_PREFIX_RE.search(output)
-    if match is not None:
-        return match.group("prefix")
-    return None
+        if any(marker in line for marker in _CRASH_MARKERS):
+            return line.strip()
+    return ""
+
+
+def _extract_crash_artifact(output: str) -> str:
+    """Return an on-disk crash artifact path, never a bare artifact_prefix directory."""
+    for line in output.splitlines():
+        if "Test unit written to" not in line:
+            continue
+        candidate = line.split("Test unit written to", 1)[1].strip().strip("'\"")
+        if candidate and Path(candidate).is_file():
+            return candidate
+    return ""
 
 
 def _parse_libfuzzer_stats(output: str) -> dict[str, Any]:
+    parsed: Any
     try:
-        signature = inspect.signature(parse_libfuzzer_output)
-        first_param = next(iter(signature.parameters), None)
-        if first_param in {"output", "text", "log", "data", "stdout", "s"}:
-            parsed = parse_libfuzzer_output(**{first_param: output})
-        else:
-            parsed = parse_libfuzzer_output(output)
-    except (TypeError, ValueError):
         parsed = parse_libfuzzer_output(output)
+    except TypeError:
+        try:
+            parsed = parse_libfuzzer_output(output=output)
+        except TypeError:
+            return {}
     if isinstance(parsed, dict):
         return dict(parsed)
     stats: dict[str, Any] = {}
@@ -284,60 +342,3 @@ def _parse_libfuzzer_stats(output: str) -> dict[str, Any]:
         if hasattr(parsed, key):
             stats[key] = getattr(parsed, key)
     return stats
-
-
-def _build_bwrap_argv(
-    argv: list[str],
-    policy: SandboxPolicy | None,
-    cwd: Path,
-    ro_binds: list[tuple[Path, str]],
-    env: dict[str, str],
-) -> list[str]:
-    candidates: dict[str, Any] = {
-        "cmd": argv,
-        "argv": argv,
-        "args": argv,
-        "command": argv,
-        "command_line": argv,
-        "policy": policy,
-        "cwd": cwd,
-        "workdir": cwd,
-        "ro_binds": ro_binds,
-        "readonly_binds": ro_binds,
-        "extra_ro_binds": ro_binds,
-        "binds": [],
-        "env": env,
-        "env_overrides": env,
-        "extra_env": env,
-        "home": cwd,
-    }
-    try:
-        signature = inspect.signature(build_bwrap_cmd)
-    except (TypeError, ValueError):
-        return list(build_bwrap_cmd(argv))
-    parameters = signature.parameters
-    if any(param.kind is inspect.Parameter.VAR_KEYWORD for param in parameters.values()):
-        kwargs = {
-            key: candidates[key] for key in ("cmd", "policy", "cwd", "ro_binds", "env")
-        }
-        return list(build_bwrap_cmd(**kwargs))
-    kwargs = {name: candidates[name] for name in parameters if name in candidates}
-    return list(build_bwrap_cmd(**kwargs))
-
-
-def _with_note(result: SmokeResult, note: str) -> SmokeResult:
-    """Attach a diagnostic note to a SmokeResult."""
-    if is_dataclass(result):
-        # We can't easily mutate dataclasses if they are frozen, but SmokeResult is not.
-        # However, to be safe and clean, we use the field-based approach.
-        for field in dataclass_fields(result):
-            if field.name == "note":
-                result.note = note
-                break
-        return result
-    return result
-
-
-def _make_smoke_result(**kwargs: Any) -> SmokeResult:
-    """Helper to instantiate SmokeResult from dict."""
-    return SmokeResult(**kwargs)

@@ -1,22 +1,21 @@
-content = """# Swift LibFuzzer: Oracles and Traps
+# Swift LibFuzzer: Oracles and Traps
 
 ## 1. The Fuzzer Entry Point
-The harness must be exported via `@_cdecl` to be visible to the C-based libFuzzer engine.
+The harness must be exported via `@_cdecl` to be visible to the C-based libFuzzer engine. You must guard against null pointers and zero-length inputs to prevent immediate segmentation faults.
 
 ```swift
 import Foundation
 
 @_cdecl("LLVMFuzzerTestOneInput")
 public func fuzzOneInput(_ data: UnsafePointer<UInt8>?, _ size: Int) -> Int32 {
-    // 1. Guard against invalid inputs
+    // Guard against invalid inputs
     guard let data = data, size > 0 else { return 0 }
     
-    // 2. Convert to safe Swift type immediately
+    // Copy UnsafePointer to a safe Swift type immediately.
+    // Do NOT retain the pointer or access it after this function returns.
     let buffer = Data(bytes: data, count: size)
     
-    // 3. Execute target logic
     fuzzTarget(buffer)
-    
     return 0
 }
 ```
@@ -25,62 +24,65 @@ public func fuzzOneInput(_ data: UnsafePointer<UInt8>?, _ size: Int) -> Int32 {
 A fuzzer's goal is to find **traps** (unrecoverable crashes), not **errors** (recoverable failures).
 
 ### Error Rejection (Expected)
-If the target function `throws`, catch the error. A caught error is a "successful" rejection of invalid input.
+If the target function `throws`, catch the error. A caught error is a "successful" rejection of malformed input.
 ```swift
 do {
     try MyParser.parse(buffer)
 } catch {
-    // This is a valid rejection of malformed input. Do not crash.
+    // Valid rejection of malformed input. Return 0 to continue fuzzing.
     return 0 
 }
 ```
 
 ### Genuine Traps (The Goal)
-The fuzzer is looking for these unrecoverable states:
+The fuzzer is looking for unrecoverable states that terminate the process:
 - **Force Unwraps**: `let x = optionalValue!`
 - **Implicitly Unwrapped Optionals**: `var x: Int! = nil; print(x)`
 - **Array Bounds**: `array[index]` where index is out of range.
 - **Integer Overflow**: `let x = Int.max + 1` (in checked builds).
-- **Preconditions**: `preconditionFailure()`, `assertionFailure()`, `fatalError()`.
-- **Memory Errors**: Use-after-free or buffer overflows (detected via ASan).
+- **Preconditions**: `fatalError()`, `preconditionFailure()`, `assertionFailure()`.
+- **Memory Errors**: Use-after-free, buffer overflows, or heap corruption (detected via ASan/TSan).
 
 ## 3. Invariant Oracles
-Use "Round-trip" testing to find logic bugs where data is corrupted but not crashed.
+Use "Round-trip" testing to find logic bugs where data is corrupted but the program does not crash.
 
-### Codable Round-trip
+### Codable/Equatable Round-trip
 ```swift
 func fuzzTarget(_ data: Data) {
+    // 1. Decode input
     guard let original = try? JSONDecoder().decode(MyModel.self, from: data) else { return }
     
-    let encoded = try! JSONEncoder().encode(original)
-    let decoded = try! JSONDecoder().decode(MyModel.self, from: encoded)
+    // 2. Encode back to bytes
+    guard let encoded = try? JSONEncoder().encode(original) else { return }
     
-    // Oracle: Decoded must equal Original
-    guard original == decoded else {
-        fatalError("Round-trip invariant violated!")
+    // 3. Decode again
+    guard let roundTripped = try? JSONDecoder().decode(MyModel.self, from: encoded) else {
+        fatalError("Failed to re-decode encoded data")
+    }
+    
+    // 4. Oracle: Original must equal Round-tripped
+    // Note: For Floats, ensure NaN/Inf handling is consistent or use epsilon checks.
+    guard original == roundTripped else {
+        fatalError("Round-trip invariant violated: Data corruption detected")
     }
 }
 ```
-*Note: For floating point, use `isEqual(to:)` or check for `NaN` to avoid false positives.*
 
 ## 4. Avoiding False Positives & Harness Pitfalls
-- **No Force Unwraps**: Never use `!` or `try!` on data derived from the fuzzer.
-- **Memory Safety**: Do not retain the `UnsafePointer` past the function return. Copy it into a `Data` or `[UInt8]` object.
-- **Resource Exhaustion**: Bound your loops and allocations. If the fuzzer provides a `size` that triggers a `1GB` allocation, it will hang the fuzzer.
-- **Deterministic Execution**: Avoid using `Date()`, `UUID()`, or random number generators inside the target logic.
+- **Never use `!` or `try!`**: Using force-unwraps on fuzzer-derived values creates "fake" crashes that aren't bugs in your logic, but bugs in your harness.
+- **Bound Allocations**: If the fuzzer provides a `size` that triggers a massive allocation (e.g., `[UInt8](repeating: 0, count: size)`), it will cause an OOM (Out of Memory) hang. Always cap input-driven allocations.
+- **Pointer Safety**: Always copy `UnsafeBufferPointer` into a Swift-managed type (`Data`, `[UInt8]`) before passing it to complex logic to avoid lifetime issues.
+- **Deterministic Execution**: Avoid `Date()`, `UUID()`, or `arc4random()` in the target logic; they introduce non-determinism that makes crashes hard to reproduce.
 
 ## 5. Build Configuration
 ### Sanitizers
 Always compile with Address Sanitizer (ASan) to catch memory corruption that Swift's type system might miss.
 ```bash
-swiftc -sanitize=address -sanitize=fuzzer -emit-library harness.swift -o libharness.dylib
+swiftc -sanitize=fuzzer,address -emit-library harness.swift -o libharness.dylib
 ```
 
 ### Common Pitfalls
-- **Module Search Paths**: When fuzzing a local Swift Package, ensure `-I` or `-L` flags point to the correct build artifacts.
-- **Foundation Differences**: `Foundation` behavior (especially `Data` and `JSON`) differs between Darwin (macOS) and Glibc (Linux). Test on the target OS.
-- **Static vs Dynamic**: If your target depends on dynamic libraries, ensure the fuzzer executable can find them via `DYLD_LIBRARY_PATH`.
-"""
-
-with open("references/kb/swift/04_oracles_and_traps.md", "w", encoding="utf-8") as f:
-    f.write(content)
+- **Module Search Paths**: When fuzzing a Swift Package, ensure the compiler can find the target module via `-I` or by building the package first and linking the resulting `.swiftmodule`.
+- **SwiftPM Target Naming**: Ensure your test target is correctly defined in `Package.swift` and that the fuzzer has access to the library's internal symbols if necessary.
+- **Darwin vs. Linux**: `Foundation` (especially `Data`, `JSON`, and `URL`) behaves differently on macOS vs. Linux. Ensure your oracles account for platform-specific serialization nuances.
+- **Static vs. Dynamic**: If your target depends on dynamic libraries, ensure `DYLD_LIBRARY_PATH` (macOS) or `LD_LIBRARY_PATH` (Linux) is set so the fuzzer can resolve symbols at runtime.

@@ -402,34 +402,49 @@ def _run_c_smoke_in_sandbox(
                 error_summary="Refusing unsandboxed C execution without allow_unsandboxed=True.",
             )
 
-        cproc = subprocess.run(
-            _wrap(compile_argv),
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=60,
-            check=False,
-        )
-        if cproc.returncode != 0:
-            retry_flags = suggest_retry_flags(_decode_output(cproc.stderr), [])
-            if retry_flags:
-                retry_argv = build_c_compile_argv(
-                    compiler=compiler,
-                    harness_arg=h_arg,
-                    out_bin_arg=bin_path,
-                    src_dir=src_dir if src_dir is not None and src_dir.is_dir() else None,
-                    language=language,
-                    in_sandbox=in_sb,
-                    extra_link_flags=retry_flags,
-                )
-                cproc = subprocess.run(
-                    _wrap(retry_argv),
-                    stdin=subprocess.DEVNULL,
-                    capture_output=True,
-                    text=True,
-                    timeout=60,
-                    check=False,
-                )
+        try:
+            cproc = subprocess.run(
+                _wrap(compile_argv),
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=False,
+                env=build_scrubbed_env() if sandbox_tier == "rlimit-unsandboxed" else None,
+                preexec_fn=(lambda: _apply_rlimits(policy)) if sandbox_tier == "rlimit-unsandboxed" and os.name == "posix" else None,
+            )
+            if cproc.returncode != 0:
+                retry_flags = suggest_retry_flags(_decode_output(cproc.stderr), [])
+                if retry_flags:
+                    retry_argv = build_c_compile_argv(
+                        compiler=compiler,
+                        harness_arg=h_arg,
+                        out_bin_arg=bin_path,
+                        src_dir=src_dir if src_dir is not None and src_dir.is_dir() else None,
+                        language=language,
+                        in_sandbox=in_sb,
+                        extra_link_flags=retry_flags,
+                    )
+                    cproc = subprocess.run(
+                        _wrap(retry_argv),
+                        stdin=subprocess.DEVNULL,
+                        capture_output=True,
+                        text=True,
+                        timeout=60,
+                        check=False,
+                        env=build_scrubbed_env() if sandbox_tier == "rlimit-unsandboxed" else None,
+                        preexec_fn=(lambda: _apply_rlimits(policy)) if sandbox_tier == "rlimit-unsandboxed" and os.name == "posix" else None,
+                    )
+        except (subprocess.TimeoutExpired, OSError):
+            return SmokeResult(
+                status="compile_error",
+                language=language,
+                bundle_dir=str(bundle_dir),
+                sandbox_tier=sandbox_tier,
+                error_kind="compile_error",
+                error_summary="Compile step failed with timeout or OS error.",
+            )
+
         if cproc.returncode != 0:
             comb = _decode_output(cproc.stdout) + "\n" + _decode_output(cproc.stderr)
             st, ek, es = _classify_c_smoke_result(cproc.returncode, comb)
@@ -555,7 +570,7 @@ def run_smoke_verification(
 
     if language == "python":
         harness_path = bundle_dir / "atheris_harness.py"
-        if not harness_path.exists():
+        if not harness_path.is_file():
             return SmokeResult(
                 status="compile_error",
                 language=language,
@@ -585,7 +600,7 @@ def run_smoke_verification(
 
             chosen_py = python_bin or sys.executable
             read_only_binds: list[tuple[Path, str]] = []
-            if src_dir is not None and src_dir.exists():
+            if src_dir is not None and src_dir.is_dir():
                 read_only_binds.append((src_dir.resolve(), "/src"))
 
             site_packages: Path | None = None

@@ -24,9 +24,14 @@ _MESON_TARGET_RE = re.compile(
     r"(?:static_library|shared_library|library)\(\s*['\"]([^'\"]+)['\"]"
 )
 _CARGO_NAME_RE = re.compile(r"^name\s*=\s*\"([^\"]+)\"", re.MULTILINE)
-_CARGO_LIB_NAME_RE = re.compile(r"\[lib\][^\[]*?name\s*=\s*\"([^\"]+)\"", re.DOTALL)
+_CARGO_LIB_NAME_RE = re.compile(
+    r"^\[lib\][^\n]*\n(?:(?!^\[).)*?^name\s*=\s*\"([^\"]+)\"",
+    re.MULTILINE | re.DOTALL,
+)
 _GO_MODULE_RE = re.compile(r"^module\s+(\S+)", re.MULTILINE)
-_GRADLE_SETTINGS_NAME_RE = re.compile(r"^\s*rootProject\.name\s*=\s*[\"']([^\"']+)[\"']", re.MULTILINE)
+_GRADLE_SETTINGS_NAME_RE = re.compile(
+    r"^\s*rootProject\.name\s*=\s*[\"']([^\"']+)[\"']", re.MULTILINE
+)
 _SWIFTPM_LIB_RE = re.compile(r"\.library\(\s*name:\s*\"([^\"]+)\"")
 _GRADLE_FILES = ("build.gradle.kts", "build.gradle")
 _SETTINGS_FILES = ("settings.gradle.kts", "settings.gradle")
@@ -184,9 +189,12 @@ def _detect_npm(src_dir: Path) -> BuildSystemInfo | None:
     except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         data = None
     if isinstance(data, dict):
-        name = str(data.get("name", ""))
-        main = str(data.get("main", ""))
-        exports = str(data.get("exports", ""))
+        raw_name = data.get("name")
+        name = raw_name if isinstance(raw_name, str) else ""
+        raw_main = data.get("main")
+        main = raw_main if isinstance(raw_main, str) else ""
+        raw_exports = data.get("exports")
+        exports = raw_exports if isinstance(raw_exports, str) else ""
     targets = [name] if name else []
     notes = ["Static detection of npm build system."]
     if main:

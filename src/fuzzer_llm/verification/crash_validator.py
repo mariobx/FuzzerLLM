@@ -21,7 +21,7 @@ ConfidenceLevel = Literal["high", "medium", "low"]
 _TARGET_DIR = "/src/"
 _HARNESS_DIR = "/work/"
 _PY_FRAME_RE = re.compile(r'File "([^"]+)", line (\d+)')
-_C_FRAME_RE = re.compile(r"#\d+\s+0x[0-9a-fA-F]+\s+in\s+\S+\s+(\S+:\d+(?::\d+)?)")
+_C_FRAME_RE = re.compile(r"#\d+\s+0x[0-9a-fA-F]+\s+in\s+.+?\s+(\S+:\d+(?::\d+)?)")
 _SANITIZER_KINDS = frozenset({"AddressSanitizer", "LeakSanitizer", "UBSan", "deadly_signal"})
 _HIGH_PY_EXCEPTIONS = frozenset(
     {"IndexError", "KeyError", "ZeroDivisionError", "RecursionError", "OverflowError"}
@@ -51,10 +51,10 @@ _SWIFT_FATAL_ERROR_RE = re.compile(r"fatal_error")
 _SWIFT_BOUNDS_TRAP_RE = re.compile(r"bounds_trap")
 _SWIFT_INTEGER_OVERFLOW_RE = re.compile(r"integer_overflow")
 _SWIFT_FRAME_RE = re.compile(r"(/src/[^:\s]+\.(?:swift|m):\d+(?::\d+)?)")
-_SWIFT_HARNESS_FRAME_RE = re.compile(r"(/work/[^:\s]+\.(?:swift|m):\d+(?::\d+)?)")
-_SWIFT_TARGET_FRAME_RE = re.compile(r"(/src/[^:\s]+\.(?:swift|m):\d+(?::\d+)?)")
-_SWIFT_HARNESS_FRAME_NAME_RE = re.compile(r"(/work/[^:\s]+\.(?:swift|m))")
 _SANDBOX_PATH_FRAME_RE = re.compile(r"(?:at\s+)?(/(?:src|work)/[^\s:()]+:\d+(?::\d+)?)")
+
+_SWIFT_HARNESS_FRAME_NAME_RE = re.compile(r"(/work/[^:\s]+\.(?:swift|m))")
+
 
 @dataclass(frozen=True)
 class CrashValidation:
@@ -167,6 +167,8 @@ def _classify_rust_panic(
         return "low", True, "harness unwrap/expect panic"
     if origin == "target":
         return "high", False, "rust panic in target code"
+    if origin == "unknown":
+        return "medium", False, "rust panic in unknown origin"
     return "high", False, "rust panic in target code"
 
 
@@ -185,6 +187,8 @@ def _classify_go_panic(
         return None
     if origin == "harness":
         return "low", True, "harness panic (likely oracle bug)"
+    if origin == "unknown":
+        return "medium", False, "go panic in unknown origin"
     return "high", False, "go panic in target code"
 
 
@@ -197,25 +201,9 @@ def _classify_js_panic(
         return None
     if origin == "harness":
         return "low", True, "harness JS/TS panic (likely oracle bug)"
+    if origin == "unknown":
+        return "medium", False, "js/ts panic in unknown origin"
     return "high", False, "js/ts panic in target code"
-
-
-def _classify_jvm_exceptions(
-    combined_tail: str,
-    top_frame_location: str,
-    origin: str,
-    error_kind: str,
-) -> tuple[ConfidenceLevel, bool, str] | None:
-    if error_kind in ("IllegalArgumentException", "NumberFormatException"):
-        return "low", True, "likely expected JVM parse exception"
-    if error_kind in (
-        "NullPointerException",
-        "IndexOutOfBoundsException",
-        "ArrayIndexOutOfBoundsException",
-        "StackOverflowError",
-    ):
-        return "high", False, f"{error_kind} in target code"
-    return None
 
 
 def _classify_swift_panic(
@@ -456,7 +444,17 @@ def minimize_crash_in_bwrap(
                 env=env,
                 policy=active_policy,
             )
-            cproc = subprocess.run(compile_cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60, check=False)
+            try:
+                cproc = subprocess.run(
+                    compile_cmd,
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    timeout=60,
+                    check=False,
+                )
+            except (subprocess.TimeoutExpired, OSError):
+                return None, None
             if cproc.returncode != 0:
                 retry_flags = suggest_retry_flags(cproc.stderr or "", [])
                 if retry_flags:
@@ -470,7 +468,13 @@ def minimize_crash_in_bwrap(
                         extra_link_flags=retry_flags,
                     )
                     cproc = subprocess.run(
-                        build_bwrap_cmd(retry_argv, work_dir=work_dir, read_only_binds=ro_binds, env=env, policy=active_policy),
+                        build_bwrap_cmd(
+                            retry_argv,
+                            work_dir=work_dir,
+                            read_only_binds=ro_binds,
+                            env=env,
+                            policy=active_policy,
+                        ),
                         stdin=subprocess.DEVNULL,
                         capture_output=True,
                         text=True,
@@ -491,7 +495,14 @@ def minimize_crash_in_bwrap(
 
         cmd = build_bwrap_cmd(argv, work_dir=work_dir, read_only_binds=ro_binds, env=env, policy=active_policy)
         try:
-            subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=max_total_time + 15, check=False)
+            subprocess.run(
+                cmd,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=max_total_time + 15,
+                check=False,
+            )
         except (subprocess.TimeoutExpired, OSError):
             return None, None
 

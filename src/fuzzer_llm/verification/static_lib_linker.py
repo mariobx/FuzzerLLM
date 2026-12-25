@@ -57,7 +57,8 @@ def link_harness_with_static_libs(
     timeout_seconds: int = 60,
     policy: SandboxPolicy | None = None,
 ) -> StaticLinkResult:
-    compiler = "clang++" if language == "cpp" else "clang"
+    normalized_language = language.lower()
+    compiler = "clang++" if normalized_language in ("cpp", "c++", "cc", "cxx") else "clang"
     if shutil.which("bwrap") is None:
         return StaticLinkResult(
             ok=False,
@@ -77,6 +78,25 @@ def link_harness_with_static_libs(
             error=f"{compiler} not found",
         )
 
+    if not harness_path.is_file():
+        return StaticLinkResult(
+            ok=False,
+            binary_path="",
+            link_flags_used=[],
+            stderr_tail="",
+            exit_code=-1,
+            error="harness not found",
+        )
+    if harness_path.name == "fuzz_bin":
+        return StaticLinkResult(
+            ok=False,
+            binary_path="",
+            link_flags_used=[],
+            stderr_tail="",
+            exit_code=-1,
+            error="harness name is fuzz_bin",
+        )
+
     out_dir.mkdir(parents=True, exist_ok=True)
     libs_dir = out_dir / "libs"
     libs_dir.mkdir(parents=True, exist_ok=True)
@@ -86,8 +106,8 @@ def link_harness_with_static_libs(
         shutil.copy2(harness_path, harness_copy)
 
     libs: list[Path] = []
-    for lib in static_libs:
-        lib_copy = libs_dir / lib.name
+    for idx, lib in enumerate(static_libs):
+        lib_copy = libs_dir / f"{idx}_{lib.name}"
         if lib.resolve() != lib_copy.resolve():
             shutil.copy2(lib, lib_copy)
         libs.append(lib_copy)
@@ -155,6 +175,15 @@ def link_harness_with_static_libs(
             timeout=timeout_seconds,
             check=False,
         )
+    except OSError:
+        return StaticLinkResult(
+            ok=False,
+            binary_path="",
+            link_flags_used=final_extra,
+            stderr_tail="",
+            exit_code=-1,
+            error="timeout",
+        )
     except subprocess.TimeoutExpired:
         return StaticLinkResult(
             ok=False,
@@ -178,7 +207,7 @@ def link_harness_with_static_libs(
             error="",
         )
 
-    missing = diagnose_link_error(stderr_tail).missing_libs
+    missing = diagnose_link_error(completed.stderr).missing_libs
     if missing:
         new_flags = [f for f in missing if f not in final_extra]
         if new_flags:
@@ -206,6 +235,15 @@ def link_harness_with_static_libs(
                     text=True,
                     timeout=timeout_seconds,
                     check=False,
+                )
+            except OSError:
+                return StaticLinkResult(
+                    ok=False,
+                    binary_path="",
+                    link_flags_used=final_extra,
+                    stderr_tail="",
+                    exit_code=-1,
+                    error="timeout",
                 )
             except subprocess.TimeoutExpired:
                 return StaticLinkResult(
