@@ -1,40 +1,24 @@
 # MILESTONES
 
 > [!NOTE]
-> This is a pointer file. The archived history is at `.archive/milestones-v0.3/MILESTONES.md`.
+> This is a pointer file. Archived history lives at `.archive/milestones-v0.3/MILESTONES.md`.
+> Full tracking lives in `milestones/MASTER_EXECUTION_PLAN.md` and `milestones/INDEX.md`.
 
 ## Shipped Scope
-**M12 through M440 (M21 optional)**
 
-This scope covers:
-- 9-language static-verified harness pipeline.
-- Zero-network `bwrap` execution-backed verification.
-- **FuzzerLLM Arena v3**:
-  - Obsidian `rust-glass` frosted optics.
-  - Global Left Rail target scoping across all tabs.
-  - Live provider model combobox for local Murmur and BYOK endpoints.
-  - Structured Diagnostics and Action Logs drawer.
-  - Real Python dynamic `bwrap` coverage.
-  - Capability-aware Crash Forensic Inspector.
-  - Live dogfooding against Murmur and self-fuzzing of FuzzerLLM.
+`M12` through `M727` are shipped. `M21` is optional. `M469` through `M470` are deferred multi-PC distributed `arena-agent` rollout. `M483`, `M490`, `M496`, `M498`, `M499`, `M504`, and `M507` were cut from the original roadmap.
 
-## Planned Next Scopes
-Reviewed and queued, not yet started.
+| Tier | Shipped |
+| --- | --- |
+| `M12` to `M196` | 9-language static-verified harness pipeline, zero-network `bwrap` execution verification, build-system parity, and OSS-Fuzz compliance. |
+| `M200` to `M440` | FuzzerLLM Arena v1 through v3: Rust 4-crate engine, obsidian `rust-glass` frosted optics, global Left Rail target scoping, live BYOK model combobox, diagnostics drawer, Python dynamic `bwrap` coverage, and capability-aware Crash Inspector. |
+| `M441` to `M465` | Arena v4 Unified Studio folding the Create workflow (`Studio`, `Ranking`, `Workbench`, `OSS-Fuzz`) and `Arena` monitoring into one two-tier safety web app. |
+| `M466` to `M723` | Academic and industry SOTA Waves F through AD: MOpt PSO, AFLGo harmonic distance, RedQueen colorization, Nautilus grammar splicer, Syzkaller call-sequence mutator, FairFuzz rare-branch masks, Entropic rare-edge energy, AFL-cmin set-cover, header-preserving ddmin, STADS Chao1 stopping rule, crash exploitability and SLA triage, Introspector blocker scoring, FuzzBench Friedman ranking, SHA-256 corpus SBOM, format profiler, and signed release gate. |
+| `M724` to `M727` | Wave AE cross-module 8-engine Rust E2E chain, 10-route Replay HTTP contract tests, zero-duplicate CLI registry gate, and closed-loop Python SOTA dogfood tests. |
 
-- **M441 through M465**: Arena v4 Unified Studio (`milestones/arena_v4_studio/ARENA_V4_STUDIO_MASTER_PLAN.md`). Folds the legacy HTML pipeline visualizer into a unified `Create` and `Arena` web app with two-tier safety.
-- **M466 through M515**: Academic SOTA Roadmap (`milestones/sota_v5_research/SOTA_V5_MASTER_PLAN.md`). Covers:
-  - P0 Arena engine and agent correctness.
-  - LSP-backed CKG and HarnessAgent multi-agent synthesis.
-  - Real Z3 SMT and evolutionary G2FUZZ generators.
-  - Closed-loop BandFuzz and FOX scheduling.
-  - AutoCodeRover crash-to-patch remediation.
-  - Branch-level polyglot coverage.
+## Safety Invariants
 
-## Navigation
-- Full Roadmap: [milestones/INDEX.md](milestones/INDEX.md)
-
-## Safety & Constraints
-- Never bypass the `--dangerously-execute-created-code` double opt-in gate.
-- Keep `fuzzerllm view` strictly separate from the Arena until Arena v4 parity is verified.
-- Keep `#![forbid(unsafe_code)]` across all Rust crates.
-- `M21` remains an optional milestone.
+- `--dangerously-execute-created-code` stays a double opt-in gate and is never bypassed.
+- Execution runs zero-network under `bwrap`.
+- `#![forbid(unsafe_code)]` holds across all 4 Rust crates.
+- SQLite analyzers open read-only with `?mode=ro`.
