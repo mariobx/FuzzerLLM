@@ -465,6 +465,27 @@ impl CampaignStore {
         Ok(())
     }
 
+    pub fn load_latest_coverage_snapshots(
+        &self,
+        campaign_id: &str,
+    ) -> Result<Vec<(String, String)>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT target_id, coverage_json FROM coverage_snapshots
+             WHERE id IN (
+                 SELECT MAX(id) FROM coverage_snapshots WHERE campaign_id = ?1 GROUP BY target_id
+             )
+             ORDER BY target_id ASC",
+        )?;
+        let rows = stmt.query_map(params![campaign_id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
     pub fn append_corpus_event(
         &self,
         campaign_id: &str,

@@ -234,3 +234,14 @@ testable components that do not execute untrusted targets.
 1. `--dangerously-execute-created-code` stays mandatory for live execution and crash replay; `Create` mode in Studio operates safely without it.
 2. Zero-network `bwrap` isolation, `#![forbid(unsafe_code)]` across all Rust crates, and zero `dangerouslySetInnerHTML` across all web components stay enforced.
 3. AutoCodeRover never mutates user target repositories by default: patches are verified in isolated temp clones/worktrees inside `bwrap` and exported as ready-to-apply `.patch` + regression test + advisory bundles unless explicit opt-in `--apply-patch` is passed.
+
+## Phase 18: Wave T (M636-M643)
+
+- M636: RedQueen colorization and bridge.rs ETXTBSY fix.
+- M637: Nautilus grammar subtree splicer.
+- M638: Crash-to-regression-test generator.
+- M639: Cross-campaign differential comparator.
+- M640: Arena taint/grammar HTTP routes.
+- M641: Interactive CrashTriageBar severity filter and Replay coverage_snapshots hydration.
+- M642: wave_t_cmd offline CLI.
+- M643: Self-Fuzz v11 and E2E tests.

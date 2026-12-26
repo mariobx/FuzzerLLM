@@ -1031,7 +1031,7 @@ export function CrashesView({ isReplay }: CrashesViewProps) {
           </div>
         </div>
       </ContextStrip>
-        <CrashTriageBar crashes={crashes} />
+        <CrashTriageBar crashes={crashes} activeSeverity={severityFilter === "ALL" || severityFilter === "FUNCTIONAL" ? null : severityFilter.toLowerCase()} onSelectSeverity={(sev) => setSeverityFilter(sev === "critical" ? "CRITICAL" : sev === "high" ? "HIGH" : sev === "medium" ? "MEDIUM" : sev === "low" ? "LOW" : "ALL")} />
         <details className="arena-glass rounded-[12px] px-3 py-2"><summary className="cursor-pointer text-xs font-medium text-[var(--text-secondary)]">Semantic Crash Clusters</summary><div className="mt-2"><CrashClustersPanel targetId={selectedTargetId} /></div></details>
 
       {loadError ? (

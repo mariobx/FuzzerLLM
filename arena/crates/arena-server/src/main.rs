@@ -17,6 +17,7 @@ mod genealogy_routes;
 mod ensemble_routes;
 mod slo_routes;
 mod triage_routes;
+mod taint_grammar_routes;
 mod stats_routes;
 mod energy_routes;
 mod forensics_routes;
@@ -620,6 +621,27 @@ async fn main() -> ExitCode {
                 let mut agg = state.aggregator.lock().await;
                 for w in &last_snap.workers {
                     agg.ingest_worker(w.clone(), now_ms());
+                }
+
+                // Replay persisted coverage snapshots into the in-memory coverage cache.
+                {
+                    let loader = state.store.lock().await;
+                    match loader.load_latest_coverage_snapshots(&replay.header.id) {
+                        Ok(snapshots) => {
+                            let mut cache = state.coverage_cache.write().await;
+                            for (target_id, cov_json) in snapshots {
+                                if let Ok(report) = serde_json::from_str::<
+                                    arena_runner::coverage::TargetCoverageReport,
+                                >(&cov_json)
+                                {
+                                    cache.insert(target_id, report);
+                                }
+                            }
+                        }
+                        Err(err) => {
+                            tracing::warn!(%err, "failed to load latest coverage snapshots");
+                        }
+                    }
                 }
             }
         }

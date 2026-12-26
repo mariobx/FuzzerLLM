@@ -1016,9 +1016,35 @@ mod tests {
 
     static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-    fn write_mock_script(path: &Path, contents: &str) {
-        std::fs::write(path, contents).expect("write mock script");
+    static TMP_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn write_mock_script(path: &Path, contents: &str) {
+    use std::io::Write;
+
+    let seq = TMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let pid = std::process::id();
+    let mut tmp = path.to_path_buf();
+    if let Some(name) = path.file_name() {
+        let tmp_name = format!("{}.tmp.{}.{}", name.to_string_lossy(), pid, seq);
+        tmp.set_file_name(tmp_name);
+    } else {
+        tmp = path.to_path_buf();
     }
+
+    let mut file = std::fs::File::create(&tmp).expect("create mock script temp file");
+    file.write_all(contents.as_bytes()).expect("write mock script temp file");
+    file.sync_all().expect("sync mock script temp file");
+    drop(file);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))
+            .expect("set mock script permissions");
+    }
+
+    std::fs::rename(&tmp, path).expect("rename mock script into place");
+}
 
     fn mock_bin_dir() -> PathBuf {
         let dir = std::env::temp_dir().join("arena_bridge_test_bin");

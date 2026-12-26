@@ -204,6 +204,7 @@ async fn all_targets_coverage(State(state): State<Arc<AppState>>) -> Json<Value>
                 "file_count": file_count,
                 "covered_lines": covered_lines,
                 "total_lines": total_lines_t,
+                "executable_lines": total_lines_t,
                 "line_pct": line_pct,
                 "line_coverage_pct": line_pct,
                 "blocker_count": if top_blocker.is_some() { 1 } else { 0 },
@@ -230,6 +231,10 @@ async fn all_targets_coverage(State(state): State<Arc<AppState>>) -> Json<Value>
     Json(json!({
         "targets": rows,
         "blockers": all_blockers,
+        "total_cov_edges": total_edges,
+        "overall_line_coverage_pct": overall_line_pct,
+        "total_blockers": all_blockers.len(),
+
         "summary": {
             "target_count": rows.len(),
             "covered_lines": total_covered_lines,

@@ -102,6 +102,134 @@ def _build_targets(out_dir):
     return targets
 
 
+def _seed_coverage_snapshots(conn, cid, ended_ms, scale):
+    """Insert TargetCoverageReport rows into coverage_snapshots for all 4 targets."""
+    specs = [
+        {
+            "target_id": "c_tlv_parser",
+            "file": "src/tlv/parser.c",
+            "fn": "tlv_decode_frame",
+            "kind": "magic_bytes_check",
+            "covered": 142,
+            "exec": 180,
+            "prio": 92,
+            "static_reachable_functions": 18,
+            "dynamically_hit_functions": 14,
+        },
+        {
+            "target_id": "rust_uri_decoder",
+            "file": "src/uri/decoder.rs",
+            "fn": "decode_percent_seq",
+            "kind": "utf8_boundary",
+            "covered": 152,
+            "exec": 180,
+            "prio": 88,
+            "static_reachable_functions": 22,
+            "dynamically_hit_functions": 17,
+        },
+        {
+            "target_id": "py_yaml_loader",
+            "file": "src/yaml/loader.py",
+            "fn": "parse_nested_alias",
+            "kind": "recursion_guard",
+            "covered": 118,
+            "exec": 165,
+            "prio": 81,
+            "static_reachable_functions": 31,
+            "dynamically_hit_functions": 24,
+        },
+        {
+            "target_id": "go_json_router",
+            "file": "src/router/json_router.go",
+            "fn": "match_route_token",
+            "kind": "checksum_guard",
+            "covered": 148,
+            "exec": 195,
+            "prio": 76,
+            "static_reachable_functions": 26,
+            "dynamically_hit_functions": 20,
+        },
+    ]
+    clamped = min(0.98, scale)
+    ts_ms = ended_ms - 5000
+    for spec in specs:
+        exec_lines = spec["exec"]
+        covered = min(int(round(spec["covered"] * clamped)), exec_lines)
+        line_cov_pct = round(covered / exec_lines * 100.0, 2)
+        total_branches_covered = int(covered // 3)
+        total_branches = int(exec_lines // 2)
+        branch_cov_pct = round(total_branches_covered / total_branches * 100.0, 2)
+
+        file_entry = spec["file"]
+        fn_name = spec["fn"]
+        kind = spec["kind"]
+        prio = spec["prio"]
+
+        partial_branches = [
+            {
+                "file": file_entry,
+                "line": covered + 5,
+                "col": 12,
+                "taken_count": int(covered * 0.3),
+                "not_taken_count": int(covered * 0.1),
+            }
+        ]
+
+        lines_heat = [
+            {"line": covered // 4, "hits": int(covered * 0.5), "text": f"    // hit path {covered // 4}"},
+            {"line": covered // 2, "hits": int(covered * 0.3), "text": f"    if guard_{fn_name}() {{ return; }}"},
+            {"line": covered - 1, "hits": int(covered * 0.8), "text": f"    result = process({fn_name}, buf);"},
+        ]
+
+        files_list = [
+            {
+                "file": file_entry,
+                "covered_lines": covered,
+                "executable_lines": exec_lines,
+                "coverage_pct": line_cov_pct,
+                "blocker_count": 1,
+                "lines": lines_heat,
+                "branches_covered": total_branches_covered,
+                "branches_total": total_branches,
+                "branch_coverage_pct": branch_cov_pct,
+                "partial_branches": partial_branches,
+            }
+        ]
+
+        blockers_list = [
+            {
+                "file": file_entry,
+                "line": exec_lines - 10,
+                "function_name": fn_name,
+                "blocker_kind": kind,
+                "uncovered_descendants": max(1, (exec_lines - covered) // 4),
+                "priority_score": prio,
+                "is_unreached": False,
+            }
+        ]
+
+        report = {
+            "target_id": spec["target_id"],
+            "static_reachable_functions": spec["static_reachable_functions"],
+            "dynamically_hit_functions": spec["dynamically_hit_functions"],
+            "total_covered_lines": covered,
+            "total_executable_lines": exec_lines,
+            "line_coverage_pct": line_cov_pct,
+            "files": files_list,
+            "blockers": blockers_list,
+            "total_branches_covered": total_branches_covered,
+            "total_branches": total_branches,
+            "branch_coverage_pct": branch_cov_pct,
+            "partial_branches": partial_branches,
+        }
+
+        conn.execute(
+            "INSERT INTO coverage_snapshots "
+            "(campaign_id, target_id, ts_ms, coverage_json) VALUES (?, ?, ?, ?)",
+            (cid, spec["target_id"], ts_ms, json.dumps(report)),
+        )
+
+
 def _seed_campaign(conn, out_dir, cid, name, started_ms, ended_ms, scale, crash_defs):
     """Insert one campaign with manifest, telemetry, crashes."""
     manifest = {
@@ -197,6 +325,8 @@ def _seed_campaign(conn, out_dir, cid, name, started_ms, ended_ms, scale, crash_
              c.get("repro", 100.0), c.get("risk", "none"), str(art),
              None, c.get("commit"), c["stack"], payload.hex()[:64],
              first_seen, c["count"]))
+    _seed_coverage_snapshots(conn, cid, ended_ms, scale)
+
 
 
 def main():
@@ -261,7 +391,7 @@ def main():
     (pdir / "crash-rust-slice-panic.patch").write_text(PATCH_RUST)
 
     print(json.dumps({"db_path": str(db_path), "campaigns": 2, "snapshots": 60,
-                      "crashes": 6, "patches": 2}))
+                      "crashes": 6, "patches": 2, "coverage_snapshots": 8}))
 
 
 if __name__ == "__main__":

@@ -21,6 +21,8 @@ pub mod slo_watchdog;
 pub mod seed_genealogy;
 pub mod stack_dedup;
 pub mod coverage;
+pub mod grammar_splicer;
+pub mod colorization;
 pub mod engines;
 pub mod ensemble;
 pub mod gossip;
@@ -57,6 +59,10 @@ pub use slo_watchdog::*;
 pub use seed_genealogy::*;
 pub use stack_dedup::*;
 pub use coverage::*;
+#[allow(ambiguous_glob_reexports)]
+pub use grammar_splicer::*;
+#[allow(ambiguous_glob_reexports)]
+pub use colorization::*;
 pub use engines::*;
 pub use ensemble::*;
 pub use gossip::GossipRegistry;
