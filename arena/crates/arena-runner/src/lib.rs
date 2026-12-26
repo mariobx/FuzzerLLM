@@ -58,6 +58,8 @@ pub mod sandbox;
 pub mod scheduler;
 pub mod studio_runner;
 pub mod war_room;
+pub mod crash_exploitability;
+pub mod rare_branch_mask;
 
 pub use bridge::*;
 pub use bandit_allocator::*;
@@ -123,3 +125,5 @@ pub use throughput_profiler::{profile_throughput, BottleneckKind, LaneLatencySta
 pub use header_preserving_ddmin::{minimize_preserving_header, HeaderDdminConfig, HeaderDdminReport};
 pub use call_seq_mutator::{mutate_call_sequence, validate_handle_def_use, CallArg, CallSeqConfig, CallSeqMutateReport, CallStep, SeqMutationOp};
 pub use entropic_energy::{score_entropic_energy, EntropicConfig, EntropicEnergyReport, SeedEdgeProfile, SeedEnergyScore};
+pub use crash_exploitability::{score_crash_exploitability, CrashTriageInput, CrashTriageReport, ExploitabilityTier, SanitizerKind};
+pub use rare_branch_mask::{compute_rare_branch_mask, BranchSeedObs, RareBranchMaskConfig, RareBranchMaskReport};

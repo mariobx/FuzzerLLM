@@ -334,3 +334,14 @@ Wave AC adds entropic-energy seed prioritization, introspector blocker analysis,
 - `EntropicEnergyCard.tsx`: web UI card showing entropic energy seeds.
 - `wave_ac_cmd.py`: CLI registration for Wave AC commands.
 - `test_wave_ac_self_fuzz.py`: self-fuzz and end-to-end verification tests.
+
+## Phase 28: Wave AD (M716-M723)
+
+- `crash_exploitability.rs`: exploitability scoring for crash triage.
+- `rare_branch_mask.rs`: rare branch bitmask tracking for coverage guidance.
+- `format_profiler.py`: input format profiling for structured fuzzing.
+- `release_gate.py`: release gate checks driven by fuzzing signals.
+- `wave_ad_routes.rs`: arena API routes for Wave AD endpoints.
+- `CrashExploitabilityCard.tsx`: arena card rendering exploitability data.
+- `wave_ad_cmd.py`: CLI command registration for Wave AD commands.
+- `test_wave_ad_self_fuzz.py`: self fuzz verification for Wave AD.

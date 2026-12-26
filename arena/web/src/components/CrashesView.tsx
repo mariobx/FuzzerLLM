@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { PatchPreviewPanel } from "./PatchPreviewPanel";
 import { CrashClustersPanel } from "./CrashClustersPanel";
 import { CrashTriageBar } from "./CrashTriageBar";
+import { CrashExploitabilityCard, type CrashExploitInput } from "./CrashExploitabilityCard";
 import type { ReactNode } from "react";
 import type { ColumnDef } from "@tanstack/react-table";
 import {
@@ -425,6 +426,22 @@ export function CrashesView({ isReplay }: CrashesViewProps) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
 
   const [detail, setDetail] = useState<CrashRecord | null>(null);
+  const topExploitInput = useMemo<CrashExploitInput | null>(() => {
+    const c = detail ?? crashes[0];
+    if (!c) return null;
+    const rawSan = String(Reflect.get(c, "sanitizer") ?? "asan").toLowerCase();
+    const san = (rawSan === "msan" || rawSan === "tsan" || rawSan === "ubsan" || rawSan === "panic" || rawSan === "unknown") ? rawSan : "asan";
+    const kind = String(Reflect.get(c, "error_kind") ?? Reflect.get(c, "signature") ?? "unknown");
+    const kindLow = kind.toLowerCase();
+    const rawFrames = Reflect.get(c, "stack_frames");
+    return {
+      crash_id: String(Reflect.get(c, "crash_id") ?? Reflect.get(c, "id") ?? "crash-0"),
+      sanitizer: san,
+      error_kind: kind,
+      is_write: kindLow.includes("write") || kindLow.includes("overflow") || kindLow.includes("uaf"),
+      stack_frames: Array.isArray(rawFrames) ? rawFrames.slice(0, 16).map(String) : [],
+    };
+  }, [detail, crashes]);
   const [detailLoading, setDetailLoading] = useState<boolean>(false);
   const [detailError, setDetailError] = useState<string | null>(null);
   const [capabilities, setCapabilities] = useState<CrashCapabilities | null>(null);
@@ -1032,6 +1049,8 @@ export function CrashesView({ isReplay }: CrashesViewProps) {
         </div>
       </ContextStrip>
         <CrashTriageBar crashes={crashes} activeSeverity={severityFilter === "ALL" || severityFilter === "FUNCTIONAL" ? null : severityFilter.toLowerCase()} onSelectSeverity={(sev) => setSeverityFilter(sev === "critical" ? "CRITICAL" : sev === "high" ? "HIGH" : sev === "medium" ? "MEDIUM" : sev === "low" ? "LOW" : "ALL")} />
+
+        <CrashExploitabilityCard crash={topExploitInput} />
         <details className="arena-glass rounded-[12px] px-3 py-2"><summary className="cursor-pointer text-xs font-medium text-[var(--text-secondary)]">Semantic Crash Clusters</summary><div className="mt-2"><CrashClustersPanel targetId={selectedTargetId} /></div></details>
 
       {loadError ? (
