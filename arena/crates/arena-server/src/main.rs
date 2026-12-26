@@ -28,6 +28,9 @@ mod diversity_roi_routes;
 mod profiler_ddmin_routes;
 mod seq_entropic_routes;
 mod wave_ad_routes;
+#[cfg(test)]
+mod wave_ae_contract_tests;
+
 mod stats_routes;
 mod energy_routes;
 mod forensics_routes;

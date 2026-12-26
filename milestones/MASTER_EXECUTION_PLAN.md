@@ -345,3 +345,30 @@ Wave AC adds entropic-energy seed prioritization, introspector blocker analysis,
 - `CrashExploitabilityCard.tsx`: arena card rendering exploitability data.
 - `wave_ad_cmd.py`: CLI command registration for Wave AD commands.
 - `test_wave_ad_self_fuzz.py`: self fuzz verification for Wave AD.
+
+## Phase 29: Wave AE (M724-M727)
+
+Wave AE adds four E2E and HTTP/CLI contract test suites that lock in the
+server's externally observable behaviour. All suites are offline and
+deterministic, and they run as part of the standard `cargo test` invocation.
+
+- **M724: Replay mode contract suite.** Verifies that replay mode refuses
+  mutating campaign operations (for example `POST /api/v1/campaign/start`
+  returns `403`), so a replay recording can never be accidentally driven
+  forward.
+- **M725: Analytics route contract suite.** Exercises every analytics route
+  introduced across waves S through AD and asserts a `200 OK` response in
+  replay mode for well formed bodies, catching route and wire format
+  regressions early.
+- **M726: HTTP and CLI contract suite.** Covers CLI argument validation
+  (mutually exclusive modes, the explicit execute flag gate for `--manifest`
+  and `--watch`) and the corresponding HTTP status codes surfaced by the
+  router.
+- **M727: Server E2E contract suite.** Boots the router against an in-memory
+  store and walks representative request flows to confirm mode handling,
+  auth configuration, and read only analytics endpoints behave as documented.
+
+Verification:
+
+    cargo clippy --manifest-path arena/Cargo.toml -p arena-server --all-targets -- -D warnings
+    cargo test --manifest-path arena/Cargo.toml -p arena-server -- wave_ae_contract_tests
