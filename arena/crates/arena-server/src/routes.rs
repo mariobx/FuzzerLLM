@@ -268,6 +268,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
 .merge(crate::cmin_frame_routes::cmin_frame_router())
 .merge(crate::anomaly_dict_routes::anomaly_dict_router())
         .merge(crate::solver_sched_routes::solver_sched_router())
+        .merge(crate::recipe_stopping_routes::recipe_stopping_router())
         .layer(middleware::from_fn_with_state(
             state.clone(),
             auth::require_auth_middleware,

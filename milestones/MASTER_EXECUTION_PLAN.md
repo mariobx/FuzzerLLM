@@ -279,3 +279,9 @@ testable components that do not execute untrusted targets.
 - M665: Cover Wave W command behavior with CLI tests.
 - M666: Validate allocation cards, empty targets, and host capacity fallbacks.
 - M667: Update execution tracking and verify frontend and Python test suites.
+
+## Phase 22: Wave X (M668-M675)
+
+- M668-M670: Add wave X CLI command registration and supporting command plumbing.
+- M671-M673: Surface stopping-rule evidence and target execution context in CompareView.
+- M674-M675: Validate integrations, run focused tests, and document wave X completion.

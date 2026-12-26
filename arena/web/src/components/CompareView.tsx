@@ -1,3 +1,4 @@
+import { StoppingRuleCard } from "./StoppingRuleCard";
 import { TargetHotnessCard } from "./TargetHotnessCard";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Button, Select } from "@radix-ui/themes";
@@ -999,6 +1000,7 @@ function TargetsPanel({
           }));
         })()}
       />
+      <StoppingRuleCard observedEdges={sortedRows.reduce((s, r) => s + r.cov_edges, 0)} totalExecs={sortedRows.reduce((s, r) => s + (r.total_execs ?? 0), 0)} elapsedSecs={600} uniqueCrashes={sortedRows.reduce((s, r) => s + r.crashes, 0)} />
     </div>
   );
 }

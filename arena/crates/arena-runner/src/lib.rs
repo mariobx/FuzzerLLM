@@ -5,6 +5,10 @@ pub const RUNNER_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub mod core_scheduler;
 
+pub mod mutation_recipe;
+
+pub mod stopping_rule;
+
 pub mod branch_solver_hints;
 
 pub mod bridge;
@@ -95,3 +99,5 @@ pub use dict_auto_miner::{format_afl_dict_bytes, mine_dictionary_tokens, DictMin
 pub use anomaly_detector::{detect_telemetry_anomalies, AnomalyAlert, AnomalyReport, TelemetryTick};
 pub use branch_solver_hints::{solve_branch_hints, BranchOp, BranchPatchHint, BranchPredicate};
 pub use core_scheduler::{allocate_cores, CoreAllocation, TargetSchedInput};
+pub use mutation_recipe::{apply_mutation_recipe, hash_recipe, MutationRecipe, RecipeApplyReport, RecipeOp};
+pub use stopping_rule::{evaluate_stopping_rule, StoppingDecision, StoppingInput, StoppingReport};
