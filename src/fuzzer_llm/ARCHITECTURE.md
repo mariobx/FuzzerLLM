@@ -2,7 +2,7 @@
 
 This document defines the canonical architecture for the `fuzzer_llm` Python package and the Arena v4 Rust/React workspace. Every count below reflects live-verified source state.
 
-## 1. Canonical Python Package Layout (`src/fuzzer_llm/`, 373 `.py` modules)
+## 1. Canonical Python Package Layout (`src/fuzzer_llm/`, 375 `.py` modules)
 
 | Package | Responsibility & Key Components |
 |:---|:---|
@@ -13,21 +13,23 @@ This document defines the canonical architecture for the `fuzzer_llm` Python pac
 | `remediation/` | Cross-language crash root-cause analyzer (`root_cause_analyzer`), surgical unified-diff patch generator (`patch_verifier`), and regression test generator. |
 | `export/` | OSS-Fuzz compliance packs (`oss_fuzz_dockerfile_synth`, `oss_fuzz_importer`), C11 `LLVMFuzzerCustomMutator` codegen, 8-language template bank, SARIF 2.1.0 enrichment (`sarif_enrichment`, `sarif_to_pr_comment`, `github_security_bundle`), crash cluster export, repro bundles, SHA-256 tar-slip-safe `corpus_bundle_packer`, and HTML/Markdown audit reports. |
 | `benchmarks/` | Deterministic multi-target and 3-way ablation benchmarks (`arena_bench`, `seed_ablation_bench`) executed inside zero-network `bwrap`. FuzzBench export, Friedman ranker with SHA-256 corpus SBOM, and SHA-256 signed release gate. |
-| `cli/` | 143 unique Typer subcommands across 63 CLI modules with zero duplicate command names (`app.py`, including `arena` with `--watch` and `arena-queue`) and JSON-stdin/stdout `arena-bridge` subprocess protocol. |
+| `cli/` | 144 unique Typer subcommands across 63 CLI modules with zero duplicate command names (`app.py`, including `arena` with `--watch` and `arena-queue`) and JSON-stdin/stdout `arena-bridge` subprocess protocol. |
 | `kb/` | Offline pure-Python Okapi BM25 rule packs bundled in wheel. |
 | `visualizer/` | Standalone O(1)-RAM `aiohttp` + SSE pipeline visualizer (`fuzzerllm view`). Strictly decoupled from Arena. |
 
 ## 2. FuzzerLLM Arena v4 Unified Studio Workspace (`arena/`)
 
-The Arena is a high-performance orchestration layer written in Rust (4 crates, 124 `.rs` files, 650 Rust tests) with a React 19 frontend (55 `.tsx` files). All Rust crates enforce `#![forbid(unsafe_code)]` and compile with 0 clippy warnings.
+The Arena is a high-performance orchestration layer written in Rust (4 crates, 127 `.rs` files, 665 Rust tests) with a React 19 frontend (56 `.tsx` files). All Rust crates enforce `#![forbid(unsafe_code)]` and compile with 0 clippy warnings.
 
 ### Rust Crates
+
+- Wave AF (`M728` to `M735`) adds LAF-Intel CompCov, a zero-loss seed pruner, rust-glass bevel optics, and `self-fuzz-parsers`.
 
 `arena-core`: Manifest v1, WebSocket/REST schemas, bundled SQLite replay/diff store (`?mode=ro` for read-only analyzers), persistent SQLite Target Queue (`queue.rs`), BYOK `ProviderStore` (`providers.rs`) that keeps keys in a `0600` local `secrets.env` and exposes only a masked `key_hint`, PID-prefixed sanitizer with Python traceback crash parser (`crash.rs`), plateau/anomaly ring buffers, and crash dedup.
 
 `arena-runner`: Zero-network `bwrap` worker pool, 9-language engine adapters, 9-language folder harness discovery, safe directory browser, bounded `BuildPool`, Fair Time-Slice / UCB1 / Manual Pin queue scheduler (`queue_manager.rs`), AFL++ StatsD UDP listener, multi-sanitizer corpus sync, canonical `.venv` Python symlink mounting for Atheris inside `bwrap`, a 4-engine Seed Synthesis bridge (`branch_magic`, `concolic_crc32`, `grammar_infill`, `llm_g2fuzz`), and `PythonBridge` (`arena-bridge`) with Linux `ETXTBSY` spawn retry and automatic `.venv/bin/fuzzerllm` ancestor discovery. The runner also carries Wave F through AD SOTA engines: MOpt PSO, AFLGo harmonic distance, RedQueen colorization, Nautilus grammar splicer, AFL-cmin set-cover, frame mutator, dict auto-miner, EWMA anomaly detector, concolic branch hints, core scheduler, mutation recipes, STADS stopping rule, hybrid crossover, CI policy gate, bitmap novelty, repro manifests, Simpson diversity, campaign ROI, throughput profiler, header-preserving ddmin, call-sequence mutator, Entropic rare-edge energy, crash exploitability and SLA triage, and FairFuzz rare-branch mask.
 
-`arena-server`: Single-binary `axum` server with modular routers (`routes.rs`, `queue_routes.rs`, `providers_routes.rs`) covering 113 `/api/v1/*` route registrations across 111 unique paths. Provides a 5 Hz WebSocket hub with queue and synthesis progress events, constant-time Bearer/WS auth, Prometheus metrics, zip-slip-safe `.tar.zst` export, Replay-mode HTTP 403 write guards (read-only compute analytics still allowed), and an embedded React 19 SPA via `rust-embed`.
+`arena-server`: Single-binary `axum` server with modular routers (`routes.rs`, `queue_routes.rs`, `providers_routes.rs`) covering 115 `/api/v1/*` route registrations across 115 unique paths. Provides a 5 Hz WebSocket hub with queue and synthesis progress events, constant-time Bearer/WS auth, Prometheus metrics, zip-slip-safe `.tar.zst` export, Replay-mode HTTP 403 write guards (read-only compute analytics still allowed), and an embedded React 19 SPA via `rust-embed`.
 
 `arena-agent`: Distributed remote Linux `bwrap` worker daemon with SHA-256 bundle sync and corpus gossip. Multi-PC rollout milestones `M469` through `M470` are deferred.
 

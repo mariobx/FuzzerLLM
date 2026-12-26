@@ -42,7 +42,7 @@ The `crc32_tlv` IEEE CRC32 gate is solved in one seed through `fuzzerllm concoli
 
 ## FuzzerLLM Arena v4 Unified Studio
 
-The Arena is a distributed orchestration engine plus a single shell that covers both harness creation and campaign operation. The Rust workspace contains 4 crates (`arena-core`, `arena-runner`, `arena-server`, `arena-agent`) with 124 `.rs` files and 650 tests. The Axum server registers 113 `/api/v1/*` routes over 111 unique paths. The SPA is React 19 + TypeScript, embedded at build time, and runs with zero external CDN requests and zero `dangerouslySetInnerHTML`.
+The Arena is a distributed orchestration engine plus a single shell that covers both harness creation and campaign operation. The Rust workspace contains 4 crates (`arena-core`, `arena-runner`, `arena-server`, `arena-agent`) with 127 `.rs` files and 665 tests. The Axum server registers 115 `/api/v1/*` routes over 115 unique paths. The SPA is React 19 + TypeScript, embedded at build time, and runs with zero external CDN requests and zero `dangerouslySetInnerHTML`.
 
 The Unified Create and Arena shell has 13 visually audited views at 1440x900. Create side: 4 tabs (`Studio`, `Ranking`, `Workbench`, `OSS-Fuzz`) plus the Arena safety lock view. Arena side: 8 tabs (`Overview`, `Queue`, `Coverage`, `Crashes`, `Corpus`, `Seed Synthesis`, `Compare`, `Nodes`). Styling is obsidian `rust-glass` frosted optics, with a dark obsidian glass surface and crimson and emerald semantic signals. The earlier Solid OLED surface toggle was removed.
 
@@ -54,7 +54,9 @@ Orchestration features:
 - Entropic/AFLFast seed ranking plus a Seed Synthesis workbench running 4 engines (`branch_magic`, `concolic_crc32`, `grammar_infill`, `llm_g2fuzz`). Local BYOK provider settings live in a `0600` `secrets.env`; raw keys never leave the server.
 - Distributed `arena-agent` workers, Prometheus scraping at `/api/v1/metrics/prometheus`, and zip-slip-safe `.tar.zst` exports.
 
-## SOTA Engine Groups (through M727, Waves E through AE)
+## SOTA Engine Groups (through M735, Waves E through AF)
+
+- Wave AF (`M728` to `M735`) adds LAF-Intel CompCov, a zero-loss seed pruner, rust-glass bevel optics, and `self-fuzz-parsers`.
 
 The engine work shipped in waves E through AE and lands in one place per capability:
 
@@ -69,7 +71,7 @@ The engine work shipped in waves E through AE and lands in one place per capabil
 | Crash and blocker triage | Microsoft `!exploitable` and ClusterFuzz exploitability plus SLA triage, Introspector blocker scoring |
 | Release gating | SHA-256 signed release-readiness gate |
 
-## CLI Command Groups (143 Subcommands)
+## CLI Command Groups (144 Subcommands)
 
 Command names are unique across the whole Typer tree and the registry test fails if two collide.
 

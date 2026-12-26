@@ -265,8 +265,8 @@ flowchart TD
 | `M437`-`M440` | [`arena_v3/WAVE6_M437_M440_MURMUR_DOGFOOD_AND_CRASH_REPORTS.md`](arena_v3/WAVE6_M437_M440_MURMUR_DOGFOOD_AND_CRASH_REPORTS.md) | **Arena v3 Wave 6 (Murmur Dogfooding & External Crash Reports):** Read only ranking, harness synthesis, and live `bwrap` Arena v3 fuzzing against `Local-AI-Dash` (`murmur-core`, `murmur-daemon`), exporting verified crash advisories, SARIF, git bisect findings, and minimized PoCs into `~/Downloads/murmur-fuzz-reports/` while fixing any FuzzerLLM issues discovered | `[x]` |
 | `M441`-`M465` | [`arena_v4_studio/ARENA_V4_STUDIO_MASTER_PLAN.md`](arena_v4_studio/ARENA_V4_STUDIO_MASTER_PLAN.md) | Arena v4 Unified Studio (Create + Arena 13-view shell, two-tier safety lock, live pipeline streaming) | `[x]` |
 | `M466`-`M515` | [`sota_v5_research/SOTA_V5_MASTER_PLAN.md`](sota_v5_research/SOTA_V5_MASTER_PLAN.md) | Academic SOTA v5 core roadmap (M469-M470 deferred multi-PC rollout; M483/M490/M496/M498/M499/M504/M507 cut) | `[x]` |
-| `M516`-`M723` | [`MASTER_EXECUTION_PLAN.md`](MASTER_EXECUTION_PLAN.md) | Academic and industry SOTA Waves F through AD (MOpt, RedQueen, Nautilus, AFL-cmin, STADS, Entropic, FairFuzz, Call-Seq, Exploitability SLA, SBOM, Signed Release Gate) | `[x]` |
-| `M724`-`M727` | [`MASTER_EXECUTION_PLAN.md`](MASTER_EXECUTION_PLAN.md) | Wave AE cross-module 8-engine Rust E2E, 10-route Replay HTTP contract, zero-duplicate CLI registry gate, and Python SOTA E2E | `[x]` |
+| `M516`-`M723` | [`MASTER_EXECUTION_PLAN.md`](MASTER_EXECUTION_PLAN.md) | Academic and industry SOTA Waves F through AF (MOpt, RedQueen, Nautilus, AFL-cmin, STADS, Entropic, FairFuzz, Call-Seq, Exploitability SLA, SBOM, Signed Release Gate) | `[x]` |
+| `M724`-`M735` | [`MASTER_EXECUTION_PLAN.md`](MASTER_EXECUTION_PLAN.md) | Wave AE cross-module 8-engine Rust E2E, 10-route Replay HTTP contract, zero-duplicate CLI registry gate, and Python SOTA E2E | `[x]` |
 
 ---
 
@@ -300,6 +300,6 @@ murmur-fuzz-reports/), and FuzzerLLM self-fuzzing are complete. See
 
 See [ARENA_V4_STUDIO_MASTER_PLAN.md](arena_v4_studio/ARENA_V4_STUDIO_MASTER_PLAN.md).
 
-## Academic SOTA Roadmap (M466-M727, Shipped; M469-M470 Deferred)
+## Academic SOTA Roadmap (M466-M735, Shipped; M469-M470 Deferred)
 
 See [SOTA_V5_MASTER_PLAN.md](sota_v5_research/SOTA_V5_MASTER_PLAN.md).

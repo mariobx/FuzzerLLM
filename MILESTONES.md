@@ -6,15 +6,16 @@
 
 ## Shipped Scope
 
-`M12` through `M727` are shipped. `M21` is optional. `M469` through `M470` are deferred multi-PC distributed `arena-agent` rollout. `M483`, `M490`, `M496`, `M498`, `M499`, `M504`, and `M507` were cut from the original roadmap.
+`M12` through `M735` are shipped. `M21` is optional. `M469` through `M470` are deferred multi-PC distributed `arena-agent` rollout. `M483`, `M490`, `M496`, `M498`, `M499`, `M504`, and `M507` were cut from the original roadmap.
 
 | Tier | Shipped |
 | --- | --- |
 | `M12` to `M196` | 9-language static-verified harness pipeline, zero-network `bwrap` execution verification, build-system parity, and OSS-Fuzz compliance. |
 | `M200` to `M440` | FuzzerLLM Arena v1 through v3: Rust 4-crate engine, obsidian `rust-glass` frosted optics, global Left Rail target scoping, live BYOK model combobox, diagnostics drawer, Python dynamic `bwrap` coverage, and capability-aware Crash Inspector. |
 | `M441` to `M465` | Arena v4 Unified Studio folding the Create workflow (`Studio`, `Ranking`, `Workbench`, `OSS-Fuzz`) and `Arena` monitoring into one two-tier safety web app. |
-| `M466` to `M723` | Academic and industry SOTA Waves F through AD: MOpt PSO, AFLGo harmonic distance, RedQueen colorization, Nautilus grammar splicer, Syzkaller call-sequence mutator, FairFuzz rare-branch masks, Entropic rare-edge energy, AFL-cmin set-cover, header-preserving ddmin, STADS Chao1 stopping rule, crash exploitability and SLA triage, Introspector blocker scoring, FuzzBench Friedman ranking, SHA-256 corpus SBOM, format profiler, and signed release gate. |
-| `M724` to `M727` | Wave AE cross-module 8-engine Rust E2E chain, 10-route Replay HTTP contract tests, zero-duplicate CLI registry gate, and closed-loop Python SOTA dogfood tests. |
+| `M466` to `M735` | Academic and industry SOTA Waves F through AF: MOpt PSO, AFLGo harmonic distance, RedQueen colorization, Nautilus grammar splicer, Syzkaller call-sequence mutator, FairFuzz rare-branch masks, Entropic rare-edge energy, AFL-cmin set-cover, header-preserving ddmin, STADS Chao1 stopping rule, crash exploitability and SLA triage, Introspector blocker scoring, FuzzBench Friedman ranking, SHA-256 corpus SBOM, format profiler, and signed release gate. |
+| `M724` to `M735` | Wave AE cross-module 8-engine Rust E2E chain, 10-route Replay HTTP contract tests, zero-duplicate CLI registry gate, and closed-loop Python SOTA dogfood tests. |
+| `M728` to `M735` | Wave AF: LAF-Intel CompCov, zero-loss seed pruner, rust-glass bevel optics, and `self-fuzz-parsers`. |
 
 ## Safety Invariants
 
