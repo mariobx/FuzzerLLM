@@ -4,6 +4,8 @@
 pub const RUNNER_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub mod bridge;
+pub mod bandit_allocator;
+pub mod cmplog_i2s;
 pub mod corpus;
 pub mod corpus_distill;
 pub mod coverage;
@@ -25,6 +27,8 @@ pub mod studio_runner;
 pub mod war_room;
 
 pub use bridge::*;
+pub use bandit_allocator::*;
+pub use cmplog_i2s::*;
 pub use corpus::*;
 pub use corpus_distill::*;
 pub use coverage::*;

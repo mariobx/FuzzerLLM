@@ -110,6 +110,40 @@ Phase 3 exit gate: full 9-language tests, self-fuzzing FuzzerLLM itself, ablatio
 - [x] M578: Offline Wave L Typer CLI subcommands (`directed-rank`, `lint-harness`, `audit-export`).
 - [x] M579: Adversarial self-fuzzing torture suite v3 across Wave L engines (`test_wave_l_self_fuzz.py`).
 
+## Phase 11 Wave M (M580-M587)
+
+### M580 - OSS-Fuzz Build Linter (`oss_fuzz_build_linter`)
+Static analysis of OSS-Fuzz project bundles: validates build.sh, Dockerfile,
+project.yaml, and .options files without executing any build scripts.
+
+### M581 - Protocol Sniffer (`protocol_sniffer`)
+Offline corpus profiling via content sniffing. Detects file formats (JSON, PNG,
+PCAP, HAR, XML, etc.) and reports protocol distribution for seed prioritisation.
+
+### M582 - Boundary Seed Generator (`boundary_seed_gen`)
+Extracts boundary constraints from target source code (C/C++/Rust/Python/Go)
+and synthesises deterministic edge-case seeds covering MIN/MAX/OFF-BY-ONE values.
+
+### M583 - Wave M CLI Commands (`wave_m_cmd`)
+Typer subcommands: `lint-oss-fuzz`, `sniff-corpus`, `gen-boundary-seeds`.
+All offline, zero execution of untrusted code.
+
+### M584 - Constraint Extractor Unit Tests
+Comprehensive tests for constraint extraction across all supported languages
+with boundary value verification and regression guards.
+
+### M585 - Corpus Sniffer Integration Tests
+End-to-end tests for protocol sniffing with mixed-format corpus directories,
+verifying accurate format counts and graceful handling of unknown types.
+
+### M586 - OSS-Fuzz Linter Rule Expansion
+Additional lint rules for deprecated build patterns, missing sanitizer flags,
+and non-standard project layout detection.
+
+### M587 - Wave M CLI Smoke Tests
+CliRunner-based integration tests covering all three Wave M subcommands with
+temporary directories and synthetic input files.
+
 ## Explicitly Cut or Deferred
 
 * Cut (7): `M499` (KVM/Nyx VM snapshots), `M498` (LibAFL crate rewrite), `M483` (SymCC/QSYM LLVM passes), `M507` (networked MBFuzzer), `M504` (DUALLM), `M496` (LibAFLGo paper comparison), `M490` (IssueMut).

@@ -1,3 +1,4 @@
+import { TargetHotnessCard } from "./TargetHotnessCard";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Button, Select } from "@radix-ui/themes";
 import {
@@ -433,15 +434,32 @@ function buildLiveRow(
   const workerInfo = targetWorkers(targetId, workers);
   const crashCount = targetCrashes(targetId, crashes);
 
+  const matchingWorkers = (workers ?? []).filter((w) => w.target_id === targetId);
+  const workerExecsPerSec = matchingWorkers.reduce(
+    (s, w) => s + (Number.isFinite(w.execs_per_sec) ? w.execs_per_sec : 0),
+    0,
+  );
+  const workerTotalExecs = matchingWorkers.reduce(
+    (s, w) => s + (Number.isFinite(w.total_execs) ? w.total_execs : 0),
+    0,
+  );
+  const workerCovEdges = matchingWorkers.reduce(
+    (s, w) => Math.max(s, Number.isFinite(w.cov_edges) ? w.cov_edges : 0),
+    0,
+  );
+  const workerCorpusCount = matchingWorkers.reduce(
+    (s, w) => Math.max(s, Number.isFinite(w.corpus_count) ? w.corpus_count : 0),
+    0,
+  );
   return {
     target_id: targetId,
     name,
     language,
-    execs_per_sec: execsPerSec,
-    total_execs: totalExecs ?? 0,
-    cov_edges: covEdges,
+    execs_per_sec: execsPerSec > 0 ? execsPerSec : workerExecsPerSec,
+    total_execs: (totalExecs ?? 0) > 0 ? (totalExecs ?? 0) : workerTotalExecs,
+    cov_edges: covEdges > 0 ? covEdges : workerCovEdges,
     line_coverage_pct: linePct,
-    corpus_count: corpusCount,
+    corpus_count: corpusCount > 0 ? corpusCount : workerCorpusCount,
     crashes: crashCount,
     workers: workerInfo.count,
     rss_mb: workerInfo.rss_mb,
@@ -963,6 +981,24 @@ function TargetsPanel({
           ))}
         </div>
       </GlassCard>
+      <TargetHotnessCard
+        items={(() => {
+          const weights = sortedRows.map(
+            (row) => row.cov_edges + row.crashes * 50 + 1,
+          );
+          const totalWeight = weights.reduce((s, w) => s + w, 0) || 1;
+          return sortedRows.map((row, idx) => ({
+            target_id: row.target_id,
+            name: row.name,
+            budget_share: weights[idx] / totalWeight,
+            distance:
+              row.crashes > 0
+                ? 1.0 / (1.0 + row.crashes)
+                : 1.0 / (1.0 + Math.log1p(row.cov_edges)),
+            crashes: row.crashes,
+          }));
+        })()}
+      />
     </div>
   );
 }

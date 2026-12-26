@@ -77,6 +77,7 @@ export interface TopHeaderProps {
   onChangeSurface?: (s: SurfaceMode) => void;
   onChangeAccent: (a: AccentPreset) => void;
   onOpenHelp: () => void;
+  onOpenPalette?: () => void;
   onToggleLogs: () => void;
   logsOpen: boolean;
   onReplayLoaded?: (campaignId: string) => void;
@@ -423,6 +424,7 @@ export const TopHeader: FC<TopHeaderProps> = ({
   accent,
   onChangeAccent,
   onOpenHelp,
+  onOpenPalette,
   onToggleLogs,
   logsOpen,
   onReplayLoaded,
@@ -787,6 +789,33 @@ export const TopHeader: FC<TopHeaderProps> = ({
               ) : null}
             </DropdownMenu.Content>
           </DropdownMenu.Root>
+          {onOpenPalette ? (
+            <TooltipHint content="Command palette (Ctrl+K or /)">
+              <button
+                type="button"
+                className="arena-glass-pill"
+                onClick={onOpenPalette}
+                aria-label="Open command palette"
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 4,
+                  height: 28,
+                  padding: "0 8px",
+                  borderRadius: 8,
+                  border: "1px solid var(--border-subtle)",
+                  background: "var(--bg-surface)",
+                  color: "var(--text-secondary)",
+                  fontSize: 11,
+                  fontFamily: "monospace",
+                  cursor: "pointer",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                ⌘K
+              </button>
+            </TooltipHint>
+          ) : null}
           <TooltipHint content={logsOpen ? "Hide logs" : "Show logs"}>
             <IconButton
               variant="soft"

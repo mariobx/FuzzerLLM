@@ -1085,6 +1085,7 @@ const renderTab = (): ReactElement => {
         onChangeSurface={setSurface}
         onChangeAccent={setAccent}
         onOpenHelp={() => setGlossaryOpen(true)}
+        onOpenPalette={() => setPaletteOpen(true)}
         onToggleLogs={() => setLogsOpen(!logsOpen)}
         logsOpen={logsOpen}
         onReplayLoaded={handleReplayLoaded}
