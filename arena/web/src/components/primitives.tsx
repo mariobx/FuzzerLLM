@@ -122,7 +122,7 @@ export function GlassCard({
     bodyPadding = hasHeader ? "px-4 pb-4 pt-3" : "p-4";
   }
 
-  const surfaceClass = refracted ? "arena-glass-thick" : "arena-glass";
+  const surfaceClass = refracted ? "arena-glass-thick transition-[border-color,box-shadow] duration-150" : "arena-glass transition-[border-color,box-shadow] duration-150";
 
   const content = (
     <>
@@ -366,7 +366,7 @@ export function KpiTile({
   );
 
   const tileClasses =
-    "arena-glass rounded-[12px] p-3 text-left block w-full";
+    "arena-glass rounded-[12px] p-3 text-left block w-full arena-glass-card-interactive transition-[border-color,box-shadow] duration-150";
 
   if (onClick) {
     return (

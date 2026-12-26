@@ -161,7 +161,7 @@ export function WorkspaceRail({
     <aside
       aria-label="Workspace rail"
       className={joinClasses(
-        "arena-glass-floating rounded-[16px] m-2 mr-0 flex h-[calc(100%-1rem)] shrink-0 flex-col overflow-hidden transition-[width] duration-200 ease-out",
+        "arena-glass-floating rounded-[14px] m-2.5 mr-0 flex h-[calc(100%-1.25rem)] shrink-0 flex-col overflow-hidden transition-[width] duration-200 ease-out",
         isCollapsed ? "w-[56px]" : "w-[248px]",
       )}
     >

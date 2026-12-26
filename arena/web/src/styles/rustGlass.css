@@ -1,0 +1,173 @@
+/* rustGlass.css — Wave E M518: Murmur rust-glass obsidian liquid-glass overrides (loaded after tokens.css) */
+
+:root,
+[data-surface="glass"] {
+  --bg-canvas: #000000;
+  --bg-void: #000000;
+  --bg-surface: rgba(18, 18, 20, 0.74);
+  --bg-elevated: rgba(24, 24, 27, 0.88);
+  --bg-active: rgba(36, 36, 40, 0.92);
+  --bg-code: #070709;
+
+  --glass-bg: rgba(18, 18, 20, 0.74);
+  --glass-card-bg: rgba(18, 18, 20, 0.74);
+  --glass-floating: rgba(18, 18, 20, 0.78);
+  --glass-elevated: rgba(24, 24, 27, 0.88);
+  --glass-track: #000000;
+  --glass-blur: 18px;
+  --glass-saturate: 114%;
+
+  --border-subtle: rgba(255, 255, 255, 0.08);
+  --border-default: rgba(255, 255, 255, 0.14);
+  --border-strong: rgba(255, 255, 255, 0.36);
+  --text-primary: #f5f5f7;
+  --text-secondary: #a1a1aa;
+  --text-muted: #71717a;
+
+  --backdrop-ribbon-a: rgba(220, 38, 70, 0.075);
+  --backdrop-ribbon-b: rgba(148, 163, 184, 0.055);
+  --backdrop-ribbon-specular: rgba(255, 255, 255, 0.09);
+
+  --glass-specular: inset 0 1px 0 rgba(255, 255, 255, 0.40),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.06),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.34),
+    inset 0 10px 24px -14px rgba(255, 255, 255, 0.11);
+  --glass-shadow: 0 14px 34px rgba(0, 0, 0, 0.72), 0 1px 2px rgba(0, 0, 0, 0.88);
+
+  --accent-primary: #dc2646;
+  --accent-primary-hover: #e11d48;
+}
+
+/* Pitch-black obsidian gutters around cards */
+.arena-main {
+  padding: 12px;
+}
+
+/* Clean crisp frosted base with softened structural borders */
+.arena-glass,
+.arena-surface,
+.arena-glass-thick {
+  position: relative;
+  background: rgba(18, 18, 20, 0.74);
+  border: 1px solid rgba(255, 255, 255, 0.085);
+  border-radius: 12px;
+  box-shadow: var(--glass-specular), var(--glass-shadow);
+  -webkit-backdrop-filter: blur(18px) saturate(114%);
+  backdrop-filter: blur(18px) saturate(114%);
+  isolation: isolate;
+}
+
+.arena-glass-floating,
+.arena-surface-floating {
+  position: relative;
+  background: rgba(18, 18, 20, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  border-radius: 12px;
+  box-shadow: var(--glass-specular), var(--glass-shadow);
+  -webkit-backdrop-filter: blur(18px) saturate(114%);
+  backdrop-filter: blur(18px) saturate(114%);
+  isolation: isolate;
+}
+
+.arena-surface-elevated {
+  position: relative;
+  background: rgba(24, 24, 27, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 12px;
+  box-shadow: var(--glass-specular), var(--glass-shadow);
+  -webkit-backdrop-filter: blur(18px) saturate(114%);
+  backdrop-filter: blur(18px) saturate(114%);
+  isolation: isolate;
+}
+
+/* Progressive enhancement: SVG displacement refraction */
+@supports (backdrop-filter: url(#lg-refract-regular)) {
+  .arena-glass,
+  .arena-surface {
+    -webkit-backdrop-filter: url(#lg-refract-regular) blur(18px) saturate(114%);
+    backdrop-filter: url(#lg-refract-regular) blur(18px) saturate(114%);
+  }
+
+  .arena-surface-floating,
+  .arena-glass-floating {
+    -webkit-backdrop-filter: url(#lg-refract-header) blur(22px) saturate(118%);
+    backdrop-filter: url(#lg-refract-header) blur(22px) saturate(118%);
+  }
+
+  .arena-segment-pill-active {
+    -webkit-backdrop-filter: url(#lg-refract-lens) blur(16px) saturate(112%);
+    backdrop-filter: url(#lg-refract-lens) blur(16px) saturate(112%);
+  }
+}
+
+/* Crisp Fresnel directional gradient rim */
+.arena-glass::before,
+.arena-surface::before,
+.arena-glass-thick::before,
+.arena-glass-floating::before,
+.arena-surface-floating::before,
+.arena-surface-elevated::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1px;
+  background: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.34) 0%,
+    rgba(255, 255, 255, 0.09) 42%,
+    rgba(255, 255, 255, 0.02) 78%,
+    rgba(255, 255, 255, 0.14) 100%
+  );
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.arena-glass-card-interactive {
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.arena-glass-card-interactive:hover {
+  border-color: rgba(255, 255, 255, 0.22);
+}
+
+/* Authentic Murmur recessed segmented control */
+.arena-segment-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 10px;
+  background: #000000;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: inset 0 2px 5px rgba(0, 0, 0, 0.85);
+}
+
+.arena-segment-pill {
+  height: 26px;
+  padding: 0 10px;
+  font-size: 12px;
+  line-height: 1;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-secondary);
+  border: 1px solid transparent;
+  cursor: pointer;
+  transition: all 140ms ease;
+}
+
+.arena-segment-pill:hover {
+  color: var(--text-primary);
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.arena-segment-pill-active {
+  background: linear-gradient(180deg, rgba(220, 38, 70, 0.24) 0%, rgba(36, 36, 40, 0.92) 100%);
+  color: #f5f5f7;
+  border: 1px solid rgba(225, 29, 72, 0.42);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.34), 0 2px 8px rgba(0, 0, 0, 0.55);
+}

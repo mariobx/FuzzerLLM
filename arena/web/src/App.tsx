@@ -24,6 +24,7 @@ import type {
 } from "./types/protocol";
 
 import { LiquidGlassBackdrop } from "./components/LiquidGlassBackdrop";
+import { LiquidGlassDefs } from "./components/LiquidGlassDefs";
 import { TopHeader } from "./components/TopHeader";
 import { WorkspaceRail } from "./components/WorkspaceRail";
 import type { RailTargetSummary } from "./components/WorkspaceRail";
@@ -968,6 +969,7 @@ const renderTab = (): ReactElement => {
 
   return (
     <div className="arena-app" data-surface={surface} data-accent={accent}>
+      <LiquidGlassDefs />
       <LiquidGlassBackdrop />
       <TopHeader
         studioMode={studioMode}

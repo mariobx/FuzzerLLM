@@ -238,7 +238,7 @@ const headerStyle: CSSProperties = {
   zIndex: 40,
   margin: "10px 12px 0",
   padding: "8px 12px",
-  borderRadius: 16,
+  borderRadius: 14,
   display: "flex",
   flexDirection: "column",
   gap: 8,
@@ -296,9 +296,8 @@ const navTrackStyle: CSSProperties = {
   padding: 3,
   borderRadius: 10,
   border: "1px solid var(--border-subtle)",
-  background: "var(--glass-track, var(--glass-pill))",
-  WebkitBackdropFilter: "blur(var(--glass-blur)) saturate(var(--glass-saturate))",
-  backdropFilter: "blur(var(--glass-blur)) saturate(var(--glass-saturate))",
+  background: "var(--glass-track)",
+  boxShadow: "inset 0 2px 6px rgba(0, 0, 0, 0.88)",
   overflowX: "hidden",
   minWidth: 0,
   flex: "1 1 auto",
@@ -347,13 +346,13 @@ function tabButtonStyle(active: boolean): CSSProperties {
     height: 28,
     padding: "0 9px",
     borderRadius: 7,
-    border: "none",
-    borderBottom: active
-      ? "2px solid var(--accent-primary)"
-      : "2px solid transparent",
+    border: active ? "1px solid var(--border-accent)" : "1px solid transparent",
     background: active
-      ? "var(--accent-primary-subtle)"
+      ? "linear-gradient(180deg, var(--accent-primary-subtle) 0%, rgba(36, 36, 40, 0.92) 100%)"
       : "transparent",
+    boxShadow: active
+      ? "inset 0 1px 0 rgba(255, 255, 255, 0.34), 0 2px 8px rgba(0, 0, 0, 0.55)"
+      : "none",
     color: active ? "var(--text-primary)" : "var(--text-secondary)",
     fontFamily: "inherit",
     fontSize: 12,
@@ -566,7 +565,7 @@ export const TopHeader: FC<TopHeaderProps> = ({
       <div style={topRowStyle}>
         <div style={brandStyle}>
           <span style={brandTitleStyle}>{studioMode === "create" ? "STUDIO" : "ARENA"}</span>
-          <div role="group" aria-label="Studio mode" style={{ display: "inline-flex", gap: 4 }}>
+          <div role="group" aria-label="Studio mode" className="arena-segment-group">
             <button type="button" aria-pressed={studioMode === "create"} onClick={() => onChangeStudioMode?.("create")} style={tabButtonStyle(studioMode === "create")}>
               Create
             </button>
