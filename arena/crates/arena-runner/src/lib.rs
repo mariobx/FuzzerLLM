@@ -60,6 +60,8 @@ pub mod studio_runner;
 pub mod war_room;
 pub mod crash_exploitability;
 pub mod rare_branch_mask;
+pub mod compcov_progress;
+pub mod seed_pruner;
 
 pub use bridge::*;
 pub use bandit_allocator::*;
@@ -127,3 +129,5 @@ pub use call_seq_mutator::{mutate_call_sequence, validate_handle_def_use, CallAr
 pub use entropic_energy::{score_entropic_energy, EntropicConfig, EntropicEnergyReport, SeedEdgeProfile, SeedEnergyScore};
 pub use crash_exploitability::{score_crash_exploitability, CrashTriageInput, CrashTriageReport, ExploitabilityTier, SanitizerKind};
 pub use rare_branch_mask::{compute_rare_branch_mask, BranchSeedObs, RareBranchMaskConfig, RareBranchMaskReport};
+pub use compcov_progress::{score_compcov_progress, CompCovKind, CompCovObservation, CompCovProgressReport, CompCovSeedScore};
+pub use seed_pruner::{compute_prune_plan, PrunePlanReport, SeedCoverageRecord, SeedPruneDecision};

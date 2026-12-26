@@ -372,3 +372,26 @@ Verification:
 
     cargo clippy --manifest-path arena/Cargo.toml -p arena-server --all-targets -- -D warnings
     cargo test --manifest-path arena/Cargo.toml -p arena-server -- wave_ae_contract_tests
+
+
+## Phase 30: Wave AF (M728 - M735)
+
+- M728: `compcov_progress.rs` - deterministic comparison-coverage progress
+  tracker that emits per-observation coverage deltas and progress snapshots.
+- M729: `seed_pruner.rs` - comparison-guided seed pruning pass that drops
+  redundant corpus entries while keeping unique coverage signatures.
+- M730: `wave_af_routes.rs` - HTTP routes exposing comparison coverage
+  progress, seed pruning runs, and self-fuzzing status to the arena.
+- M731: `rustGlass.css` Fresnel bevel upgrade plus `CompCovProgressCard.tsx`
+  - top plus left Fresnel bevel specular highlights, `--glass-sheen` hover
+  sheen, sharper rim gradient stops, and an interactive comparison coverage
+  progress card mounted in CoverageView right after EnsembleNoveltyCard.
+- M732: `parser_self_fuzzer.py` - parser self-fuzzing driver that exercises
+  grammar and byte-level parsers to surface crashes and coverage gaps.
+- M733: `wave_af_cmd.py` - CLI command group for self-fuzz, comparison
+  coverage reporting, and seed pruning.
+- M734: `test_wave_af_self_fuzz.py` - unit and integration tests covering
+  comparison coverage progress, seed pruning, parser self-fuzzing, and the
+  Wave AF CLI wiring.
+- M735: app.py registration of `register_wave_af_cmds` and general hardening
+  of the Wave AF surface.

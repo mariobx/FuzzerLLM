@@ -114,6 +114,32 @@ async fn all_wave_s_to_ad_analytics_routes_return_200_in_replay_mode() {
             "/api/v1/corpus/cmin",
             serde_json::json!({ "seeds": [] }),
         ),
+        (
+            "/api/v1/compcov/score",
+            serde_json::json!({
+                "observations": [{
+                    "site_id": 1,
+                    "kind": "magic",
+                    "seed_id": "s0",
+                    "matched_bytes": [137, 80, 78, 0],
+                    "target_bytes": [137, 80, 78, 71],
+                    "base_priority": 1.0
+                }]
+            }),
+        ),
+        (
+            "/api/v1/corpus/prune-plan",
+            serde_json::json!({
+                "seeds": [{
+                    "seed_id": "s0",
+                    "size_bytes": 16,
+                    "exec_us": 100,
+                    "age_secs": 10,
+                    "edges": [1, 2]
+                }],
+                "stale_after_secs": 3600
+            }),
+        ),
     ];
 
     for (uri, body) in routes {

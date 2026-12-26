@@ -1,5 +1,6 @@
 import { FrontierBlockerCard } from "./FrontierBlockerCard";
 import { EnsembleNoveltyCard } from "./EnsembleNoveltyCard";
+import { CompCovProgressCard, type CompCovObsInput } from "./CompCovProgressCard";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { EChartsOption } from "echarts";
 import { Wrench,
@@ -705,6 +706,8 @@ export function CoverageView({ targets, isReplay, onImproveHarness }: CoverageVi
     matrixSortKey === key ? (matrixSortDir === "asc" ? " asc" : " desc") : "";
 
     const noveltyLanes = useMemo(() => (allCoverage?.targets ?? []).slice(0, 6).map((t, idx) => ({ lane_id: t.target_id, engine: t.language || "libfuzzer", edges: Array.from({ length: 12 }, (_, k) => k + idx * 4) })), [allCoverage]);
+
+  const compCovObs = useMemo<CompCovObsInput[]>(() => (allCoverage?.targets ?? []).slice(0, 4).map((t, idx) => ({ site_id: 1000 + idx, kind: idx % 2 === 0 ? "magic" : "string", seed_id: t.target_id, matched_bytes: idx === 0 ? [127, 84, 76, 86] : [127, 84, 76, 0], target_bytes: [127, 84, 76, 86], base_priority: 1.0 })), [allCoverage?.targets]);
 const allTotalTargets = allCoverage?.targets.length ?? 0;
   const allTotalEdges = allCoverage?.total_cov_edges ?? 0;
   const allOverallPct = allCoverage?.overall_line_coverage_pct ?? 0;
@@ -982,6 +985,7 @@ const allTotalTargets = allCoverage?.targets.length ?? 0;
           </div>
         </GlassCard>
         <EnsembleNoveltyCard lanes={noveltyLanes} />
+          <CompCovProgressCard observations={compCovObs} />
       </div>
     );
   }
