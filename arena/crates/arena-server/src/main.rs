@@ -26,6 +26,7 @@ mod hybrid_policy_routes;
 mod novelty_repro_routes;
 mod diversity_roi_routes;
 mod profiler_ddmin_routes;
+mod seq_entropic_routes;
 mod stats_routes;
 mod energy_routes;
 mod forensics_routes;

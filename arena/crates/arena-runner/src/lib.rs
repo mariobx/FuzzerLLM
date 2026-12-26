@@ -117,5 +117,9 @@ pub use corpus_diversity::{decode_seed_hex_capped, evaluate_corpus_diversity, Co
 pub use campaign_roi::{estimate_campaign_roi, CampaignRoiInput, CampaignRoiReport};
 pub mod throughput_profiler;
 pub mod header_preserving_ddmin;
+pub mod call_seq_mutator;
+pub mod entropic_energy;
 pub use throughput_profiler::{profile_throughput, BottleneckKind, LaneLatencyStat, LaneProfileSample, ThroughputProfileReport};
 pub use header_preserving_ddmin::{minimize_preserving_header, HeaderDdminConfig, HeaderDdminReport};
+pub use call_seq_mutator::{mutate_call_sequence, validate_handle_def_use, CallArg, CallSeqConfig, CallSeqMutateReport, CallStep, SeqMutationOp};
+pub use entropic_energy::{score_entropic_energy, EntropicConfig, EntropicEnergyReport, SeedEdgeProfile, SeedEnergyScore};

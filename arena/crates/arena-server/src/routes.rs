@@ -273,6 +273,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .merge(crate::novelty_repro_routes::novelty_repro_router())
         .merge(crate::diversity_roi_routes::diversity_roi_router())
         .merge(crate::profiler_ddmin_routes::profiler_ddmin_router())
+        .merge(crate::seq_entropic_routes::seq_entropic_router())
         .layer(middleware::from_fn_with_state(
             state.clone(),
             auth::require_auth_middleware,

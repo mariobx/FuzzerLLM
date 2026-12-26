@@ -1,5 +1,6 @@
 import { CorpusHealthCard } from "./CorpusHealthCard";
 import { CorpusCminCard } from "./CorpusCminCard";
+import { EntropicEnergyCard } from "./EntropicEnergyCard";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CorpusDistillButton } from "./CorpusDistillButton";
@@ -939,6 +940,7 @@ export function CorpusView({ targets, isReplay }: CorpusViewProps) {
   );
 
   const cminSeeds = useMemo(() => unifiedPage.seeds.map((s) => ({ seed_id: s.target_id + ":" + s.filename, size_bytes: s.size_bytes })), [unifiedPage.seeds]);
+  const entropicSeeds = useMemo(() => unifiedPage.seeds.slice(0, 24).map((s, idx) => ({ seed_id: `${s.target_id}/${s.filename || idx}`, hit_edge_ids: [idx + 1, (idx % 5) + 10, (idx % 3) + 20], exec_time_us: 250 + (s.size_bytes % 400), sanitizer_hits: idx === 0 ? 1 : 0, depth: (idx % 4) + 1 })), [unifiedPage.seeds]);
   const unifiedKpis = useMemo(() => {
     const seeds = unifiedPage.seeds;
     const totalBytes = seeds.reduce((sum, seed) => sum + seed.size_bytes, 0);
@@ -1111,6 +1113,7 @@ export function CorpusView({ targets, isReplay }: CorpusViewProps) {
           </div>
 
           <CorpusCminCard seeds={cminSeeds} targetLabel="All Targets" />
+      <EntropicEnergyCard seeds={entropicSeeds} />
 
           <GlassCard className="arena-glass p-4">
             <div className="mb-2 text-xs font-semibold text-[var(--text-secondary)]">

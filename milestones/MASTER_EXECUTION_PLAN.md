@@ -321,3 +321,16 @@ Completion gate: Wave AA commands and campaign ROI summaries work end to end wit
 - M702-M703: Add ensemble strategy status and stabilize coverage view layout.
 - M704-M705: Wire Wave AB CLI commands and benchmark reporting.
 - M706-M707: Add regression tests, validation gates, and release documentation.
+
+## Phase 27: Wave AC (M708-M715)
+
+Wave AC adds entropic-energy seed prioritization, introspector blocker analysis, and FuzzBench engine ranking:
+
+- `call_seq_mutator.rs`: call-sequence-aware Rust mutator.
+- `entropic_energy.rs`: entropic energy scoring for seeds.
+- `introspector_blocker.py`: ranks LLVM introspector blocker functions.
+- `fuzzbench_rank_sbom.py`: Friedman ranking of FuzzBench engines via scikit-posthocs import, plus deterministic corpus SBOM digesting.
+- `seq_entropic_routes.rs`: Rust route table for sequence entropic energy.
+- `EntropicEnergyCard.tsx`: web UI card showing entropic energy seeds.
+- `wave_ac_cmd.py`: CLI registration for Wave AC commands.
+- `test_wave_ac_self_fuzz.py`: self-fuzz and end-to-end verification tests.
