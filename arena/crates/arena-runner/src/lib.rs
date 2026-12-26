@@ -6,6 +6,9 @@ pub const RUNNER_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub mod core_scheduler;
 
 pub mod hybrid_crossover;
+pub mod repro_manifest;
+
+pub mod bitmap_novelty;
 
 pub mod mutation_recipe;
 
@@ -106,3 +109,5 @@ pub use stopping_rule::{evaluate_stopping_rule, StoppingDecision, StoppingInput,
 pub mod ci_policy_gate;
 pub use hybrid_crossover::{taint_aware_crossover, HybridCrossoverConfig, HybridCrossoverReport};
 pub use ci_policy_gate::{evaluate_ci_policy, CiCampaignMetrics, CiGateReport, CiPolicyConfig, GateCheckResult, GateVerdict};
+pub use bitmap_novelty::{score_ensemble_novelty, EnsembleNoveltyReport, LaneBitmapInput, LaneNoveltyEntry, PairwiseOverlap};
+pub use repro_manifest::{build_repro_manifest, fnv1a_64_hex, validate_safe_rel_path, ReproManifest, ReproManifestRequest};

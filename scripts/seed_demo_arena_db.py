@@ -34,6 +34,18 @@ CREATE TABLE IF NOT EXISTS corpus_events (
     id INTEGER PRIMARY KEY AUTOINCREMENT, campaign_id TEXT NOT NULL,
     ts_ms INTEGER NOT NULL, target_id TEXT NOT NULL, action TEXT NOT NULL,
     details_json TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS queue_sources (
+    id TEXT PRIMARY KEY, path TEXT NOT NULL UNIQUE, label TEXT NOT NULL,
+    watch_enabled INTEGER NOT NULL, last_scan_ms INTEGER NOT NULL,
+    discovered_count INTEGER NOT NULL, created_at_ms INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS queue_items (
+    id TEXT PRIMARY KEY, source_id TEXT NOT NULL, batch_label TEXT NOT NULL,
+    target_id TEXT NOT NULL, name TEXT NOT NULL, language TEXT NOT NULL,
+    harness_path TEXT NOT NULL UNIQUE, binary_path TEXT, corpus_dir TEXT NOT NULL,
+    source_files_json TEXT NOT NULL, status TEXT NOT NULL, priority INTEGER NOT NULL,
+    enabled INTEGER NOT NULL, pinned_workers INTEGER, build_log TEXT NOT NULL,
+    last_error TEXT, execs_total INTEGER NOT NULL, cov_edges INTEGER NOT NULL,
+    crashes_found INTEGER NOT NULL, updated_at_ms INTEGER NOT NULL);
 """
 
 # (target_id, language, engine, sanitizer, lane_id)
@@ -329,6 +341,56 @@ def _seed_campaign(conn, out_dir, cid, name, started_ms, ended_ms, scale, crash_
 
 
 
+def _seed_queue(conn, out_dir, now_ms):
+    """Insert one queue source and one queue item per target."""
+    conn.execute(
+        "INSERT OR REPLACE INTO queue_sources "
+        "(id, path, label, watch_enabled, last_scan_ms, discovered_count, created_at_ms) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (
+            "src-demo-harnesses",
+            str(out_dir / "harnesses"),
+            "Multi-Lang Audit Suite",
+            1,
+            now_ms,
+            4,
+            now_ms,
+        ),
+    )
+    for idx, (tid, lang, _eng, _san, _lane) in enumerate(TARGETS):
+        crashes_found = 2 if idx == 0 else (1 if idx < 3 else 0)
+        conn.execute(
+            "INSERT OR REPLACE INTO queue_items "
+            "(id, source_id, batch_label, target_id, name, language, harness_path, "
+            "binary_path, corpus_dir, source_files_json, status, priority, enabled, "
+            "pinned_workers, build_log, last_error, execs_total, cov_edges, "
+            "crashes_found, updated_at_ms) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                f"q-{tid}",
+                "src-demo-harnesses",
+                "Multi-Lang Audit Suite",
+                tid,
+                tid.replace("_", " ").title(),
+                lang,
+                str(out_dir / "harnesses" / f"{tid}.fuzz"),
+                None,
+                str(out_dir / "corpus" / tid),
+                "[]",
+                "running",
+                95 - idx * 8,
+                1,
+                1,
+                "compiled with sanitizer instrumentation",
+                None,
+                899750,
+                355,
+                crashes_found,
+                now_ms,
+            ),
+        )
+
+
 def main():
     if len(sys.argv) != 2:
         print("usage: seed_demo_arena_db.py <out_dir>", file=sys.stderr)
@@ -381,6 +443,7 @@ def main():
                    "Baseline Pre-MOpt Run (v1)",
                    now_ms - 1_500_000, now_ms - 900_000, 0.82, crash2)
 
+    _seed_queue(conn, out_dir, now_ms)
     conn.commit()
     conn.close()
 

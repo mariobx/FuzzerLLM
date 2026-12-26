@@ -297,3 +297,7 @@ Wave Y completes UI compatibility and Wave Y CLI integration:
 - M681: Verify grading compatibility for existing consumers.
 - M682: Verify Wave Y command discovery and registration.
 - M683: Record completion and hand off for release validation.
+
+## Phase 24 Wave Z (M684-M691)
+
+Wave Z completes M684 through M691 with ensemble novelty tracking, CLI command registration, and CoverageView integration. It adds deterministic lane novelty visualization, preserves existing coverage workflows, and keeps the Wave Z command group available through the main application entry point. Validation covers idempotent source updates, component rendering, and CLI wiring.

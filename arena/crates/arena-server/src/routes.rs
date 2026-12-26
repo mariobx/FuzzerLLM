@@ -270,6 +270,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .merge(crate::solver_sched_routes::solver_sched_router())
         .merge(crate::recipe_stopping_routes::recipe_stopping_router())
         .merge(crate::hybrid_policy_routes::hybrid_policy_router())
+        .merge(crate::novelty_repro_routes::novelty_repro_router())
         .layer(middleware::from_fn_with_state(
             state.clone(),
             auth::require_auth_middleware,

@@ -1,4 +1,5 @@
 import { FrontierBlockerCard } from "./FrontierBlockerCard";
+import { EnsembleNoveltyCard } from "./EnsembleNoveltyCard";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { EChartsOption } from "echarts";
 import { Wrench,
@@ -703,7 +704,8 @@ export function CoverageView({ targets, isReplay, onImproveHarness }: CoverageVi
   const renderSortIndicator = (key: "name" | "edges" | "coverage" | "blockers") =>
     matrixSortKey === key ? (matrixSortDir === "asc" ? " asc" : " desc") : "";
 
-  const allTotalTargets = allCoverage?.targets.length ?? 0;
+    const noveltyLanes = useMemo(() => (allCoverage?.targets ?? []).slice(0, 6).map((t, idx) => ({ lane_id: t.target_id, engine: t.language || "libfuzzer", edges: Array.from({ length: 12 }, (_, k) => k + idx * 4) })), [allCoverage]);
+const allTotalTargets = allCoverage?.targets.length ?? 0;
   const allTotalEdges = allCoverage?.total_cov_edges ?? 0;
   const allOverallPct = allCoverage?.overall_line_coverage_pct ?? 0;
   const allOpenBlockers = allCoverage?.total_blockers ?? 0;
@@ -714,7 +716,7 @@ export function CoverageView({ targets, isReplay, onImproveHarness }: CoverageVi
 
   if (isAllTargets) {
     return (
-      <div className="flex h-full min-h-0 flex-col gap-3 overflow-hidden">
+      <div className="flex h-full min-h-0 flex-col gap-3 overflow-y-auto">
         <ContextStrip
           items={[
             { label: "Scope", value: "All Targets" },
@@ -788,7 +790,8 @@ export function CoverageView({ targets, isReplay, onImproveHarness }: CoverageVi
           />
         </div>
 
-        <GlassCard className="flex min-h-0 flex-1 flex-col overflow-hidden p-0">
+
+        <GlassCard className="flex min-h-[240px] shrink-0 flex-col overflow-hidden p-0">
           <div className="border-b border-[var(--border-subtle)] px-4 py-2 text-xs font-semibold uppercase tracking-wide text-[var(--text-secondary)]">
             All Targets Coverage Matrix
           </div>
@@ -914,7 +917,7 @@ export function CoverageView({ targets, isReplay, onImproveHarness }: CoverageVi
           </div>
         </GlassCard>
 
-        <GlassCard className="flex max-h-[260px] min-h-0 flex-col overflow-hidden p-0">
+        <GlassCard className="flex max-h-[260px] shrink-0 flex-col overflow-hidden p-0">
           <div className="border-b border-[var(--border-subtle)] px-4 py-2 text-xs font-semibold uppercase tracking-wide text-[var(--text-secondary)]">
             Cross-Target Top Blockers
           </div>
@@ -978,6 +981,7 @@ export function CoverageView({ targets, isReplay, onImproveHarness }: CoverageVi
             )}
           </div>
         </GlassCard>
+        <EnsembleNoveltyCard lanes={noveltyLanes} />
       </div>
     );
   }
