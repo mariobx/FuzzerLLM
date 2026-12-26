@@ -1,3 +1,4 @@
+import { CiGateBadge } from "./CiGateBadge";
 import { StoppingRuleCard } from "./StoppingRuleCard";
 import { TargetHotnessCard } from "./TargetHotnessCard";
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -233,6 +234,16 @@ type CoverageMap = Record<string, unknown>;
 async function fetchCoverageMap(): Promise<CoverageMap> {
   const raw: unknown = await apiFetchAllCoverage();
   if (isRecord(raw)) {
+    if (Array.isArray(raw.targets)) {
+      const map: CoverageMap = {};
+      for (const entry of raw.targets) {
+        if (isRecord(entry)) {
+          const id = pickString(entry, ["target_id", "targetId", "target", "id"]) ?? "";
+          if (id) map[id] = entry;
+        }
+      }
+      return map;
+    }
     return raw as CoverageMap;
   }
   if (Array.isArray(raw)) {
@@ -1001,6 +1012,7 @@ function TargetsPanel({
         })()}
       />
       <StoppingRuleCard observedEdges={sortedRows.reduce((s, r) => s + r.cov_edges, 0)} totalExecs={sortedRows.reduce((s, r) => s + (r.total_execs ?? 0), 0)} elapsedSecs={600} uniqueCrashes={sortedRows.reduce((s, r) => s + r.crashes, 0)} />
+      <CiGateBadge criticalCrashes={(crashes ?? []).filter((c) => c.severity.toLowerCase() === "critical").length} highCrashes={(crashes ?? []).filter((c) => c.severity.toLowerCase() === "high").length} lineCoveragePct={sortedRows.length > 0 ? sortedRows.reduce((s, r) => s + r.line_coverage_pct, 0) / sortedRows.length : 0} stabilityPct={99.2} />
     </div>
   );
 }

@@ -61,6 +61,7 @@ class HarnessGradeV2:
             "language": self.language,
             "total_score": self.total_score,
             "letter_grade": self.letter_grade,
+            "grade": self.letter_grade,
             "dimensions": [d.to_dict() for d in self.dimensions],
             "repair_hints": list(self.repair_hints),
             "passed": self.passed,

@@ -285,3 +285,15 @@ testable components that do not execute untrusted targets.
 - M668-M670: Add wave X CLI command registration and supporting command plumbing.
 - M671-M673: Surface stopping-rule evidence and target execution context in CompareView.
 - M674-M675: Validate integrations, run focused tests, and document wave X completion.
+
+## Phase 23 Wave Y (M676-M683)
+
+Wave Y completes UI compatibility and Wave Y CLI integration:
+- M676: Normalize coverage target arrays for CompareView.
+- M677: Mount CI gate health badges in comparison results.
+- M678: Expose the letter grade alias in grader output.
+- M679: Register Wave Y commands with the main CLI.
+- M680: Verify coverage, crash severity, and stability summaries.
+- M681: Verify grading compatibility for existing consumers.
+- M682: Verify Wave Y command discovery and registration.
+- M683: Record completion and hand off for release validation.

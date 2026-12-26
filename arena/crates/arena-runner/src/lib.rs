@@ -5,6 +5,8 @@ pub const RUNNER_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub mod core_scheduler;
 
+pub mod hybrid_crossover;
+
 pub mod mutation_recipe;
 
 pub mod stopping_rule;
@@ -101,3 +103,6 @@ pub use branch_solver_hints::{solve_branch_hints, BranchOp, BranchPatchHint, Bra
 pub use core_scheduler::{allocate_cores, CoreAllocation, TargetSchedInput};
 pub use mutation_recipe::{apply_mutation_recipe, hash_recipe, MutationRecipe, RecipeApplyReport, RecipeOp};
 pub use stopping_rule::{evaluate_stopping_rule, StoppingDecision, StoppingInput, StoppingReport};
+pub mod ci_policy_gate;
+pub use hybrid_crossover::{taint_aware_crossover, HybridCrossoverConfig, HybridCrossoverReport};
+pub use ci_policy_gate::{evaluate_ci_policy, CiCampaignMetrics, CiGateReport, CiPolicyConfig, GateCheckResult, GateVerdict};
