@@ -435,6 +435,7 @@ async fn main() -> ExitCode {
         models_cache,
         build_pool,
         started_at: std::time::Instant::now(),
+        ensemble_shutdown_tx: Arc::new(tokio::sync::Mutex::new(None)),
     };
 
     if mode == ServerMode::Live {
@@ -509,22 +510,33 @@ async fn main() -> ExitCode {
                 .iter()
                 .any(|t| t.effective_lanes().len() >= 2);
             if has_ensemble {
-                let lanes: Vec<EnsembleLaneDir> = manifest
-                    .targets
-                    .iter()
-                    .filter(|t| t.effective_lanes().len() >= 2)
-                    .flat_map(|t| {
-                        t.effective_lanes().into_iter().map(move |lane| EnsembleLaneDir {
+                let mut lanes: Vec<EnsembleLaneDir> = Vec::new();
+                for t in manifest.targets.iter().filter(|t| t.effective_lanes().len() >= 2) {
+                    for (lane_idx, lane) in t.effective_lanes().into_iter().enumerate() {
+                        let (corpus_dir, import_dir) = if lane.engine == arena_core::EngineKind::AflPp {
+                            let safe_wid: String = format!("{}-{}", t.id, lane.id)
+                                .chars()
+                                .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+                                .collect();
+                            let base = work_root.join("workers").join(&safe_wid);
+                            (base.join("afl-out/default/queue"), base.join("afl-out/arena_sync/queue"))
+                        } else {
+                            let lane_dir = work_root.join("ensemble").join(&t.id).join(&lane.id);
+                            let _ = std::fs::create_dir_all(&lane_dir);
+                            let cd = if lane_idx == 0 { t.corpus_dir.clone() } else { lane_dir };
+                            (cd, t.corpus_dir.clone())
+                        };
+                        lanes.push(EnsembleLaneDir {
                             target_id: t.id.clone(),
                             lane_id: lane.id.clone(),
-                            corpus_dir: t.corpus_dir.clone(),
-                            import_dir: t.corpus_dir.clone(),
-                        })
-                    })
-                    .collect();
-
+                            corpus_dir,
+                            import_dir,
+                        });
+                    }
+                }
                 let (ens_tx, mut ens_rx) = tokio::sync::mpsc::channel::<WsServerMsg>(64);
-                let (_shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+                let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+                *state.ensemble_shutdown_tx.lock().await = Some(shutdown_tx);
                 let ws_tx = state.ws_tx.clone();
                 tokio::spawn(async move {
                     while let Some(msg) = ens_rx.recv().await {
@@ -578,6 +590,7 @@ async fn main() -> ExitCode {
     let serve_result = tokio::select! {
         res = axum::serve(listener, router) => res,
         _ = serve_until_signal() => {
+            if let Some(tx) = state.ensemble_shutdown_tx.lock().await.take() { let _ = tx.send(()); }
             if let Some(pool) = &state.pool {
                 let _ = pool.stop_all().await;
             }

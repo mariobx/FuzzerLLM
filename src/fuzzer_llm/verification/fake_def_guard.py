@@ -147,6 +147,42 @@ def _rust_go_js_findings(harness_code: str, target_name: str) -> list[FakeDefFin
     return findings
 
 
+def _kotlin_swift_findings(
+    harness_code: str, target_name: str
+) -> list[FakeDefFinding]:
+    """Detect shadowed function definitions and mock usage in Kotlin/Swift."""
+    findings: list[FakeDefFinding] = []
+    stripped = _strip_comments(harness_code)
+    escaped = re.escape(target_name)
+
+    patterns = (
+        (
+            "shadowed_target_def",
+            rf"(?m)^\s*(?:(?:public|private|internal|override|suspend|inline)\s+)*fun\s+(?:<[^>]+>\s+)?{escaped}\s*\(",
+        ),
+        (
+            "shadowed_target_def",
+            rf"(?m)^\s*(?:(?:public|private|fileprivate|internal|open|static|override)\s+)*func\s+{escaped}\s*(?:<[^>]+>)?\s*\(",
+        ),
+        (
+            "mocked_target",
+            rf"(?m)\b(?:mockk|spyk|Mockito\.mock)\s*(?:<[^>]*>)?\s*\([^)]*\b{escaped}\b",
+        ),
+    )
+    for rule, pattern in patterns:
+        for match in re.finditer(pattern, stripped):
+            line = stripped[: match.start()].count("\n") + 1
+            msg = (
+                f"Mock setup references target '{target_name}'"
+                if rule == "mocked_target"
+                else f"Definition shadows target '{target_name}'"
+            )
+            findings.append(
+                FakeDefFinding(rule=rule, severity="error", message=msg, line=line)
+            )
+    return findings
+
+
 def check_fake_definitions(
     language: str,
     harness_code: str,
@@ -164,6 +200,8 @@ def check_fake_definitions(
         findings = _cpp_findings(harness_code, target_name)
     elif lang in {"rust", "go", "js", "javascript", "ts", "typescript"}:
         findings = _rust_go_js_findings(harness_code, target_name)
+    elif lang in {"kotlin", "swift"}:
+        findings = _kotlin_swift_findings(harness_code, target_name)
     else:
         findings = []
 

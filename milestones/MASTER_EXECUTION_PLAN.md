@@ -7,16 +7,16 @@ Baseline: Arena v3 (`M407` to `M440`) verified and committed at Checkpoint 0 (`1
 
 Target crates and files: `arena/crates/arena-core/`, `arena/crates/arena-runner/`, `arena/crates/arena-server/`, `arena/web/src/`.
 
-- [ ] M466: Fix `AflPpAdapter` telemetry and crash classification (`engines/aflpp.rs`, `scheduler.rs`). Poll `/work/afl-out/default/fuzzer_stats` directly from `WorkerPool` and map `saved_crashes` to crash events instead of `oom_count`.
-- [ ] M467: Fix `extra_ro_binds` and libFuzzer metric parsing in `SwiftFuzzAdapter`, `JsTsFuzzAdapter` (supporting transpiled `.ts`), and `KotlinFuzzAdapter` (`engines/{swift_fuzz,js_ts_fuzz,kotlin_fuzz}.rs`).
-- [ ] M468: Fix `collect_target_coverage_in_bwrap` in `coverage.rs` so C, C++, Rust, and Go execute real target binaries with `LLVM_PROFILE_FILE=/work/cov_%p.profraw` (or `go test -coverprofile`) over `/corpus` instead of inspecting an empty tempdir.
-- [ ] M471: Enforce hard CPU, memory, and PID limits inside `bwrap` via `prlimit` (`--as`, `--cpu`, `--nproc`) and optional user cgroup v2 scopes (`sandbox.rs`).
-- [ ] M472: Fix language-aware git bisect builds in `war_room.rs` and `crash_caps.rs` (C/C++ via `clang`/`cmake`/`make`, Rust via `cargo fuzz build`, Python direct in `bwrap`) and fix `routes.rs` `crash_replay` diagnostic label.
-- [ ] M473: Upgrade SARIF 2.1.0 export in `routes.rs` and `arena-core/src/crash.rs` with `locations[].physicalLocation` file/line regions, normalized stack `codeFlows`, and CWE rule metadata.
-- [ ] M491: Close the loop between `scheduler_bandit` (UCB1 / Thompson sampling) and live `WorkerPool` reallocation (`scheduler.rs`, `routes.rs`) so workers actually shift away from plateaued targets.
-- [ ] M492: Wire `queue_manager::select_next_items` (`FairTimeSlice`, `Ucb1Adaptive`, `ManualPin`) into live `WorkerPool` and `queue_routes.rs`.
-- [ ] M493: Fix `EnsembleCoordinator` wiring in `main.rs` and `ensemble.rs` so multi-lane targets use isolated per-lane `corpus_dir` and `import_dir` paths (including AFL++ `/work/afl-out/default/queue`) with real periodic cross-lane seed sync.
-- [ ] M508: Upgrade dynamic coverage and Arena UI overlays from line-only to branch-level coverage (`coverage.rs`, `python_coverage.rs`, `llvm_cov_feedback.py`, `CoverageView.tsx`) highlighting partially taken branches.
+- [x] M466: Fix `AflPpAdapter` telemetry and crash classification (`engines/aflpp.rs`, `scheduler.rs`). Poll `/work/afl-out/default/fuzzer_stats` directly from `WorkerPool` and map `saved_crashes` to crash events instead of `oom_count`.
+- [x] M467: Fix `extra_ro_binds` and libFuzzer metric parsing in `SwiftFuzzAdapter`, `JsTsFuzzAdapter` (supporting transpiled `.ts`), and `KotlinFuzzAdapter` (`engines/{swift_fuzz,js_ts_fuzz,kotlin_fuzz}.rs`).
+- [x] M468: Fix `collect_target_coverage_in_bwrap` in `coverage.rs` so C, C++, Rust, and Go execute real target binaries with `LLVM_PROFILE_FILE=/work/cov_%p.profraw` (or `go test -coverprofile`) over `/corpus` instead of inspecting an empty tempdir.
+- [x] M471: Enforce hard CPU, memory, and PID limits inside `bwrap` via `prlimit` (`--as`, `--cpu`, `--nproc`) and optional user cgroup v2 scopes (`sandbox.rs`).
+- [x] M472: Fix language-aware git bisect builds in `war_room.rs` and `crash_caps.rs` (C/C++ via `clang`/`cmake`/`make`, Rust via `cargo fuzz build`, Python direct in `bwrap`) and fix `routes.rs` `crash_replay` diagnostic label.
+- [x] M473: Upgrade SARIF 2.1.0 export in `routes.rs` and `arena-core/src/crash.rs` with `locations[].physicalLocation` file/line regions, normalized stack `codeFlows`, and CWE rule metadata.
+- [x] M491: Close the loop between `scheduler_bandit` (UCB1 / Thompson sampling) and live `WorkerPool` reallocation (`scheduler.rs`, `routes.rs`) so workers actually shift away from plateaued targets.
+- [x] M492: Wire `queue_manager::select_next_items` (`FairTimeSlice`, `Ucb1Adaptive`, `ManualPin`) into live `WorkerPool` and `queue_routes.rs`.
+- [x] M493: Fix `EnsembleCoordinator` wiring in `main.rs` and `ensemble.rs` so multi-lane targets use isolated per-lane `corpus_dir` and `import_dir` paths (including AFL++ `/work/afl-out/default/queue`) with real periodic cross-lane seed sync.
+- [x] M508: Upgrade dynamic coverage and Arena UI overlays from line-only to branch-level coverage (`coverage.rs`, `python_coverage.rs`, `llvm_cov_feedback.py`, `CoverageView.tsx`) highlighting partially taken branches.
 
 Phase 1 exit gate: full Cargo clippy + test, Vite typecheck + build, ruff + full pytest, self-fuzzing new parsers, and Phase 1 git checkpoint commit.
 

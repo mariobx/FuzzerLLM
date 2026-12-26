@@ -124,9 +124,9 @@ impl FuzzEngineAdapter for AflPpAdapter {
             inner_argv.push(duration_secs.to_string());
         }
 
-        if let Some(dict_path) = target.dict_path.as_ref() {
+        if target.dict_path.is_some() {
             inner_argv.push("-x".to_string());
-            inner_argv.push(dict_path.to_string_lossy().into_owned());
+            inner_argv.push("/work/fuzz.dict".to_string());
         }
 
         inner_argv.extend(lane.extra_args.iter().cloned());
@@ -144,10 +144,13 @@ impl FuzzEngineAdapter for AflPpAdapter {
             }
         }
 
-        let extra_ro_binds = vec![(
+        let mut extra_ro_binds = vec![(
             binary_path.clone(),
             PathBuf::from("/work/fuzzer_bin"),
         )];
+        if let Some(dict_path) = target.dict_path.as_ref() {
+            extra_ro_binds.push((dict_path.clone(), PathBuf::from("/work/fuzz.dict")));
+        }
 
         let afl_stats_path = Some(cfg.work_dir_rw.join("afl-out/default/fuzzer_stats"));
 
@@ -188,7 +191,12 @@ impl FuzzEngineAdapter for AflPpAdapter {
                 }
                 "saved_crashes" => {
                     if let Ok(v) = value.parse::<u64>() {
-                        state.oom_count = v;
+                        if v > 0 {
+                            return Some(EngineEvent::Crash {
+                                artifact_path: None,
+                                summary: format!("AFL++ reported {v} saved crash(es)"),
+                            });
+                        }
                     }
                 }
                 "saved_hangs" | "unique_hangs" => {
@@ -293,9 +301,10 @@ pub fn parse_fuzzer_stats(content: &str, state: &mut WorkerTelemetry) -> bool {
                 }
             }
             "saved_crashes" => {
-                saw_crashes = true;
                 if let Ok(v) = value.parse::<u64>() {
-                    state.oom_count = v;
+                    if v > 0 {
+                        saw_crashes = true;
+                    }
                 }
             }
             "total_tmout" => {
@@ -329,6 +338,26 @@ pub fn parse_fuzzer_stats(content: &str, state: &mut WorkerTelemetry) -> bool {
 
     saw_crashes
 }
+
+/// Polls an AFL++ `fuzzer_stats` file on disk, updating `state` and returning
+/// the current `saved_crashes` count if the file exists and was readable.
+pub fn poll_fuzzer_stats_file(
+    stats_path: &std::path::Path,
+    state: &mut WorkerTelemetry,
+) -> Option<u64> {
+    let content = std::fs::read_to_string(stats_path).ok()?;
+    let _ = parse_fuzzer_stats(&content, state);
+    let mut saved_crashes: u64 = 0;
+    for line in content.lines() {
+        if let Some(("saved_crashes", val)) = parse_kv(line.trim()) {
+            if let Ok(v) = val.parse::<u64>() {
+                saved_crashes = v;
+            }
+        }
+    }
+    Some(saved_crashes)
+}
+
 
 /// Parses newline-separated StatsD metric lines in AFL++ format.
 ///
@@ -476,7 +505,7 @@ saved_hangs : 1
         assert_eq!(state.corpus_count, 342);
         assert_eq!(state.cov_edges, 4521);
         assert_eq!(state.stability_pct, 98.75);
-        assert_eq!(state.oom_count, 3);
+        assert_eq!(state.oom_count, 0);
         assert_eq!(state.timeout_count, 1);
     }
 
@@ -616,5 +645,17 @@ fuzzing.execs_done:42|g
         assert_eq!(count, 2);
         assert_eq!(state.total_execs, 1234);
         assert_eq!(state.corpus_count, 9);
+    }
+
+    #[test]
+    fn test_poll_fuzzer_stats_file_reports_crashes_without_oom() {
+        let dir = std::env::temp_dir().join(format!("aflpp_poll_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("fuzzer_stats");
+        std::fs::write(&path, "saved_crashes        : 2\n").unwrap();
+        let mut state = WorkerTelemetry::default();
+        assert_eq!(poll_fuzzer_stats_file(&path, &mut state), Some(2));
+        assert_eq!(state.oom_count, 0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

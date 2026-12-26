@@ -16,7 +16,7 @@ use arena_core::queue::{
     QueueItem, QueueItemStatus, QueueSchedulePolicy, QueueSnapshot, QueueSource,
 };
 use arena_core::WsServerMsg;
-use arena_runner::queue_manager::{browse_directory, discover_harnesses_in_dir, FsBrowseResponse};
+use arena_runner::queue_manager::{browse_directory, discover_harnesses_in_dir, select_next_items, FsBrowseResponse};
 
 use crate::state::AppState;
 
@@ -26,6 +26,7 @@ use crate::state::AppState;
 /// `router.merge(crate::queue_routes::queue_router()).with_state(state)`.
 pub fn queue_router() -> Router<Arc<AppState>> {
     Router::new()
+        .route("/api/v1/queue/tick", post(tick_queue_scheduler))
         .route("/api/v1/queue", get(get_queue_snapshot))
         .route("/api/v1/queue/sources", post(create_queue_source))
         .route("/api/v1/queue/sources/{id}", delete(delete_queue_source))
@@ -606,6 +607,7 @@ async fn put_queue_policy(
     }
 
     broadcast_snapshot(&state).await;
+    let _ = apply_queue_schedule_tick(&state, 0).await;
     Ok(Json(policy))
 }
 
@@ -617,4 +619,42 @@ async fn fs_browse(
     let response = browse_directory(query.path.as_deref(), &roots)
         .map_err(|e| ApiError::bad_request(format!("invalid browse path: {e}")))?;
     Ok(Json(response))
+}
+
+async fn apply_queue_schedule_tick(state: &AppState, tick_index: u64) -> Result<Vec<String>, ApiError> {
+    let mut changed = false;
+    let selected: Vec<String> = {
+        let store = state.store.lock().await;
+        let snapshot = store.load_queue_snapshot().map_err(|e| ApiError::internal(format!("failed to load queue snapshot: {e}")))?;
+        let max_slots = (snapshot.policy.max_fuzz_workers as usize).max(1);
+        let selected = select_next_items(&snapshot.items, &snapshot.policy, max_slots, tick_index);
+        let selected_set: std::collections::HashSet<&str> = selected.iter().map(String::as_str).collect();
+        for item in snapshot.items.iter() {
+            let next = if item.status == QueueItemStatus::Ready && selected_set.contains(item.id.as_str()) {
+                QueueItemStatus::Running
+            } else if item.status == QueueItemStatus::Running && !selected_set.contains(item.id.as_str()) {
+                QueueItemStatus::Ready
+            } else {
+                continue;
+            };
+            let mut updated = item.clone();
+            updated.status = next;
+            updated.updated_at_ms = now_ms();
+            let _ = store.upsert_queue_item(&updated);
+            changed = true;
+        }
+        drop(selected_set);
+        selected
+    };
+    if changed {
+        broadcast_snapshot(state).await;
+    }
+    Ok(selected)
+}
+
+async fn tick_queue_scheduler(State(state): State<Arc<AppState>>) -> Result<Json<serde_json::Value>, ApiError> {
+    reject_replay(&state)?;
+    let tick = (now_ms().max(0) as u64) / 1000;
+    let selected = apply_queue_schedule_tick(&state, tick).await?;
+    Ok(Json(json!({ "ok": true, "selected_ids": selected })))
 }

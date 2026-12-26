@@ -354,6 +354,10 @@ pub fn parse_python_trace_json(stdout: &str) -> Vec<FileCoverageOverlay> {
             coverage_pct: pct,
             blocker_count: 0,
             lines: line_heats,
+        branches_covered: 0,
+        branches_total: 0,
+        branch_coverage_pct: 0.0,
+        partial_branches: Vec::new(),
         });
     }
 
@@ -557,3 +561,5 @@ mod tests {
         }
     }
 }
+
+// M468_M508: branch fields initialized

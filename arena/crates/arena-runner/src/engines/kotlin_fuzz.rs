@@ -21,21 +21,54 @@ impl FuzzEngineAdapter for KotlinFuzzAdapter {
         cfg: &BwrapConfig,
         duration_secs: u64,
     ) -> Result<EngineInvocation, RunnerError> {
-        // Note: In a real runner, the 'java' binary is provided by the sandbox environment.
-        // We construct the command to be executed within the bwrap container.
-        
-        let classpath = lane
+        let mut extra_ro_binds: Vec<(std::path::PathBuf, std::path::PathBuf)> = Vec::new();
+
+        let has_binary_path = lane
             .binary_path
             .as_ref()
             .or(target.binary_path.as_ref())
-            .map(|p| p.to_string_lossy().to_string())
-            .unwrap_or_else(|| "/work/target_cp".to_string());
+            .is_some();
+
+        if has_binary_path {
+            let bin_cp = lane
+                .binary_path
+                .as_ref()
+                .or(target.binary_path.as_ref())
+                .unwrap()
+                .clone();
+            extra_ro_binds.push((
+                bin_cp,
+                std::path::PathBuf::from("/work/target_cp"),
+            ));
+        }
+
+        // Check if a standalone jazzer jar exists in the user's cache
+        let jazzer_jar_host = std::env::var("HOME")
+            .ok()
+            .map(|h| {
+                std::path::PathBuf::from(h)
+                    .join(".cache")
+                    .join("fuzzerllm")
+                    .join("jazzer_standalone.jar")
+            });
+
+        let mut classpath = String::from("/work/target_cp");
+        if let Some(jar_path) = jazzer_jar_host {
+            if jar_path.is_file() {
+                extra_ro_binds.push((
+                    jar_path.clone(),
+                    std::path::PathBuf::from("/work/jazzer_standalone.jar"),
+                ));
+                classpath.push_str(":/work/jazzer_standalone.jar");
+            }
+        }
+        classpath.push_str(":/src");
 
         let mut inner_argv = vec![
             "java".to_string(),
             format!("-Xmx{}m", cfg.limits.mem_limit_mb.min(4096)),
             "-cp".to_string(),
-            format!("{}:/src", classpath),
+            classpath,
             "com.code_intelligence.jazzer.Jazzer".to_string(),
             format!("--target_class={}", target.name),
             "/corpus".to_string(),
@@ -51,7 +84,7 @@ impl FuzzEngineAdapter for KotlinFuzzAdapter {
         Ok(EngineInvocation {
             inner_argv,
             extra_env: vec![],
-            extra_ro_binds: vec![],
+            extra_ro_binds,
             afl_stats_path: None,
         })
     }
@@ -59,7 +92,7 @@ impl FuzzEngineAdapter for KotlinFuzzAdapter {
     fn parse_log_line(
         &self,
         line: &str,
-        _state: &mut WorkerTelemetry,
+        state: &mut WorkerTelemetry,
     ) -> Option<EngineEvent> {
         if is_jvm_crash_line(line) {
             return Some(EngineEvent::Crash {
@@ -72,7 +105,7 @@ impl FuzzEngineAdapter for KotlinFuzzAdapter {
             return Some(EngineEvent::Oom);
         }
 
-        None
+        crate::engines::libfuzzer::parse_libfuzzer_line(line, state)
     }
 }
 
@@ -251,5 +284,41 @@ mod tests {
 
         let line = "java.lang.OutOfMemoryError: Java heap space";
         assert_eq!(adapter.parse_log_line(line, &mut state), Some(EngineEvent::Oom));
+    }
+
+    #[test]
+    fn build_command_binds_binary_path_into_extra_ro_binds() {
+        let adapter = KotlinFuzzAdapter;
+        let mut target = make_target("T");
+        target.binary_path = Some(PathBuf::from("/build/target.jar"));
+        let lane = make_lane(vec![]);
+        let cfg = make_cfg(1024);
+
+        let invocation = adapter
+            .build_command(&target, &lane, &cfg, 60)
+            .expect("build_command");
+
+        assert!(
+            invocation
+                .extra_ro_binds
+                .iter()
+                .any(|(src, dst)| {
+                    src.as_path() == std::path::Path::new("/build/target.jar")
+                        && dst.as_path() == std::path::Path::new("/work/target_cp")
+                }),
+            "expected binary_path to be bound to /work/target_cp"
+        );
+    }
+
+    #[test]
+    fn parse_log_line_updates_libfuzzer_telemetry() {
+        let adapter = KotlinFuzzAdapter;
+        let mut state = WorkerTelemetry::default();
+
+        let line = "#1024\tNEW    cov: 55 ft: 120 corp: 4/200b lim: 4096 exec/s: 256 rss: 80Mb";
+        let ev = adapter.parse_log_line(line, &mut state);
+
+        assert!(matches!(ev, Some(EngineEvent::MetricsUpdated)), "expected MetricsUpdated, got {ev:?}");
+        assert_eq!(state.cov_edges, 55);
     }
 }

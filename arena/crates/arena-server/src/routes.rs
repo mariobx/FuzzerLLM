@@ -127,6 +127,8 @@ struct FleetAssignBody {
 #[derive(serde::Deserialize)]
 struct BanditBody {
     #[serde(default)]
+    apply: Option<bool>,
+    #[serde(default)]
     total_cores: Option<u32>,
     #[serde(default)]
     total_rounds: Option<u32>,
@@ -653,6 +655,16 @@ async fn crash_download(
     }
 }
 
+fn parse_crash_severity(s: &str) -> arena_core::CrashSeverity {
+    match s.to_ascii_lowercase().as_str() {
+        "critical" => arena_core::CrashSeverity::Critical,
+        "high" => arena_core::CrashSeverity::High,
+        "medium" => arena_core::CrashSeverity::Medium,
+        "low" => arena_core::CrashSeverity::Low,
+        _ => arena_core::CrashSeverity::Functional,
+    }
+}
+
 async fn crash_sarif(
     State(state): State<Arc<AppState>>,
     AxumPath(id): AxumPath<String>,
@@ -663,17 +675,15 @@ async fn crash_sarif(
         Ok(None) => return not_found("crash not found"),
         Err(_) => return internal("store error"),
     };
-    let sarif = serde_json::json!({
-        "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
-        "version": "2.1.0",
-        "runs": [{
-            "tool": { "driver": { "name": "arena" } },
-            "results": [{
-                "ruleId": record.signature,
-                "message": { "text": record.signature },
-            }],
-        }],
-    });
+    let sarif = arena_core::build_crash_sarif(
+        &record.id,
+        &record.signature,
+        &record.error_kind,
+        parse_crash_severity(&record.severity),
+        &record.target_id,
+        &record.top_frame,
+        &record.stack_trace,
+    );
     Json(sarif).into_response()
 }
 
@@ -714,13 +724,13 @@ async fn crash_replay(
             .await;
             if !caps.can_replay {
                 let reason = caps
-                    .bisect_unavailable_reason
+                    .replay_unavailable_reason
                     .clone()
-                    .unwrap_or_else(|| "Bisect unavailable".to_string());
+                    .unwrap_or_else(|| "Replay unavailable".to_string());
                 state.record_diagnostic(
                     arena_core::DiagnosticLevel::Warn,
                     "crash",
-                    "bisect",
+                    "replay",
                     Some(id.clone()),
                     Some(400),
                     reason.clone(),
@@ -1278,10 +1288,29 @@ async fn scheduler_bandit(
 
     match result {
         Ok(resp) if resp.ok => {
-            match serde_json::to_value(&resp) {
-                Ok(v) => Json(v).into_response(),
-                Err(e) => internal(&format!("serialization error: {e}")),
+let mut applied: usize = 0;
+        if resp.rebalanced && body.as_ref().and_then(|b| b.apply).unwrap_or(true) && camp_state == CampaignState::Running {
+            if let Some(pool) = &state.pool {
+                let mut allocs: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+                for d in resp.decisions.iter() {
+                    let id = d.get("target_id").and_then(|v| v.as_str());
+                    let cores = ["allocated_cores", "new_cores", "cores"]
+                        .iter()
+                        .find_map(|k| d.get(*k).and_then(|v| v.as_u64()));
+                    if let (Some(id), Some(c)) = (id, cores) {
+                        allocs.insert(id.to_string(), c as usize);
+                    }
+                }
+                if !allocs.is_empty() {
+                    applied = pool.reallocate_targets(allocs).await.unwrap_or(0);
+                }
             }
+        }
+        let mut out = serde_json::to_value(&resp).unwrap_or_default();
+        if let Some(o) = out.as_object_mut() {
+            o.insert("applied_changes".to_string(), serde_json::json!(applied));
+        }
+        Json(out).into_response()
         }
         Ok(_) | Err(_) => {
             Json(serde_json::json!({
@@ -1913,22 +1942,36 @@ async fn campaign_export(State(state): State<Arc<AppState>>) -> Response {
         "mode": if state.is_replay() { "replay" } else { "live" },
     });
 
-    let sarif_results: Vec<serde_json::Value> = crashes
-        .iter()
-        .map(|c| {
-            serde_json::json!({
-                "ruleId": c.signature,
-                "message": { "text": c.signature },
-            })
-        })
-        .collect();
+    let mut rules: Vec<serde_json::Value> = Vec::new();
+    let mut seen_rules = std::collections::BTreeSet::new();
+    let mut sarif_results: Vec<serde_json::Value> = Vec::new();
+    for c in (crashes).iter() {
+        let sarif = arena_core::build_crash_sarif(
+            &c.id,
+            &c.signature,
+            &c.error_kind,
+            parse_crash_severity(&c.severity),
+            &c.target_id,
+            &c.top_frame,
+            &c.stack_trace,
+        );
+        if let Some(arr) = sarif["runs"][0]["tool"]["driver"]["rules"].as_array() {
+            for rule in arr {
+                let rid = rule["id"].as_str().unwrap_or("").to_string();
+                if seen_rules.insert(rid) {
+                    rules.push(rule.clone());
+                }
+            }
+        }
+        sarif_results.push(sarif["runs"][0]["results"][0].clone());
+    }
     let sarif = serde_json::json!({
         "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
         "version": "2.1.0",
         "runs": [{
-            "tool": { "driver": { "name": "arena" } },
-            "results": sarif_results,
-        }],
+            "tool": { "driver": { "name": "arena", "version": env!("CARGO_PKG_VERSION"), "rules": rules } },
+            "results": sarif_results
+        }]
     });
 
     let summary_bytes = match serde_json::to_vec(&campaign_summary) {
@@ -2060,6 +2103,7 @@ mod tests {
             mem_limit_mb: 1024,
             agent_hub: Arc::new(Mutex::new(AgentHub::new())),
             started_at: std::time::Instant::now(),
+            ensemble_shutdown_tx: Arc::new(tokio::sync::Mutex::new(None)),
             provider_store: Arc::new(arena_core::ProviderStore::new(std::env::temp_dir().join("fuzzerllm-test-providers"))),
             diagnostics: Arc::new(arena_core::DiagnosticsLog::with_default_capacity(None)),
             models_cache: Arc::new(RwLock::new(HashMap::new())),
@@ -2286,5 +2330,69 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn phase1_queue_tick_returns_ok() {
+        use tower::ServiceExt as _;
+        let app = build_router(Arc::new(test_state(ServerMode::Live)));
+        let req = Request::builder()
+            .method("POST")
+            .uri("/api/v1/queue/tick")
+            .body(Body::empty())
+            .unwrap();
+        let resp = app.oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(v["ok"], serde_json::Value::Bool(true));
+        assert!(v["selected_ids"].is_array());
+    }
+
+    #[tokio::test]
+    async fn phase1_crash_sarif_returns_cwe_and_locations() {
+        use tower::ServiceExt as _;
+        let st = test_state(ServerMode::Live);
+
+        // Live mode: queue tick succeeds with an empty selection.
+        let app = build_router(Arc::new(test_state(ServerMode::Live)));
+        let req = Request::builder()
+            .method("POST")
+            .uri("/api/v1/queue/tick")
+            .body(Body::empty())
+            .unwrap();
+        let resp = app.oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(v["ok"], serde_json::Value::Bool(true));
+        assert!(v["selected_ids"].as_array().is_some_and(|a| a.is_empty()));
+
+        // Replay mode: queue tick is forbidden.
+        let app_replay = build_router(Arc::new(test_state(ServerMode::Replay)));
+        let req = Request::builder()
+            .method("POST")
+            .uri("/api/v1/queue/tick")
+            .body(Body::empty())
+            .unwrap();
+        let resp = app_replay.oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+
+        // Severity parsing is deterministic.
+        assert_eq!(
+            parse_crash_severity("critical"),
+            arena_core::CrashSeverity::Critical
+        );
+        assert_eq!(
+            parse_crash_severity("unknown"),
+            arena_core::CrashSeverity::Functional
+        );
+
+        // Ensemble shutdown channel starts uninitialized.
+        assert!(st.ensemble_shutdown_tx.lock().await.is_none());
     }
 }

@@ -19,7 +19,7 @@ impl FuzzEngineAdapter for SwiftFuzzAdapter {
         &self,
         target: &TargetSpec,
         lane: &LaneSpec,
-        _cfg: &BwrapConfig,
+        cfg: &BwrapConfig,
         duration_secs: u64,
     ) -> Result<EngineInvocation, crate::sandbox::RunnerError> {
         // Determine the binary to run.
@@ -32,27 +32,47 @@ impl FuzzEngineAdapter for SwiftFuzzAdapter {
                 crate::sandbox::RunnerError::ToolchainUnavailable("swiftc/binary".to_string())
             })?;
 
-        let mut argv = vec![binary_path.to_string_lossy().to_string()];
+        let mut extra_ro_binds: Vec<(std::path::PathBuf, std::path::PathBuf)> = Vec::new();
+        extra_ro_binds.push((
+            binary_path.clone(),
+            std::path::PathBuf::from("/work/fuzzer_bin"),
+        ));
 
         // Standard libFuzzer arguments for Swift/C++ targets.
-        argv.push("/corpus".to_string());
-        argv.push("-artifact_prefix=/crashes/".to_string());
-        argv.push(format!("-max_total_time={}", duration_secs));
+        let mut argv = vec![
+            "/work/fuzzer_bin".to_string(),
+            "/corpus".to_string(),
+            "-artifact_prefix=/crashes/".to_string(),
+            format!("-rss_limit_mb={}", cfg.limits.mem_limit_mb),
+            "-print_final_stats=1".to_string(),
+            "-detect_leaks=0".to_string(),
+        ];
+
+        if duration_secs > 0 {
+            argv.push(format!("-max_total_time={}", duration_secs));
+        }
 
         // If a dictionary is provided, map it to a known location in the sandbox.
         if let Some(dict_path) = &target.dict_path {
-            argv.push(format!("-dict={}", dict_path.to_string_lossy()));
+            extra_ro_binds.push((
+                dict_path.clone(),
+                std::path::PathBuf::from("/work/fuzz.dict"),
+            ));
+            argv.push("-dict=/work/fuzz.dict".to_string());
         }
 
         // Add extra arguments from the lane specification.
-        for arg in &lane.extra_args {
-            argv.push(arg.clone());
-        }
+        argv.extend(lane.extra_args.iter().cloned());
+
+        let extra_env = vec![(
+            "ASAN_OPTIONS".to_string(),
+            "detect_leaks=0:symbolize=1:abort_on_error=1".to_string(),
+        )];
 
         Ok(EngineInvocation {
             inner_argv: argv,
-            extra_env: vec![],
-            extra_ro_binds: vec![],
+            extra_env,
+            extra_ro_binds,
             afl_stats_path: None,
         })
     }
@@ -60,7 +80,7 @@ impl FuzzEngineAdapter for SwiftFuzzAdapter {
     fn parse_log_line(
         &self,
         line: &str,
-        _state: &mut WorkerTelemetry,
+        state: &mut WorkerTelemetry,
     ) -> Option<EngineEvent> {
         // Check for common Swift/LLVM crash indicators.
         if line.contains("Fatal error:")
@@ -83,7 +103,12 @@ impl FuzzEngineAdapter for SwiftFuzzAdapter {
             return Some(EngineEvent::Timeout);
         }
 
-        // Check for libFuzzer metrics updates.
+        // Delegate remaining lines to the shared libFuzzer parser.
+        if let Some(ev) = crate::engines::libfuzzer::parse_libfuzzer_line(line, state) {
+            return Some(ev);
+        }
+
+        // Fallback: libFuzzer metrics updates.
         // Example: "#1+2 pulse: cov: 100 ft: 50 corp: 10/1234 exec/s: 100"
         if line.starts_with('#') && line.contains("exec/s:") {
             return Some(EngineEvent::MetricsUpdated);
@@ -144,8 +169,13 @@ mod tests {
             .build_command(&target, &lane, &cfg, 60)
             .expect("should build command");
 
-        assert_eq!(invocation.inner_argv[0], "/tmp/fuzz_bin");
+        assert_eq!(invocation.inner_argv[0], "/work/fuzzer_bin");
+        assert!(invocation.inner_argv.contains(&"-detect_leaks=0".to_string()));
         assert!(invocation.inner_argv.contains(&"-max_total_time=60".to_string()));
+        assert!(invocation.extra_ro_binds.contains(&(
+            PathBuf::from("/tmp/fuzz_bin"),
+            PathBuf::from("/work/fuzzer_bin"),
+        )));
     }
 
     #[test]
@@ -186,6 +216,18 @@ mod tests {
             .parse_log_line("#1+2 pulse: cov: 100 ft: 50 corp: 10/1234 exec/s: 100", &mut telemetry);
 
         assert_eq!(event, Some(EngineEvent::MetricsUpdated));
+    }
+
+    #[test]
+    fn updates_telemetry_from_libfuzzer_line() {
+        let adapter = SwiftFuzzAdapter;
+        let mut telemetry = WorkerTelemetry::default();
+        let line = "#1000\tNEW    cov: 77 ft: 190 corp: 5/256b lim: 4096 exec/s: 500 rss: 64Mb";
+        let event = adapter.parse_log_line(line, &mut telemetry);
+
+        assert_eq!(event, Some(EngineEvent::MetricsUpdated));
+        assert_eq!(telemetry.cov_edges, 77);
+        assert_eq!(telemetry.execs_per_sec, 500.0);
     }
 
     #[test]

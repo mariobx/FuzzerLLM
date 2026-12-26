@@ -60,12 +60,14 @@ pub async fn check_crash_capabilities(
         }
     };
 
-    let bisect_reason: Option<String> =
-        if target.language != Language::C && target.language != Language::Cpp {
-            Some(format!(
-                "Automated git bisect currently supports C/C++ targets in a git repository; this target is {}",
-                target.language.as_str()
-            ))
+    let bisect_reason: Option<String> = if !matches!(
+        target.language,
+        Language::C | Language::Cpp | Language::Rust | Language::Python
+    ) {
+        Some(format!(
+            "Automated git bisect supports C, C++, Rust, and Python targets in a git repository; this target is {}",
+            target.language.as_str()
+        ))
         } else if let Some(reason) = git_rejection(source_root).await {
             Some(reason)
         } else if !artifact_ok {

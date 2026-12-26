@@ -51,6 +51,89 @@ impl Default for PoolConfig {
     }
 }
 
+
+fn newest_afl_crash(dir: &Path) -> Option<PathBuf> {
+    let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
+    for entry in std::fs::read_dir(dir).ok()?.flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with("README") || !path.is_file() {
+            continue;
+        }
+        let mtime = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .unwrap_or(std::time::UNIX_EPOCH);
+        let newer = match &best {
+            Some((t, _)) => mtime > *t,
+            None => true,
+        };
+        if newer {
+            best = Some((mtime, path));
+        }
+    }
+    best.map(|(_, p)| p)
+}
+
+static REALLOC_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn unique_worker_id(target_id: &str, lane_id: &str) -> String {
+    let seq = REALLOC_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    format!("{target_id}-{lane_id}-r{nanos}-{seq}")
+}
+
+/// Computes per-target signed worker deltas. Each target is floored at 1 when
+/// `max_total` permits, and the total is trimmed down to `max_total` if needed.
+pub fn compute_reallocation_plan(
+    current: &HashMap<String, usize>,
+    desired: &HashMap<String, usize>,
+    max_total: usize,
+) -> HashMap<String, isize> {
+    let floor = if max_total >= desired.len() { 1 } else { 0 };
+    let mut clamped: HashMap<String, usize> = desired
+        .iter()
+        .map(|(k, v)| (k.clone(), (*v).max(floor)))
+        .collect();
+    let total: usize = clamped.values().sum();
+    if total > max_total && total > 0 {
+        let scale = max_total as f64 / total as f64;
+        let mut assigned = 0usize;
+        for v in clamped.values_mut() {
+            let scaled = ((*v as f64) * scale).floor() as usize;
+            *v = scaled.max(floor);
+            assigned += *v;
+        }
+        while assigned > max_total {
+            let top = clamped
+                .iter()
+                .filter(|(_, v)| **v > floor)
+                .max_by_key(|(_, v)| **v)
+                .map(|(k, _)| k.clone());
+            match top {
+                Some(k) => {
+                    if let Some(v) = clamped.get_mut(&k) {
+                        *v -= 1;
+                    }
+                    assigned -= 1;
+                }
+                None => break,
+            }
+        }
+    }
+    clamped
+        .into_iter()
+        .map(|(k, v)| {
+            let cur = current.get(&k).copied().unwrap_or(0) as isize;
+            let delta = v as isize - cur;
+            (k, delta)
+        })
+        .collect()
+}
+
 struct ActiveWorker {
     #[allow(dead_code)]
     worker_id: String,
@@ -262,6 +345,67 @@ impl WorkerPool {
             }
         }
         Ok(())
+    }
+
+    pub async fn reallocate_targets(
+        &self,
+        allocations: HashMap<String, usize>,
+    ) -> Result<usize, RunnerError> {
+        if !matches!(self.current_state().await, CampaignState::Running) {
+            return Ok(0);
+        }
+        let mut current_counts: HashMap<String, usize> = HashMap::new();
+        {
+            let guard = self.workers.lock().await;
+            for w in guard.values() {
+                *current_counts.entry(w.target_id.clone()).or_default() += 1;
+            }
+        }
+        let max_total = (*self.target_concurrency.lock().await)
+            .max(self.config.default_workers)
+            .max(1);
+        let plan = compute_reallocation_plan(&current_counts, &allocations, max_total);
+        let mut changes: usize = 0;
+
+        for (tid, delta) in &plan {
+            if *delta >= 0 {
+                continue;
+            }
+            let want = (-*delta) as usize;
+            let victims: Vec<String> = {
+                let guard = self.workers.lock().await;
+                guard
+                    .iter()
+                    .filter(|(_, w)| w.target_id == *tid)
+                    .map(|(id, _)| id.clone())
+                    .take(want)
+                    .collect()
+            };
+            for wid in victims {
+                self.kill_worker(&wid).await;
+                changes += 1;
+            }
+        }
+
+        for (tid, delta) in &plan {
+            if *delta <= 0 {
+                continue;
+            }
+            let Some(target) = self.manifest.targets.iter().find(|t| t.id == *tid) else {
+                continue;
+            };
+            let lanes = target.effective_lanes();
+            if lanes.is_empty() {
+                continue;
+            }
+            for i in 0..(*delta as usize) {
+                let lane = &lanes[i % lanes.len()];
+                let worker_id = unique_worker_id(tid, &lane.id);
+                self.spawn_worker(tid.clone(), lane.clone(), worker_id).await?;
+                changes += 1;
+            }
+        }
+        Ok(changes)
     }
 
     pub async fn stop_all(&self) -> Result<(), RunnerError> {
@@ -516,6 +660,8 @@ async fn run_worker_loop(
             return;
         }
     };
+    let afl_stats_path = inv.afl_stats_path.clone();
+    let afl_crashes_dir = scratch_dir.join("afl-out").join("default").join("crashes");
     bwrap_config.extra_ro_binds.extend(inv.extra_ro_binds);
     bwrap_config.extra_env.extend(inv.extra_env);
     let argv = match build_bwrap_argv(&bwrap_config, &inv.inner_argv) {
@@ -576,6 +722,11 @@ async fn run_worker_loop(
     let crash_artifact = Arc::new(Mutex::new(None::<(Option<PathBuf>, String)>));
 
     let telemetry_task = tokio::spawn({
+        let afl_stats_path = afl_stats_path.clone();
+        let afl_crashes_dir = afl_crashes_dir.clone();
+        let target_id = target_id.clone();
+        let lane_id = lane.id.clone();
+        let mut last_afl_crashes: u64 = 0;
         let telemetry = telemetry.clone();
         let event_tx = event_tx.clone();
         let workers = ctx.workers.clone();
@@ -596,6 +747,24 @@ async fn run_worker_loop(
                 {
                     if let Some(w) = workers.lock().await.get_mut(&worker_id) {
                         w.state = WorkerState::Running;
+                    }
+                }
+                if let Some(ref stats_p) = afl_stats_path {
+                    let new_crashes = {
+                        let mut telem = telemetry.lock().await;
+                        crate::engines::aflpp::poll_fuzzer_stats_file(stats_p, &mut telem)
+                    };
+                    if let Some(crashes) = new_crashes.filter(|c| *c > last_afl_crashes) {
+                        last_afl_crashes = crashes;
+                        let _ = event_tx
+                            .send(RunnerOutputEvent::CrashArtifact {
+                                worker_id: worker_id.clone(),
+                                target_id: target_id.clone(),
+                                lane_id: lane_id.clone(),
+                                artifact_path: newest_afl_crash(&afl_crashes_dir),
+                                log_tail: format!("AFL++ saved_crashes={crashes}"),
+                            })
+                            .await;
                     }
                 }
                 let snap = telemetry.lock().await.clone();
@@ -894,7 +1063,26 @@ fn sanitize_id(id: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::make_worker_id;
+#[test]
+fn test_compute_reallocation_plan_respects_floor_and_cap() {
+    let mut current: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    current.insert("a".to_string(), 2);
+    current.insert("b".to_string(), 2);
+    let mut desired: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    desired.insert("a".to_string(), 0);
+    desired.insert("b".to_string(), 10);
+    // Floor: a is raised to 1; cap: b is trimmed so total stays at 4.
+    let plan = compute_reallocation_plan(&current, &desired, 4);
+    assert_eq!(plan["a"], -1);
+    assert_eq!(plan["b"], 1);
+    assert_eq!(plan.values().sum::<isize>(), 0);
+    // Cap below floor count disables the floor.
+    let empty: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let p2 = compute_reallocation_plan(&empty, &desired, 1);
+    assert_eq!(p2["a"], 0);
+    assert_eq!(p2["b"], 1);
+}
+    use super::{compute_reallocation_plan, make_worker_id};
 
     #[test]
     fn test_make_worker_id_unique_across_replicas() {

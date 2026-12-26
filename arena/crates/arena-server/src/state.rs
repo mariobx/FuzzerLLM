@@ -74,6 +74,7 @@ pub struct AppState {
     pub mem_limit_mb: u64,
     pub agent_hub: Arc<Mutex<crate::hub_agents::AgentHub>>,
     pub started_at: std::time::Instant,
+    pub ensemble_shutdown_tx: Arc<Mutex<Option<tokio::sync::oneshot::Sender<()>>>>,
 }
 
 impl AppState {

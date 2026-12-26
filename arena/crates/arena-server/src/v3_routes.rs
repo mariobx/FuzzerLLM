@@ -655,6 +655,10 @@ pub fn static_seed_coverage_report(
             coverage_pct: 0.0,
             blocker_count: 0,
             lines: Vec::new(),
+            branches_covered: 0,
+            branches_total: 0,
+            branch_coverage_pct: 0.0,
+            partial_branches: Vec::new(),
         });
     }
 

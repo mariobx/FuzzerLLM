@@ -467,91 +467,250 @@ pub async fn bisect_c_target_in_bwrap(
     crash_artifact: &Path,
     limits: &SandboxLimits,
 ) -> Result<BisectReport, RunnerError> {
+    let _ = (lane, limits);
     let bwrap_bin = check_bwrap_available()?;
+    let crash_bytes = std::fs::read(crash_artifact)?;
+    let source_root_owned = source_root.to_path_buf();
+    let target_owned = target.clone();
 
-    let test_commit_fn = |wt: PathBuf| {
-        let bwrap_bin = bwrap_bin.clone();
-        let target = target.clone();
-        let _lane = lane.clone();
-        let crash_artifact = crash_artifact.to_path_buf();
-        let limits = limits.clone();
-        async move {
-            let cfg = BwrapConfig {
-                source_root_ro: wt.clone(),
-                work_dir_rw: wt.clone(),
-                corpus_dir_rw: wt.clone(),
-                crash_dir_rw: wt.clone(),
-                limits: limits.clone(),
-                extra_ro_binds: vec![],
-                extra_env: vec![],
-            };
+    struct BwrapSpec<'a> {
+        wt: &'a Path,
+        extra_ro_binds: Vec<(PathBuf, String)>,
+        env: Vec<(String, String)>,
+    }
 
-            let cargo_bin = match crate::sandbox::find_binary("cargo") {
-                Some(p) => p,
-                None => {
-                    return Err(RunnerError::ToolchainUnavailable(
-                        "cargo not found for C target compilation".to_string(),
-                    ))
-                }
-            };
-
-            let cargo_inner = vec![
-                cargo_bin.to_string_lossy().to_string(),
-                "build".to_string(),
-                "--release".to_string(),
-            ];
-            let cargo_argv = build_bwrap_argv(&cfg, &cargo_inner)?;
-            let cargo_out = tokio::time::timeout(
-                std::time::Duration::from_secs(ATTEMPT_TIMEOUT_SECS),
-                Command::new(&bwrap_bin)
-                    .args(&cargo_argv)
-                    .kill_on_drop(true)
-                    .output(),
-            )
-            .await;
-            let cargo_out = match cargo_out {
-                Ok(Ok(o)) => o,
-                Ok(Err(e)) => return Err(RunnerError::from(e)),
-                Err(_elapsed) => {
-                    return Err(RunnerError::ProcessFailed(format!(
-                        "cargo build timed out after {}s",
-                        ATTEMPT_TIMEOUT_SECS
-                    )))
-                }
-            };
-            if !cargo_out.status.success() {
-                return Ok(false);
+    async fn run_in_bwrap(
+        bwrap_bin: &Path,
+        spec: &BwrapSpec<'_>,
+        program: &str,
+        program_args: &[String],
+        secs: u64,
+    ) -> Result<std::process::Output, RunnerError> {
+        let mut args: Vec<String> = vec![
+            "--die-with-parent".into(),
+            "--unshare-net".into(),
+            "--unshare-pid".into(),
+        ];
+        for d in ["/usr", "/lib", "/lib64", "/bin", "/etc"] {
+            if Path::new(d).exists() {
+                args.push("--ro-bind".into());
+                args.push(d.into());
+                args.push(d.into());
             }
+        }
+        for extra in ["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"] {
+            args.push(extra.into());
+        }
+        args.push("--bind".into());
+        args.push(spec.wt.display().to_string());
+        args.push("/work".into());
+        args.push("--chdir".into());
+        args.push("/work".into());
+        for (src, dst) in &spec.extra_ro_binds {
+            args.push("--ro-bind".into());
+            args.push(src.display().to_string());
+            args.push(dst.clone());
+        }
+        for (k, v) in &spec.env {
+            args.push("--setenv".into());
+            args.push(k.clone());
+            args.push(v.clone());
+        }
+        args.push("--".into());
+        args.push(program.into());
+        args.extend(program_args.iter().cloned());
 
-            let bin_rel = Path::new("/work/target/release/");
-            let binary_name = target.id.replace(|c: char| !c.is_ascii_alphanumeric(), "_");
-            let input_rel = Path::new("/work/crash_input");
+        let fut = Command::new(bwrap_bin)
+            .args(&args)
+            .kill_on_drop(true)
+            .output();
+        match tokio::time::timeout(std::time::Duration::from_secs(secs), fut).await {
+            Ok(Ok(out)) => Ok(out),
+            Ok(Err(e)) => Err(RunnerError::from(e)),
+            Err(_) => Err(RunnerError::ProcessFailed(
+                "bwrap command timed out".to_string(),
+            )),
+        }
+    }
 
-            std::fs::write(wt.join("crash_input"), std::fs::read(&crash_artifact)?)?;
-
-            let inner = vec![
-                bin_rel.join(&binary_name).to_string_lossy().to_string(),
-                input_rel.to_string_lossy().to_string(),
-            ];
-
-            let argv = build_bwrap_argv(&cfg, &inner)?;
-            let out = tokio::time::timeout(
-                std::time::Duration::from_secs(ATTEMPT_TIMEOUT_SECS),
-                Command::new(&bwrap_bin).args(&argv).kill_on_drop(true).output(),
-            )
-            .await;
-            let out = match out {
-                Ok(Ok(o)) => o,
-                Ok(Err(e)) => return Err(RunnerError::from(e)),
-                Err(_elapsed) => {
-                    return Err(RunnerError::ProcessFailed(format!(
-                        "target run timed out after {}s",
-                        ATTEMPT_TIMEOUT_SECS
-                    )))
-                }
+    let test_commit_fn = move |wt: PathBuf| {
+        let crash_bytes = crash_bytes.clone();
+        let source_root_owned = source_root_owned.clone();
+        let target_owned = target_owned.clone();
+        let bwrap_bin = bwrap_bin.clone();
+        async move {
+            std::fs::write(wt.join("crash_input"), &crash_bytes)?;
+            let mut spec = BwrapSpec {
+                wt: &wt,
+                extra_ro_binds: Vec::new(),
+                env: Vec::new(),
             };
+            let rel_harness = target_owned
+                .harness_path
+                .strip_prefix(&source_root_owned)
+                .map(|p| p.to_path_buf())
+                .unwrap_or_else(|_| PathBuf::from(&target_owned.harness_path));
 
-            Ok(!out.status.success())
+            match target_owned.language {
+                arena_core::manifest::Language::Python => {
+                    let harness = if wt.join(&rel_harness).exists() {
+                        "/work/".to_string() + &rel_harness.to_string_lossy()
+                    } else {
+                        spec.extra_ro_binds.push((
+                            PathBuf::from(&target_owned.harness_path),
+                            "/work/fuzz_harness.py".to_string(),
+                        ));
+                        "/work/fuzz_harness.py".to_string()
+                    };
+                    let py = match crate::engines::atheris::discover_venv_python(&wt)
+                        .or_else(|| crate::engines::atheris::discover_venv_python(&source_root_owned))
+                    {
+                        Some((venv_root, rel_py)) => {
+                            spec.extra_ro_binds.push((
+                                venv_root.clone(),
+                                venv_root.display().to_string(),
+                            ));
+                            venv_root.join(rel_py).display().to_string()
+                        }
+                        None => "python3".to_string(),
+                    };
+                    let script = "import runpy, sys\n\
+                        runpy.run_path(sys.argv[1], run_name='__main__')\n\
+                        data = open('/work/crash_input','rb').read()\n\
+                        g = globals()\n\
+                        try:\n\
+                        \x20   fn = g.get('TestOneInput') or g.get('test_one_input') or g.get('fuzz')\n\
+                        \x20   if fn is None:\n\
+                        \x20       ns = runpy.run_path(sys.argv[1], run_name='__main__')\n\
+                        \x20       fn = ns.get('TestOneInput') or ns.get('test_one_input') or ns.get('fuzz')\n\
+                        \x20   if fn is None:\n\
+                        \x20       sys.exit(1)\n\
+                        \x20   fn(data)\n\
+                        except BaseException:\n\
+                        \x20   sys.exit(1)\n\
+                        sys.exit(0)\n";
+                    let out = run_in_bwrap(
+                        &bwrap_bin,
+                        &spec,
+                        &py,
+                        &["-c".to_string(), script.to_string(), harness],
+                        ATTEMPT_TIMEOUT_SECS,
+                    )
+                    .await?;
+                    Ok(!out.status.success())
+                }
+                arena_core::manifest::Language::C | arena_core::manifest::Language::Cpp => {
+                    let is_cpp =
+                        matches!(target_owned.language, arena_core::manifest::Language::Cpp);
+                    let compiler = if is_cpp { "clang++" } else { "clang" };
+                    let harness_dst = if is_cpp { "/work/harness.cpp" } else { "/work/harness.c" };
+                    let harness = if wt.join(&rel_harness).exists() {
+                        "/work/".to_string() + &rel_harness.to_string_lossy()
+                    } else {
+                        spec.extra_ro_binds.push((
+                            PathBuf::from(&target_owned.harness_path),
+                            harness_dst.to_string(),
+                        ));
+                        harness_dst.to_string()
+                    };
+                    let mut c_args: Vec<String> = vec![
+                        "-g".into(),
+                        "-O1".into(),
+                        "-fsanitize=fuzzer,address".into(),
+                        "-o".into(),
+                        "/work/bisect_bin".into(),
+                        harness,
+                    ];
+                    for sf in &target_owned.source_files {
+                        let rel = sf
+                            .strip_prefix(&source_root_owned)
+                            .map(|p| p.to_path_buf())
+                            .unwrap_or_else(|_| PathBuf::from(sf));
+                        let ext = rel.extension().and_then(|e| e.to_str()).unwrap_or("");
+                        if matches!(ext, "c" | "cc" | "cpp") && wt.join(&rel).exists() {
+                            c_args.push("/work/".to_string() + &rel.to_string_lossy());
+                        }
+                    }
+                    let compiled = run_in_bwrap(&bwrap_bin, &spec, compiler, &c_args, 60).await?;
+                    if !compiled.status.success() {
+                        return Ok(false);
+                    }
+                    spec.env
+                        .push(("ASAN_OPTIONS".to_string(), "detect_leaks=0".to_string()));
+                    let out = run_in_bwrap(
+                        &bwrap_bin,
+                        &spec,
+                        "/work/bisect_bin",
+                        &[
+                            "/work/crash_input".to_string(),
+                            "-detect_leaks=0".to_string(),
+                        ],
+                        ATTEMPT_TIMEOUT_SECS,
+                    )
+                    .await?;
+                    Ok(!out.status.success())
+                }
+                _ => {
+                    let build_ok = run_in_bwrap(
+                        &bwrap_bin,
+                        &spec,
+                        "cargo",
+                        &[
+                            "build".to_string(),
+                            "--release".to_string(),
+                            "--offline".to_string(),
+                        ],
+                        60,
+                    )
+                    .await?;
+                    if !build_ok.status.success() {
+                        return Ok(false);
+                    }
+                    let rel_dir = wt.join("target/release");
+                    let sanitized: String = target_owned
+                        .id
+                        .chars()
+                        .map(|c| if c.is_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
+                        .collect();
+                    let mut candidates: Vec<String> = Vec::new();
+                    if let Ok(rd) = std::fs::read_dir(&rel_dir) {
+                        for entry in rd.flatten() {
+                            let p = entry.path();
+                            if !p.is_file() {
+                                continue;
+                            }
+                            let name = match p.file_name().and_then(|n| n.to_str()) {
+                                Some(n) => n.to_string(),
+                                None => continue,
+                            };
+                            if p.extension().is_none() {
+                                candidates.push(name);
+                            }
+                        }
+                    }
+                    let bin_name = if let Some(n) = candidates.iter().find(|n| **n == sanitized) {
+                        n.clone()
+                    } else if let Some(n) =
+                        candidates.iter().find(|n| n.to_lowercase().starts_with(&sanitized.to_lowercase()))
+                    {
+                        n.clone()
+                    } else if let Some(n) = candidates.first() {
+                        n.clone()
+                    } else {
+                        return Ok(false);
+                    };
+                    let bin_in_work = format!("/work/target/release/{}", bin_name);
+                    let out = run_in_bwrap(
+                        &bwrap_bin,
+                        &spec,
+                        &bin_in_work,
+                        &["/work/crash_input".to_string()],
+                        ATTEMPT_TIMEOUT_SECS,
+                    )
+                    .await?;
+                    Ok(!out.status.success())
+                }
+            }
         }
     };
 

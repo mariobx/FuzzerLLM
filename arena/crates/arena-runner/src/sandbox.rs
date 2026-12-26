@@ -115,7 +115,6 @@ fn is_secret_env_key(key: &str) -> bool {
         "AFL_",
         "GO",
         "PYTHON",
-        "NODE_",
         "RUST",
     ];
 
@@ -126,6 +125,34 @@ fn is_secret_env_key(key: &str) -> bool {
 
     let has_safe_prefix = safe_prefixes.iter().any(|p| upper.starts_with(p));
     !has_safe_prefix
+}
+
+pub fn wrap_with_prlimit(limits: &SandboxLimits, extra_env: &[(String, String)], inner_argv: &[String]) -> Vec<String> {
+    if find_binary("prlimit").is_none() || inner_argv.is_empty() {
+        return inner_argv.to_vec();
+    }
+    let is_vm_heavy = extra_env
+        .iter()
+        .any(|(k, _)| k == "ASAN_OPTIONS" || k == "MSAN_OPTIONS" || k == "TSAN_OPTIONS")
+        || inner_argv[0].ends_with("java")
+        || inner_argv[0].ends_with("node")
+        || inner_argv[0].ends_with("fuzzer_bin")
+        || inner_argv[0].contains("asan");
+    let nproc = (limits.cpu_threads.max(1) * 64).clamp(64, 512);
+    let mut wrapped = vec![
+        "prlimit".to_string(),
+        format!("--nproc={nproc}"),
+        "--fsize=268435456".to_string(),
+    ];
+    if limits.timeout_secs > 0 {
+        wrapped.push(format!("--cpu={}", limits.timeout_secs));
+    }
+    if limits.mem_limit_mb > 0 && !is_vm_heavy {
+        wrapped.push(format!("--as={}", limits.mem_limit_mb.saturating_mul(1024 * 1024)));
+    }
+    wrapped.push("--".to_string());
+    wrapped.extend(inner_argv.iter().cloned());
+    wrapped
 }
 
 pub fn build_bwrap_argv(cfg: &BwrapConfig, inner_argv: &[String]) -> Result<Vec<String>, RunnerError> {
@@ -238,8 +265,9 @@ pub fn build_bwrap_argv(cfg: &BwrapConfig, inner_argv: &[String]) -> Result<Vec<
 
     // Separator and inner command
     argv.push("--".to_string());
-    for arg in inner_argv {
-        argv.push(arg.clone());
+    let wrapped = wrap_with_prlimit(&cfg.limits, &cfg.extra_env, inner_argv);
+    for arg in wrapped {
+        argv.push(arg);
     }
 
     Ok(argv)
@@ -469,5 +497,45 @@ mod tests {
         let _ = std::fs::remove_dir_all(&work_dir);
         let _ = std::fs::remove_dir_all(&corpus_dir);
         let _ = std::fs::remove_dir_all(&crash_dir);
+    }
+
+    #[test]
+    fn test_prlimit_skips_as_for_asan() {
+        let mut cfg = make_test_config();
+        cfg.extra_env.push(("ASAN_OPTIONS".to_string(), "detect_leaks=1".to_string()));
+        cfg.limits.mem_limit_mb = 512;
+        let inner = vec!["/bin/sh".to_string(), "-c".to_string(), "true".to_string()];
+        if find_binary("prlimit").is_some() {
+            let wrapped = wrap_with_prlimit(&cfg.limits, &cfg.extra_env, &inner);
+            let joined = wrapped.join(" ");
+            assert!(joined.contains("--nproc="), "missing --nproc=");
+            assert!(joined.contains("--fsize="), "missing --fsize=");
+            assert!(!joined.contains("--as="), "ASan must not get --as=");
+        }
+    }
+
+    #[test]
+    fn test_prlimit_applies_as_for_plain_binary() {
+        let mut cfg = make_test_config();
+        cfg.limits.mem_limit_mb = 512;
+        cfg.limits.timeout_secs = 30;
+        let inner = vec!["/bin/sh".to_string(), "-c".to_string(), "true".to_string()];
+        if find_binary("prlimit").is_some() {
+            let wrapped = wrap_with_prlimit(&cfg.limits, &cfg.extra_env, &inner);
+            let joined = wrapped.join(" ");
+            assert!(joined.contains("--as=536870912"), "missing --as=536870912");
+            assert!(joined.contains("--cpu=30"), "missing --cpu=30");
+        }
+    }
+
+    #[test]
+    fn test_node_auth_token_rejected() {
+        let inner = vec!["/bin/sh".to_string(), "-c".to_string(), "true".to_string()];
+        let mut cfg = make_test_config();
+        cfg.extra_env.push(("NODE_AUTH_TOKEN".to_string(), "npm_abc".to_string()));
+        assert!(build_bwrap_argv(&cfg, &inner).is_err(), "NODE_AUTH_TOKEN must be rejected");
+        let mut ok_cfg = make_test_config();
+        ok_cfg.extra_env.push(("NODE_ENV".to_string(), "test".to_string()));
+        assert!(build_bwrap_argv(&ok_cfg, &inner).is_ok(), "NODE_ENV must be allowed");
     }
 }

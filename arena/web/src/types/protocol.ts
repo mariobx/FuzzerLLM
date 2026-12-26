@@ -133,11 +133,23 @@ export interface LineOverlay {
   hits?: number;
 }
 
+export interface PartialBranch {
+  file: string;
+  line: number;
+  col?: number;
+  taken_count: number;
+  not_taken_count: number;
+}
+
 export interface FileCoverageSummary {
   file: string;
   covered_lines: number;
   executable_lines: number;
   coverage_pct: number;
+  branches_covered?: number;
+  branches_total?: number;
+  branch_coverage_pct?: number;
+  partial_branches?: PartialBranch[];
   blocker_count: number;
   lines?: LineOverlay[];
 }
@@ -177,6 +189,10 @@ export interface TargetCoverageReport {
   static_reachable_functions?: number;
   dynamically_hit_functions?: number;
   line_coverage_pct?: number;
+  total_branches_covered?: number;
+  total_branches?: number;
+  branch_coverage_pct?: number;
+  partial_branches?: PartialBranch[];
 }
 
 export interface SeedEntry {
@@ -478,6 +494,10 @@ export interface AllTargetsCoverageEntry {
   covered_lines: number;
   executable_lines: number;
   line_coverage_pct: number;
+  total_branches_covered?: number;
+  total_branches?: number;
+  branch_coverage_pct?: number;
+  partial_branches?: PartialBranch[];
   static_reachable_functions: number;
   dynamically_hit_functions: number;
   blocker_count: number;

@@ -57,17 +57,50 @@ class UncoveredGap:
 
 
 @dataclass
+class BranchCoveragePoint:
+    """A single branch with taken / not-taken execution counts."""
+
+    file_path: str
+    line: int
+    col: int
+    taken_count: int
+    not_taken_count: int
+
+    @property
+    def is_partial(self) -> bool:
+        """Return True when exactly one side of the branch has executed."""
+
+        return (self.taken_count > 0) != (self.not_taken_count > 0)
+
+    def to_dict(self) -> dict[str, Any]:
+        """Return a JSON-serializable representation of the branch point."""
+
+        return {
+            "file_path": self.file_path,
+            "line": self.line,
+            "col": self.col,
+            "taken_count": self.taken_count,
+            "not_taken_count": self.not_taken_count,
+            "is_partial": self.is_partial,
+        }
+
+
+@dataclass
 class LlvmCovFeedbackPlan:
     """The full coverage-gap analysis and seed-synthesis plan."""
 
-    source_file: str
-    total_executable_lines: int
-    covered_lines: int
-    line_coverage_pct: float
+    source_file: str = ""
+    total_executable_lines: int = 0
+    covered_lines: int = 0
+    line_coverage_pct: float = 0.0
     gaps: list[UncoveredGap] = field(default_factory=list)
     synthesized_seeds: list[dict[str, Any]] = field(default_factory=list)
     dictionary_tokens: list[str] = field(default_factory=list)
     llm_prompt_brief: str = ""
+    branches_covered: int = 0
+    branches_total: int = 0
+    branch_coverage_pct: float = 0.0
+    partial_branches: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         """Return a JSON-serializable representation of the plan."""
@@ -81,6 +114,10 @@ class LlvmCovFeedbackPlan:
             "synthesized_seeds": self.synthesized_seeds,
             "dictionary_tokens": self.dictionary_tokens,
             "llm_prompt_brief": self.llm_prompt_brief,
+            "branches_covered": self.branches_covered,
+            "branches_total": self.branches_total,
+            "branch_coverage_pct": round(self.branch_coverage_pct, 4),
+            "partial_branches": self.partial_branches,
         }
 
     def to_markdown(self) -> str:
@@ -180,7 +217,7 @@ def parse_llvm_cov_json(cov_json: dict[str, Any]) -> dict[str, dict[int, int]]:
             continue
         parsed: dict[int, int] = {}
         for segment in file_entry.get("segments", []):
-            if not isinstance(segment, list) or len(segment) < 3:
+            if not isinstance(segment, list) or len(segment) < 4:
                 continue
             line_no, count, has_count = segment[0], segment[2], segment[3]
             if not isinstance(line_no, int) or not isinstance(count, int):
@@ -192,6 +229,46 @@ def parse_llvm_cov_json(cov_json: dict[str, Any]) -> dict[str, dict[int, int]]:
 
     return result
 
+
+def parse_llvm_cov_branches(
+    cov_json: dict[str, Any], target_file: str | None = None
+) -> tuple[int, int, list[BranchCoveragePoint]]:
+    """Return ``(covered_sides, total_sides, partial_branches)`` from llvm-cov JSON."""
+
+    covered = 0
+    total = 0
+    partials: list[BranchCoveragePoint] = []
+    for entry in cov_json.get("data", []):
+        if not isinstance(entry, dict):
+            continue
+        for f in entry.get("files", []):
+            if not isinstance(f, dict):
+                continue
+            fp = str(f.get("filename") or f.get("file") or "")
+            if target_file is not None and fp != target_file:
+                continue
+            for b in f.get("branches", []):
+                if not isinstance(b, list) or len(b) < 6:
+                    continue
+                try:
+                    line = int(b[0] or 0)
+                    col = int(b[1] or 0)
+                    taken = int(b[4] or 0)
+                    not_taken = int(b[5] or 0)
+                except (TypeError, ValueError):
+                    continue
+                total += 2
+                covered += int(taken > 0) + int(not_taken > 0)
+                pt = BranchCoveragePoint(
+                    file_path=fp,
+                    line=line,
+                    col=col,
+                    taken_count=taken,
+                    not_taken_count=not_taken,
+                )
+                if pt.is_partial:
+                    partials.append(pt)
+    return covered, total, partials
 
 def _is_guard_line(text: str) -> bool:
     """Return ``True`` when ``text`` looks like a branch guard statement."""
@@ -259,6 +336,33 @@ def _rank_gap(gap: UncoveredGap, predicates: list[BranchPredicate]) -> float:
 
 
 def analyze_llvm_cov_gaps(
+    source_path: Path | str | dict[str, Any],
+    line_hits: dict[int, int] | None = None,
+    *,
+    max_seeds: int = 12,
+    cov_json: dict[str, Any] | None = None,
+) -> LlvmCovFeedbackPlan:
+    """Analyze line and branch coverage gaps; accepts llvm-cov JSON as first arg."""
+
+    if isinstance(source_path, dict) and line_hits is None:
+        c, t, partials = parse_llvm_cov_branches(source_path)
+        return LlvmCovFeedbackPlan(
+            branches_covered=c,
+            branches_total=t,
+            branch_coverage_pct=round(100.0 * c / t, 2) if t else 0.0,
+            partial_branches=[p.to_dict() for p in partials],
+        )
+    plan = _analyze_line_gaps(source_path, line_hits or {}, max_seeds=max_seeds)
+    if cov_json is not None:
+        c, t, partials = parse_llvm_cov_branches(cov_json)
+        plan.branches_covered = c
+        plan.branches_total = t
+        plan.branch_coverage_pct = round(100.0 * c / t, 2) if t else 0.0
+        plan.partial_branches = [p.to_dict() for p in partials]
+    return plan
+
+
+def _analyze_line_gaps(
     source_path: Path,
     line_hits: dict[int, int],
     *,

@@ -1054,6 +1054,13 @@ export function CoverageView({ targets, isReplay }: CoverageViewProps) {
           value={formatPercent(linePercent)}
           icon={<FileCode2 size={16} />}
         />
+        {(report?.total_branches ?? 0) > 0 ? (
+          <KpiTile
+            label="Branch Coverage"
+            value={formatPercent(report?.branch_coverage_pct ?? 0)}
+            icon={<Sparkles size={16} />}
+          />
+        ) : null}
         <KpiTile
           label="Open Blockers"
           value={formatCompact(blockers.length)}

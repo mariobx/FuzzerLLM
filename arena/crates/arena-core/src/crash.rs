@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! Crash trace parsing, severity classification, and hex formatting utilities.
 
 use std::fmt;
@@ -657,8 +658,238 @@ pub fn format_hex_dump(bytes: &[u8], offset: usize, length: usize) -> String {
     out
 }
 
+
+/// Map a textual error kind to a (CWE id, short description) pair.
+///
+/// Returns a fallback mapping when the error kind is not recognised.
+pub fn map_error_to_cwe(error_kind: &str) -> (&'static str, &'static str) {
+    let normalized = error_kind.trim().to_lowercase();
+    let contains = |needles: &[&str]| -> bool {
+        needles.iter().any(|needle| normalized.contains(needle))
+    };
+    if contains(&[
+        "heap-buffer-overflow",
+        "stack-buffer-overflow",
+        "global-buffer-overflow",
+        "buffer-overflow",
+    ]) {
+        return ("CWE-787", "Out-of-bounds Write");
+    }
+    if contains(&[
+        "heap-use-after-free",
+        "double-free",
+        "use-after-poison",
+        "use-after-poison",
+    ]) {
+        return ("CWE-416", "Use After Free");
+    }
+    if contains(&[
+        "null-dereference",
+        "dereferencing null",
+        "nullpointerexception",
+        "segv",
+    ]) {
+        return ("CWE-476", "NULL Pointer Dereference");
+    }
+    if contains(&[
+        "out-of-bounds",
+        "index out of bounds",
+        "index out of range",
+        "slice bounds",
+        "char_boundary",
+    ]) {
+        return ("CWE-125", "Out-of-bounds Read or Slice Indexing");
+    }
+    if contains(&[
+        "integer overflow",
+        "shift exponent",
+        "division by zero",
+    ]) {
+        return ("CWE-190", "Integer Overflow or Arithmetic Fault");
+    }
+    if contains(&["memory leak", "out-of-memory"]) {
+        return ("CWE-400", "Uncontrolled Resource Consumption");
+    }
+    if contains(&[
+        "command-injection",
+        "sql-injection",
+        "code-injection",
+    ]) {
+        return ("CWE-94", "Improper Control of Generation of Code");
+    }
+    ("CWE-20", "Improper Input Validation")
+}
+
+/// Extract a `(file, line)` location from a stack frame or stack line.
+///
+/// Recognises `file.ext:line` and `file.ext:line:col` substrings anywhere in
+/// the input, e.g. `at crates/foo/src/bar.rs:739:23` or
+/// `#0 0x123 in fn /src/a.c:42`. Returns `None` when no such location exists.
+pub fn extract_frame_location(frame: &str) -> Option<(String, u32)> {
+    let mut cursor = 0usize;
+    while cursor <= frame.len() {
+        let rest = &frame[cursor..];
+        if let Some(colon) = rest.find(':') {
+            let candidate = &rest[..colon];
+            // The location must end in a known source extension.
+            if candidate
+                .split('.')
+                .next_back()
+                .map(|ext| matches!(ext, "rs" | "c" | "cpp" | "cc" | "h" | "hpp" | "py" | "go" | "js" | "ts" | "kt" | "swift" | "java"))
+                .unwrap_or(false)
+            {
+                let rest_after = &rest[colon + 1..];
+                let first = rest_after.split(':').next().unwrap_or("");
+                if let Ok(line) = first.parse::<u32>() {
+                    if line > 0 {
+                        let clean = candidate.split_whitespace().next_back().unwrap_or(candidate).trim_start_matches('(').trim_end_matches(')');
+                        return Some((clean.to_string(), line));
+                    }
+                }
+            }
+        }
+        // Advance past the next ':' so we can scan for later locations.
+        match rest.find(':') {
+            Some(idx) => cursor += idx + 1,
+            None => break,
+        }
+    }
+    None
+}
+
+/// Build a SARIF 2.1.0 document describing a single arena crash.
+#[allow(clippy::too_many_arguments)]
+pub fn build_crash_sarif(
+    crash_id: &str,
+    signature: &str,
+    error_kind: &str,
+    severity: CrashSeverity,
+    target_id: &str,
+    top_frame: &str,
+    stack_trace: &str,
+) -> serde_json::Value {
+    let (cwe_id, cwe_desc) = map_error_to_cwe(error_kind);
+    let level = match severity {
+        CrashSeverity::Critical | CrashSeverity::High => "error",
+        CrashSeverity::Medium => "warning",
+        CrashSeverity::Low | CrashSeverity::Functional => "note",
+    };
+
+    let location = extract_frame_location(top_frame);
+    let (uri, start_line) = location.unwrap_or((format!("{}:crash", target_id), 1));
+
+    let mut thread_flow_locations = serde_json::json!([]);
+    let mut code_flow_locations = serde_json::json!([]);
+    let mut index = 0u32;
+    for line in stack_trace.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        if let Some((loc_uri, loc_line)) = extract_frame_location(line) {
+            thread_flow_locations
+                .as_array_mut()
+                .unwrap()
+                .push(serde_json::json!({
+                    "id": index,
+                    "location": {
+                        "physicalLocation": {
+                            "artifactLocation": { "uri": loc_uri },
+                            "region": { "startLine": loc_line }
+                        }
+                    }
+                }));
+            code_flow_locations
+                .as_array_mut()
+                .unwrap()
+                .push(serde_json::json!({ "threadFlowLocationIndex": index }));
+            index += 1;
+        }
+    }
+    if code_flow_locations.as_array().unwrap().is_empty() {
+        code_flow_locations = serde_json::json!([{ "threadFlowLocationIndex": 0 }]);
+    }
+
+    serde_json::json!({
+        "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+        "version": "2.1.0",
+        "runs": [{
+            "tool": {
+                "driver": {
+                    "name": "arena",
+                    "informationUri": "https://example.com/arena",
+                    "version": env!("CARGO_PKG_VERSION"),
+                    "rules": [{
+                        "id": cwe_id,
+                        "shortDescription": { "text": cwe_desc },
+                        "properties": { "tags": ["arena", "crash"] }
+                    }]
+                }
+            },
+            "results": [{
+                "ruleId": cwe_id,
+                "level": level,
+                "message": { "text": signature },
+                "fingerprints": {
+                    "arenaSignature": crash_id
+                },
+                "locations": [{
+                    "physicalLocation": {
+                        "artifactLocation": { "uri": uri },
+                        "region": { "startLine": start_line }
+                    }
+                }],
+                "codeFlows": [{
+                    "codeFlowTarget": { "threadIndex": 0 },
+                    "threadFlows": [{
+                        "locations": code_flow_locations
+                    }]
+                }]
+            }]
+        }]
+    })
+}
+
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn test_map_error_to_cwe() {
+        assert_eq!(map_error_to_cwe("heap-buffer-overflow"), ("CWE-787", "Out-of-bounds Write"));
+        assert_eq!(map_error_to_cwe("heap-use-after-free"), ("CWE-416", "Use After Free"));
+        assert_eq!(map_error_to_cwe("null-dereference"), ("CWE-476", "NULL Pointer Dereference"));
+        assert_eq!(map_error_to_cwe("index out of bounds"), ("CWE-125", "Out-of-bounds Read or Slice Indexing"));
+        assert_eq!(map_error_to_cwe("division by zero"), ("CWE-190", "Integer Overflow or Arithmetic Fault"));
+        assert_eq!(map_error_to_cwe("memory leak"), ("CWE-400", "Uncontrolled Resource Consumption"));
+        assert_eq!(map_error_to_cwe("command-injection"), ("CWE-94", "Improper Control of Generation of Code"));
+        assert_eq!(map_error_to_cwe("totally-unknown"), ("CWE-20", "Improper Input Validation"));
+    }
+
+    #[test]
+    fn test_build_crash_sarif_has_location_cwe_and_codeflow() {
+        let doc = build_crash_sarif(
+            "crash-1",
+            "arena panic",
+            "heap-buffer-overflow",
+            CrashSeverity::High,
+            "target-1",
+            "at crates/foo/src/bar.rs:739:23",
+            "   #0 0x1 in fn /src/a.c:42\n   #1 0x2 in main /src/main.c:10",
+        );
+        assert_eq!(doc["version"], "2.1.0");
+        let rule = &doc["runs"][0]["tool"]["driver"]["rules"][0];
+        assert_eq!(rule["id"], "CWE-787");
+        assert_eq!(rule["shortDescription"]["text"], "Out-of-bounds Write");
+        assert_eq!(doc["runs"][0]["results"][0]["ruleId"], "CWE-787");
+        assert_eq!(doc["runs"][0]["results"][0]["locations"][0]["physicalLocation"]["artifactLocation"]["uri"], "crates/foo/src/bar.rs");
+        assert_eq!(doc["runs"][0]["results"][0]["locations"][0]["physicalLocation"]["region"]["startLine"], 739);
+        assert_eq!(doc["runs"][0]["results"][0]["fingerprints"]["arenaSignature"], "crash-1");
+        assert_eq!(doc["runs"][0]["results"][0]["codeFlows"][0]["threadFlows"][0]["locations"].as_array().unwrap().len(), 2);
+    }
+}
+
+#[cfg(test)]
+mod sarif_tests {
     use super::*;
 
     #[test]

@@ -31,6 +31,16 @@ pub struct LineHeat {
     pub text: Option<String>,
 }
 
+/// M468_M508: a branch where exactly one side was executed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PartialBranch {
+    pub file: String,
+    pub line: u32,
+    pub col: u32,
+    pub taken_count: u64,
+    pub not_taken_count: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FileCoverageOverlay {
     pub file: String,
@@ -39,6 +49,14 @@ pub struct FileCoverageOverlay {
     pub coverage_pct: f64,
     pub blocker_count: u32,
     pub lines: Vec<LineHeat>,
+    #[serde(default)]
+    pub branches_covered: u32,
+    #[serde(default)]
+    pub branches_total: u32,
+    #[serde(default)]
+    pub branch_coverage_pct: f64,
+    #[serde(default)]
+    pub partial_branches: Vec<PartialBranch>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -62,6 +80,14 @@ pub struct TargetCoverageReport {
     pub line_coverage_pct: f64,
     pub files: Vec<FileCoverageOverlay>,
     pub blockers: Vec<BlockerHotspot>,
+    #[serde(default)]
+    pub total_branches_covered: u32,
+    #[serde(default)]
+    pub total_branches: u32,
+    #[serde(default)]
+    pub branch_coverage_pct: f64,
+    #[serde(default)]
+    pub partial_branches: Vec<PartialBranch>,
 }
 
 impl TargetCoverageReport {
@@ -160,70 +186,212 @@ pub fn attach_source_lines(overlays: &mut [FileCoverageOverlay], source_root: &P
 
 /// Parses `llvm-cov export --format=text` JSON into `FileCoverageOverlay`s.
 pub fn parse_llvm_cov_export(json_str: &str) -> Result<Vec<FileCoverageOverlay>, RunnerError> {
-    let v: Value = serde_json::from_str(json_str)
-        .map_err(|e| RunnerError::ProcessFailed(format!("llvm-cov JSON parse error: {e}")))?;
+    use std::collections::BTreeMap;
+    let root: serde_json::Value = serde_json::from_str(json_str)
+        .map_err(|e| RunnerError::ProcessFailed(format!("Invalid llvm cov export JSON: {}", e)))?;
+    let data = root.get("data").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    let mut overlays: Vec<FileCoverageOverlay> = Vec::new();
 
-    let data = v
-        .get("data")
-        .and_then(|d| d.as_array())
-        .ok_or_else(|| RunnerError::ProcessFailed("llvm-cov: missing 'data' array".into()))?;
-
-    let mut overlays = Vec::new();
-
-    for entry in data {
-        let files = match entry.get("files").and_then(|f| f.as_array()) {
-            Some(f) => f,
-            None => continue,
-        };
-
-        for file_entry in files {
-            let filename = match file_entry.get("filename").and_then(|f| f.as_str()) {
-                Some(s) => s.to_string(),
-                None => continue,
-            };
-
-            let summary = file_entry.get("summary");
-            let lines_summary = summary.and_then(|s| s.get("lines"));
-            let count = lines_summary
-                .and_then(|l| l.get("count"))
-                .and_then(|c| c.as_u64())
-                .unwrap_or(0) as u32;
-            let covered = lines_summary
-                .and_then(|l| l.get("covered"))
-                .and_then(|c| c.as_u64())
-                .unwrap_or(0) as u32;
-
-            let mut line_heats: Vec<LineHeat> = Vec::new();
-            if let Some(segs) = file_entry.get("segments").and_then(|s| s.as_array()) {
-                for seg in segs {
-                    let line = match seg.get("line").and_then(|l| l.as_u64()) {
-                        Some(l) => l as u32,
-                        None => continue,
-                    };
-                    let count = seg.get("count").and_then(|c| c.as_u64()).unwrap_or(0);
-                    line_heats.push(LineHeat {
-                        line,
-                        hits: count,
-                        text: None,
-                    });
+    for entry in &data {
+        type PendingFile = (String, BTreeMap<u32, u64>, u32, u32, Vec<PartialBranch>, u32, u32);
+        let mut pending: Vec<PendingFile> = Vec::new();
+        if let Some(files) = entry.get("files").and_then(|v| v.as_array()) {
+            for file_entry in files {
+                let filename = file_entry
+                    .get("filename")
+                    .or_else(|| file_entry.get("file"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                if filename.is_empty() {
+                    continue;
                 }
-            }
+                let mut line_counts: BTreeMap<u32, u64> = BTreeMap::new();
+                if let Some(segs) = file_entry.get("segments").and_then(|v| v.as_array()) {
+                    for seg in segs {
+                        if let Some(arr) = seg.as_array() {
+                            if arr.len() >= 4 {
+                                let line = arr[0].as_u64().unwrap_or(0) as u32;
+                                let has_count = arr[3]
+                                    .as_bool()
+                                    .unwrap_or_else(|| arr[3].as_u64().unwrap_or(0) != 0);
+                                let is_gap = arr.get(5).and_then(|v| v.as_bool()).unwrap_or(false);
+                                if !has_count || is_gap {
+                                    continue;
+                                }
+                                let count = arr[2].as_u64().unwrap_or(0);
+                                line_counts
+                                    .entry(line)
+                                    .and_modify(|c| if count > *c { *c = count })
+                                    .or_insert(count);
+                            }
+                        } else if let Some(obj) = seg.as_object() {
+                            if let (Some(line), Some(count)) = (
+                                obj.get("line").and_then(|v| v.as_u64()),
+                                obj.get("count").and_then(|v| v.as_u64()),
+                            ) {
+                                line_counts
+                                    .entry(line as u32)
+                                    .and_modify(|c| if count > *c { *c = count })
+                                    .or_insert(count);
+                            }
+                        }
+                    }
+                }
 
-            let pct = if count > 0 {
-                (covered as f64 / count as f64) * 100.0
+                let mut executable = 0u32;
+                let mut covered = 0u32;
+                if let Some(summary) = file_entry.get("summary") {
+                    if let Some(lines_summary) = summary.get("lines") {
+                        executable = lines_summary.get("count").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+                        covered = lines_summary.get("covered").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+                    }
+                }
+                if executable == 0 && covered == 0 && !line_counts.is_empty() {
+                    executable = line_counts.len() as u32;
+                    covered = line_counts.values().filter(|c| **c > 0).count() as u32;
+                }
+
+                let mut branches_total = 0u32;
+                let mut branches_covered = 0u32;
+                let mut partial_branches: Vec<PartialBranch> = Vec::new();
+                if let Some(branches) = file_entry.get("branches").and_then(|v| v.as_array()) {
+                    for b in branches {
+                        if let Some(arr) = b.as_array() {
+                            if arr.len() >= 6 {
+                                let line = arr[0].as_u64().unwrap_or(0);
+                                let col = arr[1].as_u64().unwrap_or(0);
+                                let taken = arr[4].as_u64().unwrap_or(0);
+                                let not_taken = arr[5].as_u64().unwrap_or(0);
+                                branches_total += 2;
+                                branches_covered += u32::from(taken > 0) + u32::from(not_taken > 0);
+                                if (taken > 0) != (not_taken > 0) {
+                                    partial_branches.push(PartialBranch {
+                                        file: filename.clone(),
+                                        line: line as u32,
+                                        col: col as u32,
+                                        taken_count: taken,
+                                        not_taken_count: not_taken,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+
+                pending.push((
+                    filename.clone(),
+                    line_counts,
+                    executable,
+                    covered,
+                    partial_branches,
+                    branches_total,
+                    branches_covered,
+                ));
+            }
+        }
+
+        for (filename, line_counts, executable, covered, partial_branches, branches_total, branches_covered) in pending {
+            let line_heats: Vec<LineHeat> = line_counts
+                .iter()
+                .map(|(line, hits)| LineHeat {
+                    line: *line,
+                    hits: *hits,
+                    text: None,
+                })
+                .collect();
+            let coverage_pct = if executable > 0 {
+                (covered as f64 / executable as f64) * 100.0
             } else {
                 0.0
             };
-
+            let branch_coverage_pct = if branches_total > 0 {
+                (branches_covered as f64 / branches_total as f64) * 100.0
+            } else {
+                0.0
+            };
             overlays.push(FileCoverageOverlay {
                 file: filename,
                 covered_lines: covered,
-                executable_lines: count,
-                coverage_pct: pct,
+                executable_lines: executable,
+                coverage_pct,
                 blocker_count: 0,
                 lines: line_heats,
+                branches_total,
+                branches_covered,
+                branch_coverage_pct,
+                partial_branches,
             });
         }
+    }
+
+    let files_with_file_branches: std::collections::HashSet<String> = overlays.iter().filter(|o| o.branches_total > 0).map(|o| o.file.clone()).collect();
+    for entry in &data {
+        let functions = match entry.get("functions").and_then(|v| v.as_array()) {
+            Some(f) => f,
+            None => continue,
+        };
+        for func in functions {
+            let filenames: Vec<String> = func
+                .get("filenames")
+                .and_then(|v| v.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let branches = match func.get("branches").and_then(|v| v.as_array()) {
+                Some(b) => b,
+                None => continue,
+            };
+            for b in branches {
+                let arr = match b.as_array() {
+                    Some(a) if a.len() >= 6 => a,
+                    _ => continue,
+                };
+                let file_id = arr.get(6).and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                let fname = match filenames
+                    .get(file_id)
+                    .or_else(|| filenames.first())
+                    .map(|v| v.as_str())
+                {
+                    Some(f) => f.to_string(),
+                    None => continue,
+                };
+                let idx = match overlays.iter().position(|o| o.file == fname) {
+                    Some(i) => i,
+                    None => continue,
+                };
+                if files_with_file_branches.contains(&fname) {
+                    continue;
+                }
+                let line = arr[0].as_u64().unwrap_or(0);
+                let col = arr[1].as_u64().unwrap_or(0);
+                let taken = arr[4].as_u64().unwrap_or(0);
+                let not_taken = arr[5].as_u64().unwrap_or(0);
+                let overlay = &mut overlays[idx];
+                overlay.branches_total += 2;
+                overlay.branches_covered += u32::from(taken > 0) + u32::from(not_taken > 0);
+                if (taken > 0) != (not_taken > 0) {
+                    overlay.partial_branches.push(PartialBranch {
+                        file: fname.clone(),
+                        line: line as u32,
+                        col: col as u32,
+                        taken_count: taken,
+                        not_taken_count: not_taken,
+                    });
+                }
+            }
+        }
+    }
+
+    for overlay in &mut overlays {
+        overlay.branch_coverage_pct = if overlay.branches_total > 0 {
+            (overlay.branches_covered as f64 / overlay.branches_total as f64) * 100.0
+        } else {
+            0.0
+        };
     }
 
     Ok(overlays)
@@ -271,6 +439,10 @@ pub fn parse_lcov(lcov_str: &str) -> Vec<FileCoverageOverlay> {
                     coverage_pct: pct,
                     blocker_count: 0,
                     lines: std::mem::take(&mut current_lines),
+        branches_covered: 0,
+        branches_total: 0,
+        branch_coverage_pct: 0.0,
+        partial_branches: Vec::new(),
                 });
             }
         }
@@ -343,6 +515,10 @@ pub fn parse_go_coverprofile(profile: &str) -> Vec<FileCoverageOverlay> {
                     coverage_pct: pct,
                     blocker_count: 0,
                     lines: std::mem::take(&mut current_lines),
+        branches_covered: 0,
+        branches_total: 0,
+        branch_coverage_pct: 0.0,
+        partial_branches: Vec::new(),
                 });
             }
             current_file = Some(file_part.to_string());
@@ -372,6 +548,10 @@ pub fn parse_go_coverprofile(profile: &str) -> Vec<FileCoverageOverlay> {
             coverage_pct: pct,
             blocker_count: 0,
             lines: current_lines,
+        branches_covered: 0,
+        branches_total: 0,
+        branch_coverage_pct: 0.0,
+        partial_branches: Vec::new(),
         });
     }
 
@@ -443,6 +623,10 @@ pub fn parse_python_coverage_json(json_str: &str) -> Result<Vec<FileCoverageOver
             coverage_pct: pct,
             blocker_count: 0,
             lines,
+        branches_covered: 0,
+        branches_total: 0,
+        branch_coverage_pct: 0.0,
+        partial_branches: Vec::new(),
         });
     }
 
@@ -508,6 +692,19 @@ pub fn compute_blocker_overlay(
         0.0
     };
 
+    let total_branches_covered: u32 = files.iter().map(|f| f.branches_covered).sum();
+    let total_branches: u32 = files.iter().map(|f| f.branches_total).sum();
+    let branch_coverage_pct = if total_branches > 0 {
+        (total_branches_covered as f64 / total_branches as f64) * 100.0
+    } else {
+        0.0
+    };
+    let partial_branches: Vec<PartialBranch> = files
+        .iter()
+        .flat_map(|f| f.partial_branches.iter().cloned())
+        .take(256)
+        .collect();
+
     TargetCoverageReport {
         target_id: target_id.to_string(),
         static_reachable_functions: static_reachable_fns,
@@ -517,6 +714,10 @@ pub fn compute_blocker_overlay(
         line_coverage_pct,
         files,
         blockers,
+        total_branches_covered,
+        total_branches,
+        branch_coverage_pct,
+        partial_branches,
     }
 }
 
@@ -566,6 +767,10 @@ pub async fn collect_target_coverage_in_bwrap(
                 coverage_pct: 0.0,
                 blocker_count: 0,
                 lines: Vec::new(),
+        branches_covered: 0,
+        branches_total: 0,
+        branch_coverage_pct: 0.0,
+        partial_branches: Vec::new(),
             })
             .collect();
         attach_source_lines(&mut files, source_root);
@@ -693,6 +898,10 @@ pub async fn collect_target_coverage_in_bwrap(
                 coverage_pct: 0.0,
                 blocker_count: 0,
                 lines: Vec::new(),
+        branches_covered: 0,
+        branches_total: 0,
+        branch_coverage_pct: 0.0,
+        partial_branches: Vec::new(),
             })
             .collect();
     }
@@ -816,6 +1025,10 @@ mod tests {
                 LineHeat { line: 12, hits: 3, text: None },
                 LineHeat { line: 13, hits: 0, text: None },
             ],
+        branches_covered: 0,
+        branches_total: 0,
+        branch_coverage_pct: 0.0,
+        partial_branches: Vec::new(),
         }];
 
         let blockers = vec![
@@ -892,6 +1105,10 @@ mod tests {
                     coverage_pct: 60.0,
                     blocker_count: 2,
                     lines: vec![],
+        branches_covered: 0,
+        branches_total: 0,
+        branch_coverage_pct: 0.0,
+        partial_branches: Vec::new(),
                 },
                 FileCoverageOverlay {
                     file: "b.c".to_string(),
@@ -900,9 +1117,17 @@ mod tests {
                     coverage_pct: 40.0,
                     blocker_count: 1,
                     lines: vec![],
+        branches_covered: 0,
+        branches_total: 0,
+        branch_coverage_pct: 0.0,
+        partial_branches: Vec::new(),
                 },
             ],
             blockers: vec![],
+        total_branches_covered: 0,
+        total_branches: 0,
+        branch_coverage_pct: 0.0,
+        partial_branches: Vec::new(),
         };
 
         let summaries = report.to_file_summaries();
@@ -943,6 +1168,10 @@ mod tests {
                     hits: 1,
                     text: None,
                 }],
+        branches_covered: 0,
+        branches_total: 0,
+        branch_coverage_pct: 0.0,
+        partial_branches: Vec::new(),
             },
             FileCoverageOverlay {
                 file: "../../etc/passwd".to_string(),
@@ -955,6 +1184,10 @@ mod tests {
                     hits: 0,
                     text: None,
                 }],
+        branches_covered: 0,
+        branches_total: 0,
+        branch_coverage_pct: 0.0,
+        partial_branches: Vec::new(),
             },
         ];
 
@@ -967,5 +1200,112 @@ mod tests {
         assert!(overlays[1].lines[0].text.is_none());
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+// M468_M508 branch-aware helpers
+/// Percentage of covered branch edges (0.0 when there are no branches).
+pub fn branch_pct(covered: u32, total: u32) -> f64 {
+    if total == 0 {
+        0.0
+    } else {
+        f64::from(covered) * 100.0 / f64::from(total)
+    }
+}
+
+/// Maximum hit count per source line, from real 6-element segments or legacy objects.
+pub fn segment_line_hits(file: &serde_json::Value) -> std::collections::BTreeMap<u32, u64> {
+    let mut hits = std::collections::BTreeMap::new();
+    let segs = file.get("segments").and_then(|s| s.as_array());
+    for seg in segs.into_iter().flatten() {
+        let (line, count) = if let Some(arr) = seg.as_array() {
+            if arr.len() < 4 || !arr[3].as_bool().unwrap_or(false) {
+                continue;
+            }
+            if arr.get(5).and_then(|v| v.as_bool()).unwrap_or(false) {
+                continue;
+            }
+            (arr[0].as_u64().unwrap_or(0), arr[2].as_u64().unwrap_or(0))
+        } else {
+            match (
+                seg.get("line").and_then(|v| v.as_u64()),
+                seg.get("count").and_then(|v| v.as_u64()),
+            ) {
+                (Some(l), Some(c)) => (l, c),
+                _ => continue,
+            }
+        };
+        let entry = hits.entry(line as u32).or_insert(0u64);
+        *entry = (*entry).max(count);
+    }
+    hits
+}
+
+/// Returns (branches_covered, branches_total, partial_branches) for one file entry.
+pub fn parse_branch_entries(
+    file: &serde_json::Value,
+    filename: &str,
+) -> (u32, u32, Vec<PartialBranch>) {
+    let mut covered = 0u32;
+    let mut total = 0u32;
+    let mut partial = Vec::new();
+    let branches = file.get("branches").and_then(|b| b.as_array());
+    for b in branches.into_iter().flatten() {
+        let Some(arr) = b.as_array() else { continue };
+        if arr.len() < 6 {
+            continue;
+        }
+        let line = arr[0].as_u64().unwrap_or(0) as u32;
+        let col = arr[1].as_u64().unwrap_or(0) as u32;
+        let taken = arr[4].as_u64().unwrap_or(0);
+        let not_taken = arr[5].as_u64().unwrap_or(0);
+        total += 2;
+        covered += u32::from(taken > 0) + u32::from(not_taken > 0);
+        if (taken > 0) != (not_taken > 0) {
+            partial.push(PartialBranch {
+                file: filename.to_string(),
+                line,
+                col,
+                taken_count: taken,
+                not_taken_count: not_taken,
+            });
+        }
+    }
+    (covered, total, partial)
+}
+
+#[cfg(test)]
+mod m468_m508_tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_llvm_cov_export_real_arrays_and_branches() {
+        let file = serde_json::json!({
+            "segments": [
+                [10, 1, 5, true, true, false],
+                [10, 4, 0, true, false, false],
+                [11, 1, 3, false, false, false],
+                [12, 1, 7, true, true, true]
+            ],
+            "branches": [
+                [10, 1, 10, 9, 4, 0, 0, 0, 4],
+                [11, 2, 11, 8, 2, 3, 0, 0, 4],
+                [12, 3, 12, 8, 0, 0, 0, 0, 4]
+            ]
+        });
+        let hits = segment_line_hits(&file);
+        assert_eq!(hits.get(&10), Some(&5));
+        assert_eq!(hits.get(&11), None);
+        assert_eq!(hits.get(&12), None);
+
+        let (covered, total, partial) = parse_branch_entries(&file, "src/a.c");
+        assert_eq!(total, 6);
+        assert_eq!(covered, 3);
+        assert_eq!(partial.len(), 1);
+        assert_eq!(partial[0].file, "src/a.c");
+        assert_eq!(partial[0].line, 10);
+        assert_eq!(partial[0].taken_count, 4);
+        assert_eq!(partial[0].not_taken_count, 0);
+        assert!((branch_pct(covered, total) - 50.0).abs() < 1e-9);
     }
 }
