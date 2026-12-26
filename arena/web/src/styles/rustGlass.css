@@ -1,4 +1,4 @@
-/* rustGlass.css — Wave E M518: Murmur rust-glass obsidian liquid-glass overrides (loaded after tokens.css) */
+/* rustGlass.css - Wave E M518: Murmur rust-glass obsidian liquid-glass overrides (loaded after tokens.css) */
 
 :root,
 [data-surface="glass"] {
@@ -28,10 +28,7 @@
   --backdrop-ribbon-b: rgba(148, 163, 184, 0.055);
   --backdrop-ribbon-specular: rgba(255, 255, 255, 0.09);
 
-  --glass-specular: inset 0 1px 0 rgba(255, 255, 255, 0.40),
-    inset 0 0 0 1px rgba(255, 255, 255, 0.06),
-    inset 0 -1px 0 rgba(0, 0, 0, 0.34),
-    inset 0 10px 24px -14px rgba(255, 255, 255, 0.11);
+  --glass-specular: inset 0 1px 0 rgba(255, 255, 255, 0.46), inset 0 0 0 1px rgba(255, 255, 255, 0.075), inset 0 -1px 0 rgba(0, 0, 0, 0.42), inset 0 14px 28px -16px rgba(255, 255, 255, 0.14);
   --glass-shadow: 0 14px 34px rgba(0, 0, 0, 0.72), 0 1px 2px rgba(0, 0, 0, 0.88);
 
   --accent-primary: #dc2646;
@@ -132,7 +129,7 @@
 }
 
 .arena-glass-card-interactive:hover {
-  border-color: rgba(255, 255, 255, 0.22);
+  border-color: rgba(255, 255, 255, 0.26); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.56), inset 0 0 0 1px rgba(255, 255, 255, 0.10), var(--glass-shadow);
 }
 
 /* Authentic Murmur recessed segmented control */

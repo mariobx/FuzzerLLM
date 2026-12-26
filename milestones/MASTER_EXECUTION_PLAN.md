@@ -245,3 +245,15 @@ testable components that do not execute untrusted targets.
 - M641: Interactive CrashTriageBar severity filter and Replay coverage_snapshots hydration.
 - M642: wave_t_cmd offline CLI.
 - M643: Self-Fuzz v11 and E2E tests.
+
+
+## Phase 19 Wave U (M644-M651)
+
+- M644: AFL-cmin greedy set-cover engine.
+- M645: Structure-aware frame mutator.
+- M646: Interprocedural call-graph and sink reachability ranker.
+- M647: Multi-sanitizer log parser and canonical fingerprinter.
+- M648: Arena cmin and frame-preview routes.
+- M649: 1-to-1 rust-glass Fresnel CSS upgrade and CorpusCminCard.
+- M650: wave_u_cmd offline CLI.
+- M651: Self-Fuzz v12.

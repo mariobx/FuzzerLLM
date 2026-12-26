@@ -1,4 +1,5 @@
 import { CorpusHealthCard } from "./CorpusHealthCard";
+import { CorpusCminCard } from "./CorpusCminCard";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CorpusDistillButton } from "./CorpusDistillButton";
@@ -1107,6 +1108,8 @@ export function CorpusView({ targets, isReplay }: CorpusViewProps) {
               value={formatBytes(unifiedKpis.totalBytes)}
             />
           </div>
+
+          <CorpusCminCard seeds={unifiedPage.seeds.map((s) => ({ seed_id: s.target_id + ":" + s.filename, size_bytes: s.size_bytes }))} targetLabel="All Targets" />
 
           <GlassCard className="arena-glass p-4">
             <div className="mb-2 text-xs font-semibold text-[var(--text-secondary)]">

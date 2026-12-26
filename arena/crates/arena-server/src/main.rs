@@ -18,6 +18,7 @@ mod ensemble_routes;
 mod slo_routes;
 mod triage_routes;
 mod taint_grammar_routes;
+mod cmin_frame_routes;
 mod stats_routes;
 mod energy_routes;
 mod forensics_routes;
