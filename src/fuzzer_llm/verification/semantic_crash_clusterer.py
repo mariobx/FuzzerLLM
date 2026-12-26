@@ -155,7 +155,7 @@ def _cluster_key(record: CrashRecord, norm_frames: list[str], cwe: str, root_cau
 
 
 def _cluster_id(seed: str) -> str:
-    digest = hashlib.sha256(seed.encode("utf-8")).hexdigest()[:10]
+    digest = hashlib.sha256(seed.encode("utf-8", errors="ignore")).hexdigest()[:10]
     return f"sem-{digest}"
 
 

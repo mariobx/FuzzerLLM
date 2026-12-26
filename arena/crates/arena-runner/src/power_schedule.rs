@@ -116,7 +116,7 @@ pub fn rank_seeds_by_energy(
     seeds: &[(String, SeedScheduleStats)],
     baseline_us: f64,
 ) -> Vec<(String, u32)> {
-    let mut total_execs: u64 = seeds
+    let total_execs: u64 = seeds
         .iter()
         .map(|(_, stats)| stats.exec_count)
         .fold(0u64, u64::saturating_add);
@@ -171,7 +171,7 @@ mod tests {
 
         let cold = stats(10, 3);
         let cold_energy = compute_energy(PowerSchedule::Coe, &cold, 1000.0, 100.0);
-        assert!(cold_energy >= MIN_ENERGY && cold_energy <= MAX_ENERGY);
+        assert!((MIN_ENERGY..=MAX_ENERGY).contains(&cold_energy));
     }
 
     #[test]

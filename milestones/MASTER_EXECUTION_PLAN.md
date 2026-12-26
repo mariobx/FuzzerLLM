@@ -55,6 +55,17 @@ Phase 3 exit gate: full 9-language tests, self-fuzzing FuzzerLLM itself, ablatio
 - [x] M538: Wave G milestone.
 - [x] M539: Wave G milestone.
 
+## Phase 6: Wave H (M540 to M547, Closing Loops, Exploitability, Plateau Recovery, and Live Forensics UI)
+
+- [x] M540: Wave H milestone.
+- [x] M541: Wave H milestone.
+- [x] M542: Wave H milestone.
+- [x] M543: Wave H milestone.
+- [x] M544: Wave H milestone.
+- [x] M545: Wave H milestone.
+- [x] M546: Wave H milestone.
+- [x] M547: Wave H milestone.
+
 ## Explicitly Cut or Deferred
 
 * Cut (7): `M499` (KVM/Nyx VM snapshots), `M498` (LibAFL crate rewrite), `M483` (SymCC/QSYM LLVM passes), `M507` (networked MBFuzzer), `M504` (DUALLM), `M496` (LibAFLGo paper comparison), `M490` (IssueMut).

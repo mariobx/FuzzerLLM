@@ -39,15 +39,15 @@ function defaultFormatValue(value: number): string {
   if (!Number.isFinite(value)) {
     return "n/a";
   }
-
-  const absolute = Math.abs(value);
+  const safe = Object.is(value, -0) || Math.abs(value) < 1e-9 ? 0 : value;
+  const absolute = Math.abs(safe);
   if (absolute >= 1_000_000) {
-    return `${(value / 1_000_000).toFixed(2)}M`;
+    return `${(safe / 1_000_000).toFixed(2)}M`;
   }
   if (absolute >= 100_000) {
-    return Math.round(value).toLocaleString("en-US");
+    return Math.round(safe).toLocaleString("en-US");
   }
-  return value.toLocaleString("en-US", { maximumFractionDigits: 2 });
+  return safe.toLocaleString("en-US", { maximumFractionDigits: 2 });
 }
 
 function resolveCssVar(name: string, fallback: string): string {

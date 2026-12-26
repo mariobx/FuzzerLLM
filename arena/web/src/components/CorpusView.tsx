@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CorpusDistillButton } from "./CorpusDistillButton";
+import { PowerScheduleBar } from "./PowerScheduleBar";
 import type { ChangeEvent, DragEvent } from "react";
 import type { ColumnDef } from "@tanstack/react-table";
 import type { EChartsOption } from "echarts";
@@ -1206,6 +1207,7 @@ export function CorpusView({ targets, isReplay }: CorpusViewProps) {
                   Minimize Corpus
                 </button>
                 <CorpusDistillButton targetId={activeTargetId} onDistilled={() => void loadSeeds(activeTargetId, page)} />
+                <div className="mt-2 w-full"><PowerScheduleBar targetId={activeTargetId} /></div>
                 <button
                   type="button"
                   onClick={handleSynthesize}
