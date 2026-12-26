@@ -18,6 +18,7 @@ const LOG_BUF_CAP: usize = 400;
 pub enum ServerMode {
     Live,
     Replay,
+    Studio,
 }
 
 #[derive(Clone)]
@@ -75,11 +76,17 @@ pub struct AppState {
     pub agent_hub: Arc<Mutex<crate::hub_agents::AgentHub>>,
     pub started_at: std::time::Instant,
     pub ensemble_shutdown_tx: Arc<Mutex<Option<tokio::sync::oneshot::Sender<()>>>>,
+    pub exec_enabled: bool,
+    pub studio_state: Arc<RwLock<arena_core::StudioStateSnapshot>>,
+    pub studio_active_job: Arc<Mutex<Option<arena_runner::StudioJobHandle>>>,
 }
 
 impl AppState {
     pub fn is_replay(&self) -> bool {
         self.mode == ServerMode::Replay
+    }
+    pub fn is_exec_enabled(&self) -> bool {
+        self.exec_enabled && self.mode != ServerMode::Replay
     }
 
     #[allow(clippy::too_many_arguments)]

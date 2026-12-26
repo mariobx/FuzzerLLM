@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { EChartsOption } from "echarts";
-import {
+import { Wrench,
   AlertTriangle,
   ArrowLeft,
   FileCode2,
@@ -57,6 +57,7 @@ interface FileCoverage {
 export interface CoverageViewProps {
   targets: TargetSpec[];
   isReplay: boolean;
+  onImproveHarness?: (targetId: string) => void;
 }
 
 interface ChartTooltipEntry {
@@ -202,7 +203,7 @@ function formatChartTooltip(params: unknown): string {
   )}</div>${rows}</div>`;
 }
 
-export function CoverageView({ targets, isReplay }: CoverageViewProps) {
+export function CoverageView({ targets, isReplay, onImproveHarness }: CoverageViewProps) {
   const {
     selectedTargetId,
     setSelectedTargetId,
@@ -1023,6 +1024,18 @@ export function CoverageView({ targets, isReplay }: CoverageViewProps) {
                 Refresh Coverage
               </button>
             </TooltipHint>
+            {onImproveHarness && selectedTargetId ? (
+              <TooltipHint content="Open this target in Create Workbench with top uncovered blockers pre-loaded">
+                <button
+                  type="button"
+                  className={ACTION_BUTTON_CLASS}
+                  onClick={() => onImproveHarness(selectedTargetId)}
+                >
+                  <Wrench size={12} />
+                  Improve Harness
+                </button>
+              </TooltipHint>
+            ) : null}
           </div>
         </div>
         {refreshMessage ? (

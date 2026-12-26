@@ -1280,6 +1280,74 @@ paths:
                     type: integer
                   error:
                     type: string
+  /api/v1/studio/state:
+    get:
+      summary: Get Unified Studio state snapshot
+      responses:
+        "200":
+          description: OK
+
+  /api/v1/studio/jobs:
+    post:
+      summary: Launch a Studio rank, fuzz, or repair job
+      responses:
+        "200":
+          description: OK
+
+  /api/v1/studio/jobs/{id}/cancel:
+    post:
+      summary: Cancel an active Studio job
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+
+  /api/v1/studio/runs:
+    get:
+      summary: List past FuzzerLLM run folders
+      responses:
+        "200":
+          description: OK
+
+  /api/v1/studio/runs/load:
+    post:
+      summary: Load a past run folder into Studio state
+      responses:
+        "200":
+          description: OK
+
+  /api/v1/studio/handoff:
+    post:
+      summary: Send a validated Studio harness into the Arena queue
+      responses:
+        "200":
+          description: OK
+
+  /api/v1/studio/improve-from-arena:
+    post:
+      summary: Seed a Studio repair job from Arena coverage blockers
+      responses:
+        "200":
+          description: OK
+
+  /api/v1/studio/oss-fuzz/export:
+    get:
+      summary: Download verified OSS-Fuzz bundle archive for a Studio target
+      parameters:
+        - name: target_id
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+
 components:
   securitySchemes:
     bearerAuth:

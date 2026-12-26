@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+use crate::ServerMode;
 use axum::{
     extract::{Path as AxumPath, Query, State},
     http::{header, StatusCode},
@@ -140,6 +141,10 @@ struct BranchSeedsRequest {
     max_seeds: Option<u32>,
 }
 
+fn exec_locked_reject() -> Response {
+    (StatusCode::FORBIDDEN, Json(serde_json::json!({ "error": "Execution is locked: restart fuzzerllm-arena with --dangerously-execute-created-code to enable live fuzzing and crash replay.", "exec_enabled": false }))).into_response()
+}
+
 fn replay_reject() -> Response {
     (StatusCode::FORBIDDEN, "server is in replay mode".to_string()).into_response()
 }
@@ -245,6 +250,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .merge(crate::providers_routes::providers_router())
         .merge(crate::diagnostics_routes::diagnostics_router())
         .merge(crate::v3_routes::v3_router())
+        .merge(crate::studio_routes::studio_router())
         .layer(middleware::from_fn_with_state(
             state.clone(),
             auth::require_auth_middleware,
@@ -255,10 +261,15 @@ pub fn build_router(state: Arc<AppState>) -> Router {
 }
 
 async fn health(State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    let mode = if state.is_replay() { "replay" } else { "live" };
+    let mode = match state.mode {
+        ServerMode::Live => "live",
+        ServerMode::Replay => "replay",
+        ServerMode::Studio => "studio",
+    };
     Json(serde_json::json!({
         "status": "ok",
         "mode": mode,
+        "exec_enabled": state.is_exec_enabled(),
         "auth_required": state.auth.required,
         "uptime_secs": state.started_at.elapsed().as_secs(),
     }))
@@ -366,6 +377,9 @@ async fn campaign_action(
     if state.is_replay() {
         return replay_reject();
     }
+    if !state.is_exec_enabled() {
+        return exec_locked_reject();
+    }
 
     let duration_secs = body
         .as_ref()
@@ -441,6 +455,9 @@ async fn worker_action(
     if state.is_replay() {
         return replay_reject();
     }
+    if !state.is_exec_enabled() {
+        return exec_locked_reject();
+    }
 
     let cmd = match action.as_str() {
         "pause" => ControlCommand::PauseWorker { worker_id: id.clone() },
@@ -496,6 +513,9 @@ async fn refresh_coverage(
 ) -> Response {
     if state.is_replay() {
         return replay_reject();
+    }
+    if !state.is_exec_enabled() {
+        return exec_locked_reject();
     }
     let manifest = match &state.manifest {
         Some(m) => m,
@@ -695,6 +715,9 @@ async fn crash_replay(
     if state.is_replay() {
         return replay_reject();
     }
+    if !state.is_exec_enabled() {
+        return exec_locked_reject();
+    }
     let manifest = match &state.manifest {
         Some(m) => m,
         None => return not_found("no manifest loaded"),
@@ -793,6 +816,9 @@ async fn crash_minimize(
     if state.is_replay() {
         return replay_reject();
     }
+    if !state.is_exec_enabled() {
+        return exec_locked_reject();
+    }
     let manifest = match &state.manifest {
         Some(m) => m,
         None => return not_found("no manifest loaded"),
@@ -868,6 +894,9 @@ async fn crash_bisect(
 ) -> Response {
     if state.is_replay() {
         return replay_reject();
+    }
+    if !state.is_exec_enabled() {
+        return exec_locked_reject();
     }
     let manifest = match &state.manifest {
         Some(m) => m,
@@ -985,6 +1014,9 @@ async fn crash_triage(
     if state.is_replay() {
         return replay_reject();
     }
+    if !state.is_exec_enabled() {
+        return exec_locked_reject();
+    }
     let store = state.store.lock().await;
     let record = match store.get_crash(&id) {
         Ok(Some(r)) => r,
@@ -1067,6 +1099,9 @@ async fn crash_advisory(
     if state.is_replay() {
         return replay_reject();
     }
+    if !state.is_exec_enabled() {
+        return exec_locked_reject();
+    }
     let store = state.store.lock().await;
     let record = match store.get_crash(&id) {
         Ok(Some(r)) => r,
@@ -1121,6 +1156,9 @@ async fn crash_root_cause(
 ) -> Response {
     if state.is_replay() {
         return replay_reject();
+    }
+    if !state.is_exec_enabled() {
+        return exec_locked_reject();
     }
     let store = state.store.lock().await;
     let record = match store.get_crash(&id) {
@@ -1191,6 +1229,9 @@ async fn scheduler_bandit(
 ) -> Response {
     if state.is_replay() {
         return replay_reject();
+    }
+    if !state.is_exec_enabled() {
+        return exec_locked_reject();
     }
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1364,6 +1405,9 @@ async fn corpus_inject(
     if state.is_replay() {
         return replay_reject();
     }
+    if !state.is_exec_enabled() {
+        return exec_locked_reject();
+    }
     let manifest = match &state.manifest {
         Some(m) => m,
         None => return not_found("no manifest loaded"),
@@ -1422,6 +1466,9 @@ async fn corpus_minimize(
     if state.is_replay() {
         return replay_reject();
     }
+    if !state.is_exec_enabled() {
+        return exec_locked_reject();
+    }
     let manifest = match &state.manifest {
         Some(m) => m,
         None => return not_found("no manifest loaded"),
@@ -1464,6 +1511,9 @@ async fn corpus_energy(
 ) -> Response {
     if state.is_replay() {
         return replay_reject();
+    }
+    if !state.is_exec_enabled() {
+        return exec_locked_reject();
     }
     let manifest = match &state.manifest {
         Some(m) => m,
@@ -1512,6 +1562,9 @@ async fn corpus_branch_seeds(
 ) -> Response {
     if state.is_replay() {
         return replay_reject();
+    }
+    if !state.is_exec_enabled() {
+        return exec_locked_reject();
     }
     let manifest = match &state.manifest {
         Some(m) => m,
@@ -1606,6 +1659,9 @@ async fn dict_update(
     if state.is_replay() {
         return replay_reject();
     }
+    if !state.is_exec_enabled() {
+        return exec_locked_reject();
+    }
     let manifest = match &state.manifest {
         Some(m) => m,
         None => return not_found("no manifest loaded"),
@@ -1640,6 +1696,9 @@ async fn boost(
 ) -> Response {
     if state.is_replay() {
         return replay_reject();
+    }
+    if !state.is_exec_enabled() {
+        return exec_locked_reject();
     }
     let manifest = match &state.manifest {
         Some(m) => m,
@@ -1748,6 +1807,9 @@ async fn fleet_assign(
 ) -> Response {
     if state.is_replay() {
         return replay_reject();
+    }
+    if !state.is_exec_enabled() {
+        return exec_locked_reject();
     }
     let (mut bundle_url, mut bundle_sha256) = (body.bundle_url.clone(), body.bundle_sha256.clone());
     if bundle_url.is_none() || bundle_sha256.is_none() {
@@ -2071,6 +2133,22 @@ fn resolve_target_lane(
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn studio_mode_locks_campaign_start_with_403() {
+        let router = build_router(Arc::new(test_state(ServerMode::Studio)));
+        let req = axum::http::Request::builder().method("POST").uri("/api/v1/campaign/start").body(axum::body::Body::empty()).unwrap();
+        let resp = router.oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn studio_state_endpoint_returns_200() {
+        let router = build_router(Arc::new(test_state(ServerMode::Studio)));
+        let req = axum::http::Request::builder().method("GET").uri("/api/v1/studio/state").body(axum::body::Body::empty()).unwrap();
+        let resp = router.oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+    }
+
     use super::*;
     use arena_core::{CampaignStore, TelemetryAggregator};
     use axum::body::Body;
@@ -2108,6 +2186,12 @@ mod tests {
             diagnostics: Arc::new(arena_core::DiagnosticsLog::with_default_capacity(None)),
             models_cache: Arc::new(RwLock::new(HashMap::new())),
             build_pool: Arc::new(arena_runner::BuildPool::new(4)),
+        exec_enabled: mode == ServerMode::Live,
+        studio_state: Arc::new(RwLock::new(arena_core::StudioStateSnapshot {
+            exec_enabled: mode == ServerMode::Live,
+            ..Default::default()
+        })),
+        studio_active_job: Arc::new(Mutex::new(None)),
         }
     }
 

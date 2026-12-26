@@ -910,6 +910,15 @@ async def _api_summary(request: web.Request) -> web.Response:
     return web.json_response(_derive_summary_from_metadata(run_root_dir))
 
 
+
+@web.middleware
+
+async def _add_deprecation_header(
+    _request: web.Request, response: web.StreamResponse
+) -> None:
+    response.headers["X-FuzzerLLM-Deprecated"] = "Use fuzzerllm studio"
+
+
 def create_app(run_root_dir: Path) -> web.Application:
     """Build the aiohttp application rooted at `run_root_dir`."""
     app = web.Application()
@@ -934,6 +943,8 @@ def create_app(run_root_dir: Path) -> web.Application:
 
     app.router.add_get("/api/summary", _api_summary)
     app.router.add_get("/api/smoke-summary", _api_smoke_summary)
+    app.on_response_prepare.append(_add_deprecation_header)
+
     return app
 
 
@@ -941,6 +952,7 @@ def run_visualizer_server(
     run_root_dir: Path, host: str = "127.0.0.1", port: int = 8095
 ) -> None:
     """Run the visualizer server in the foreground (blocking)."""
+    logger.warning("DEPRECATION NOTICE: Legacy aiohttp visualizer is deprecated; use 'fuzzerllm studio' instead.")
     app = create_app(run_root_dir)
     web.run_app(app, host=host, port=port, print=logger.info)
 
@@ -976,6 +988,7 @@ def run_visualizer_in_background(
     The handle exposes `.stop()` which cleanly shuts down the AppRunner
     and lets the daemon thread exit.
     """
+    logger.warning("DEPRECATION NOTICE: Legacy aiohttp visualizer is deprecated; use 'fuzzerllm studio' instead.")
     ready = threading.Event()
     holder: dict[str, Any] = {}
 

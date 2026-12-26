@@ -8,6 +8,7 @@ mod v3_routes;
 mod providers_routes;
 mod queue_routes;
 mod routes;
+mod studio_routes;
 mod state;
 mod ws;
 
@@ -83,6 +84,14 @@ struct Cli {
     /// Directory to watch and ingest into the Arena target queue (repeatable).
     #[arg(long = "watch")]
     watch: Vec<PathBuf>,
+
+    /// Launch Unified Studio in Create mode (safe without --dangerously-execute-created-code).
+    #[arg(long, default_value_t = false)]
+    studio: bool,
+
+    /// Initial UI mode: "create" or "arena".
+    #[arg(long)]
+    mode: Option<String>,
 }
 
 /// Validates CLI arguments and determines which server mode to run.
@@ -90,6 +99,7 @@ fn validate_startup(cli: &Cli) -> Result<ServerMode, (i32, String)> {
     let has_manifest = cli.manifest.is_some();
     let has_replay = cli.replay.is_some();
     let has_watch = !cli.watch.is_empty();
+    let is_studio = cli.studio || cli.mode.as_deref() == Some("create");
 
     if has_manifest && has_replay {
         return Err((
@@ -105,7 +115,7 @@ fn validate_startup(cli: &Cli) -> Result<ServerMode, (i32, String)> {
         ));
     }
 
-    if !has_manifest && !has_replay && !has_watch {
+    if !has_manifest && !has_replay && !has_watch && !is_studio {
         return Err((
             2,
             "exactly one of --manifest, --replay, or --watch is required".to_string(),
@@ -122,8 +132,10 @@ fn validate_startup(cli: &Cli) -> Result<ServerMode, (i32, String)> {
 
     if has_manifest || has_watch {
         Ok(ServerMode::Live)
-    } else {
+    } else if has_replay {
         Ok(ServerMode::Replay)
+    } else {
+        Ok(ServerMode::Studio)
     }
 }
 
@@ -359,7 +371,7 @@ async fn main() -> ExitCode {
     };
 
     let auth = setup_auth(&cli);
-    tracing::info!(mode = match mode { ServerMode::Live => "live", ServerMode::Replay => "replay" }, ?auth, "arena server starting");
+    tracing::info!(mode = match mode { ServerMode::Live => "live", ServerMode::Replay => "replay", ServerMode::Studio => "studio" }, ?auth, "arena server starting");
 
     let db_path = match (&cli.replay, &cli.db) {
         (Some(path), _) => path.clone(),
@@ -436,6 +448,17 @@ async fn main() -> ExitCode {
         build_pool,
         started_at: std::time::Instant::now(),
         ensemble_shutdown_tx: Arc::new(tokio::sync::Mutex::new(None)),
+        exec_enabled: mode == ServerMode::Live && cli.dangerously_execute_created_code,
+        studio_state: Arc::new(tokio::sync::RwLock::new(arena_core::StudioStateSnapshot {
+            mode: if mode == ServerMode::Studio {
+                arena_core::StudioMode::Create
+            } else {
+                arena_core::StudioMode::Arena
+            },
+            exec_enabled: mode == ServerMode::Live && cli.dangerously_execute_created_code,
+            ..Default::default()
+        })),
+        studio_active_job: Arc::new(tokio::sync::Mutex::new(None)),
     };
 
     if mode == ServerMode::Live {
@@ -633,6 +656,8 @@ mod tests {
             db: None,
             autostart: false,
             watch: Vec::new(),
+            studio: false,
+            mode: None,
         }
     }
 
@@ -663,4 +688,18 @@ mod tests {
             "non-loopback host must generate a token"
         );
     }
+    #[test]
+    fn studio_mode_allows_without_danger_flag() {
+        let mut cli = cli_with("127.0.0.1", false, false, false, None);
+        cli.studio = true;
+        assert!(validate_startup(&cli).is_ok());
+    }
+
+    #[test]
+    fn studio_mode_create_flag_allows_without_danger_flag() {
+        let mut cli = cli_with("127.0.0.1", false, false, false, None);
+        cli.mode = Some("create".to_string());
+        assert!(validate_startup(&cli).is_ok());
+    }
+
 }

@@ -23,10 +23,12 @@ Phase 1 exit gate: full Cargo clippy + test, Vite typecheck + build, ruff + full
 ## Phase 2: Arena v4 Unified Studio (25 Milestones)
 
 See [ARENA_V4_STUDIO_MASTER_PLAN.md](arena_v4_studio/ARENA_V4_STUDIO_MASTER_PLAN.md) (`M441` to `M465`):
-* Wave 1 (`M441` to `M447`): Rust Studio backend, two-tier safety guard, Python JSONL streaming bridge, OpenAPI contract.
-* Wave 2 (`M448` to `M453`): Dual-mode `Create` and `Arena` header switcher, unified mode-aware Left Rail, Studio and Ranking views.
-* Wave 3 (`M454` to `M459`): Workbench repair diffs, OSS-Fuzz bundle preview/export, closed-loop Improve Harness handoff, Load Past Run Folder.
-* Wave 4 (`M460` to `M465`): `fuzzerllm studio` CLI, legacy visualizer parity gate, 1440x900 headless Brave visual audit, 4-angle security audit, deprecation notice, Phase 2 git checkpoint commit.
+- [x] Wave 1 (`M441` to `M447`): Rust Studio backend, two-tier safety guard, Python JSONL streaming bridge, OpenAPI contract.
+- [x] Wave 2 (`M448` to `M453`): Dual-mode `Create` and `Arena` header switcher, unified mode-aware Left Rail, Studio and Ranking views.
+- [x] Wave 3 (`M454` to `M459`): Workbench repair diffs, OSS-Fuzz bundle preview/export, closed-loop Improve Harness handoff, Load Past Run Folder.
+- [x] Wave 4 (`M460` to `M465`): `fuzzerllm studio` CLI, legacy visualizer parity gate, 1440x900 headless Brave visual audit, 4-angle security audit, deprecation notice, Phase 2 git checkpoint commit.
+
+Phase 2 (`M441` to `M465`) verified and ready for Checkpoint 2 commit.
 
 ## Phase 3: Core AI, Solvers, Oracles, AutoCodeRover, and Full 9-Language Parity (26 Milestones)
 

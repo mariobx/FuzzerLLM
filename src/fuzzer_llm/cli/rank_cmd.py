@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 from typing import Annotated
 
@@ -44,6 +45,10 @@ def rank_command(
     ranking_weights: Annotated[
         Path | None, typer.Option("--ranking-weights", help="Optional YAML/JSON priority_score weights override.")
     ] = None,
+    visualize: Annotated[bool, typer.Option("--visualize/--no-visualize", help="Open Unified Studio Create mode after ranking.")] = False,
+    legacy_visualizer: Annotated[bool, typer.Option("--legacy-visualizer", help="Use deprecated legacy aiohttp visualizer.")] = False,
+    host: Annotated[str, typer.Option("--host", help="Visualizer bind host.")] = "127.0.0.1",
+    port: Annotated[int, typer.Option("--port", help="Visualizer bind port.")] = 8787,
 ) -> None:
     """Scan a repository with 0 LLM tokens and write target_ranking.json + target_report.md."""
     if all_targets and limit is not None:
@@ -74,3 +79,26 @@ def rank_command(
     )
     typer.echo(f"  {json_path}")
     typer.echo(f"  {md_path}")
+
+    if visualize:
+        if not legacy_visualizer:
+            from fuzzer_llm.cli.studio_cmd import find_arena_binary
+
+            arena_bin = find_arena_binary()
+            if arena_bin is not None:
+                typer.echo(f"studio visualizer: http://{host}:{port}")
+                subprocess.run(
+                    [str(arena_bin), "--studio", "--mode", "create", "--host", host, "--port", str(port)],
+                )
+            else:
+                from fuzzer_llm.cli.visualize_cmd import run_visualizer_server
+
+                run_visualizer_server(output_dir, host=host, port=port)
+        else:
+            typer.echo(
+                "DEPRECATION NOTICE: --legacy-visualizer is deprecated; use `fuzzerllm studio` instead.",
+                err=True,
+            )
+            from fuzzer_llm.cli.visualize_cmd import run_visualizer_server
+
+            run_visualizer_server(output_dir, host=host, port=port)

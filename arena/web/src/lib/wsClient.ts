@@ -40,6 +40,8 @@ export type WsMessageType =
   | "campaign_header"
   | "queue_updated"
   | "synthesis_progress"
+  | "studio_stage_event"
+  | "studio_state_updated"
   | "error";
 
 export interface WsMessage {

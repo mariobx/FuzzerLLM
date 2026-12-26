@@ -319,6 +319,12 @@ pub enum WsServerMsg {
         message: String,
         ts_ms: i64,
     },
+    StudioStageEvent {
+        event: crate::studio::PipelineStageEvent,
+    },
+    StudioStateUpdated {
+        snapshot: Box<crate::studio::StudioStateSnapshot>,
+    },
 }
 
 #[cfg(test)]

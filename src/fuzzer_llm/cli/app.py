@@ -48,6 +48,7 @@ from fuzzer_llm.cli.security_ops_cmd import (
     triage_exploit_command,
 )
 from fuzzer_llm.cli.stateful_cmd import stateful_command
+from fuzzer_llm.cli.studio_cmd import studio_command
 from fuzzer_llm.cli.toolkit_cmd import (
     campaign_health_command,
     compare_db_command,
@@ -146,6 +147,7 @@ app.command("patch")(patch_command)
 app.command("oracle")(oracle_command)
 app.command("pr-fuzz")(pr_fuzz_command)
 app.command("arena")(arena_command)
+app.command("studio")(studio_command)
 app.command("arena-bridge")(arena_bridge_command)
 app.command("bench")(bench_command)
 app.command("boost")(boost_command)

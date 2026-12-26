@@ -14,6 +14,7 @@ pub mod crash_caps;
 pub mod queue_manager;
 pub mod sandbox;
 pub mod scheduler;
+pub mod studio_runner;
 pub mod war_room;
 
 pub use bridge::*;
@@ -27,4 +28,5 @@ pub use crash_caps::*;
 pub use queue_manager::*;
 pub use sandbox::*;
 pub use scheduler::*;
+pub use studio_runner::*;
 pub use war_room::*;

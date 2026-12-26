@@ -13,6 +13,7 @@ export interface RailTargetSummary {
   cov_edges: number;
   crashes: number;
   workers: number;
+  stage?: string;
 }
 
 export interface WorkspaceRailProps {
@@ -30,6 +31,7 @@ export interface WorkspaceRailProps {
   hostRamUsedMb: number;
   hostRamTotalMb: number;
   isReplay: boolean;
+  studioMode?: "create" | "arena";
 }
 
 type DotTone = "ok" | "warn" | "err" | "idle";
@@ -126,6 +128,7 @@ export function WorkspaceRail({
   hostRamUsedMb: _hostRamUsedMb,
   hostRamTotalMb: _hostRamTotalMb,
   isReplay,
+  studioMode = "arena",
 }: WorkspaceRailProps) {
   // Controlled purely by the `collapsed` prop from App.tsx.
   const isCollapsed = collapsed;

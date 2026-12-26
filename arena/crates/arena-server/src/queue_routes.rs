@@ -349,6 +349,9 @@ async fn create_queue_source(
     Json(req): Json<CreateSourceRequest>,
 ) -> Result<Json<QueueSource>, ApiError> {
     reject_replay(&state)?;
+    if !state.is_exec_enabled() {
+        return Err(ApiError::forbidden("queue execution is locked until --dangerously-execute-created-code is enabled"));
+    }
 
     let canonical = canonicalize_dir(&req.path)?;
     let canonical_str = canonical.to_string_lossy().to_string();

@@ -15,10 +15,12 @@ ROUTE_FILES = (
     ARENA_DIR / "crates" / "arena-server" / "src" / "providers_routes.rs",
     ARENA_DIR / "crates" / "arena-server" / "src" / "diagnostics_routes.rs",
     ARENA_DIR / "crates" / "arena-server" / "src" / "v3_routes.rs",
+    ARENA_DIR / "crates" / "arena-server" / "src" / "studio_routes.rs",
 )
 OPENAPI_YAML = ARENA_DIR / "openapi.yaml"
 API_TS = ARENA_DIR / "web" / "src" / "lib" / "api.ts"
 API_V3_TS = ARENA_DIR / "web" / "src" / "lib" / "apiV3.ts"
+STUDIO_API_TS = ARENA_DIR / "web" / "src" / "lib" / "studioApi.ts"
 WEB_SRC = ARENA_DIR / "web" / "src"
 CRATES_DIR = ARENA_DIR / "crates"
 
@@ -58,10 +60,12 @@ def _compile_rust_route_regex(route: str) -> re.Pattern[str]:
 
 
 def _extract_frontend_api_calls() -> set[str]:
-    """Extract REST endpoint patterns from api.ts and apiV3.ts, normalize, and prefix /api/v1."""
+    """Extract REST endpoint patterns from api.ts, apiV3.ts, and studioApi.ts."""
     text = API_TS.read_text(encoding="utf-8")
     if API_V3_TS.exists():
         text += "\n" + API_V3_TS.read_text(encoding="utf-8")
+    if STUDIO_API_TS.exists():
+        text += "\n" + STUDIO_API_TS.read_text(encoding="utf-8")
     raw_paths: list[str] = []
 
     for m in re.finditer(r"`([^`]*API_BASE[^`]*)`", text):
@@ -85,6 +89,9 @@ def _extract_frontend_api_calls() -> set[str]:
         if not path.startswith("/api/v1"):
             path = "/api/v1" + (path if path.startswith("/") else "/" + path)
         if path in ("/api/v1/{param}", "/api/v1{param}"):
+            continue
+        # Skip entries that contain newlines or semicolons (extraction artifacts)
+        if "\n" in path or ";" in path:
             continue
         if path:
             normalized.add(path)

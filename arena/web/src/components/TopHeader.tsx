@@ -31,9 +31,13 @@ import {
   Sparkles,
   Square,
   Terminal,
-  type LucideIcon,
+  ListFilter,
+  Lock,
+  Package,
+  Wand2,
+  Wrench,
+  LucideIcon,
 } from "lucide-react";
-
 import {
   fetchCampaignReplay,
   fetchHistoryCampaigns,
@@ -45,13 +49,16 @@ import {
 import type { TabId } from "../lib/glossary";
 import { arenaWs } from "../lib/wsClient";
 import { StatusDot, TooltipHint } from "./primitives";
-
 export type SurfaceMode = "glass";
 export type AccentPreset = "crimson" | "blue" | "amber";
-
+export type CreateTabId = "studio" | "ranking" | "workbench" | "ossfuzz";
 type CampaignState = string;
-
 export interface TopHeaderProps {
+  studioMode?: "create" | "arena";
+  onChangeStudioMode?: (mode: "create" | "arena") => void;
+  createTab?: CreateTabId;
+  onSelectCreateTab?: (tab: CreateTabId) => void;
+  execEnabled?: boolean;
   activeTab: TabId;
   onSelectTab: (tab: TabId) => void;
   campaignName: string;
@@ -74,21 +81,17 @@ export interface TopHeaderProps {
   logsOpen: boolean;
   onReplayLoaded?: (campaignId: string) => void;
 }
-
 type DotTone = "ok" | "warn" | "err" | "info" | "idle";
 type RunnerAction = "start" | "pause" | "resume" | "stop";
-
 interface CampaignHistoryEntry {
   id: string;
   name: string;
 }
-
 interface NavItem {
   id: TabId;
   label: string;
   icon: LucideIcon;
 }
-
 const NAV_ITEMS: readonly NavItem[] = [
   { id: "overview", label: "Overview", icon: Activity },
   { id: "queue", label: "Queue", icon: ListOrdered },
@@ -99,7 +102,17 @@ const NAV_ITEMS: readonly NavItem[] = [
   { id: "compare", label: "Compare", icon: GitCompare },
   { id: "nodes", label: "Nodes", icon: Server },
 ];
-
+interface CreateNavItem {
+  id: CreateTabId;
+  label: string;
+  icon: LucideIcon;
+}
+const CREATE_NAV_ITEMS: readonly CreateNavItem[] = [
+  { id: "studio", label: "Studio", icon: Wand2 },
+  { id: "ranking", label: "Ranking", icon: ListFilter },
+  { id: "workbench", label: "Workbench", icon: Wrench },
+  { id: "ossfuzz", label: "OSS-Fuzz", icon: Package },
+];
 const DURATION_OPTIONS: readonly {
   value: number;
   label: string;
@@ -110,7 +123,6 @@ const DURATION_OPTIONS: readonly {
   { value: 3600, label: "1h" },
   { value: 0, label: "Infinite" },
 ];
-
 const ACCENT_OPTIONS: readonly {
   value: AccentPreset;
   label: string;
@@ -132,18 +144,14 @@ const ACCENT_OPTIONS: readonly {
     swatch: "var(--status-warn)",
   },
 ];
-
 const WORKER_STEP = 1;
 const WORKER_MIN = 1;
-
 type LoadReplayPointsInput = Parameters<
   typeof arenaWs.loadReplayPoints
 >[0];
-
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
-
 function extractHistoryList(payload: unknown, depth = 0): unknown[] {
   if (Array.isArray(payload)) {
     return payload;
@@ -151,7 +159,6 @@ function extractHistoryList(payload: unknown, depth = 0): unknown[] {
   if (!isRecord(payload) || depth > 2) {
     return [];
   }
-
   const keys = ["campaigns", "items", "results", "data"];
   for (const key of keys) {
     const value = payload[key];
@@ -167,12 +174,10 @@ function extractHistoryList(payload: unknown, depth = 0): unknown[] {
   }
   return [];
 }
-
 function parseHistory(payload: unknown): CampaignHistoryEntry[] {
   const entries: CampaignHistoryEntry[] = [];
   const seen = new Set<string>();
   const rawEntries = extractHistoryList(payload);
-
   for (const value of rawEntries) {
     if (!isRecord(value)) {
       continue;
@@ -190,17 +195,14 @@ function parseHistory(payload: unknown): CampaignHistoryEntry[] {
       typeof rawName === "string" && rawName.trim().length > 0
         ? rawName
         : id;
-
     seen.add(id);
     entries.push({ id, name });
     if (entries.length >= 30) {
       break;
     }
   }
-
   return entries;
 }
-
 function clampWorkers(workers: number, hostCpuCores: number): number {
   const safeCores =
     Number.isFinite(hostCpuCores) && hostCpuCores > 0
@@ -209,7 +211,6 @@ function clampWorkers(workers: number, hostCpuCores: number): number {
   const safeWorkers = Number.isFinite(workers) ? Math.floor(workers) : 1;
   return Math.min(Math.max(WORKER_MIN, safeCores), Math.max(WORKER_MIN, safeWorkers));
 }
-
 function normalizeDuration(durationLimitSecs: number): number {
   if (durationLimitSecs <= 0) {
     return 0;
@@ -219,7 +220,6 @@ function normalizeDuration(durationLimitSecs: number): number {
   );
   return match ? match.value : 0;
 }
-
 function formatClock(seconds: number): string {
   const safeSeconds =
     Number.isFinite(seconds) && seconds > 0 ? Math.floor(seconds) : 0;
@@ -229,11 +229,9 @@ function formatClock(seconds: number): string {
   const pad = (value: number): string => String(value).padStart(2, "0");
   return `${pad(hours)}:${pad(minutes)}:${pad(secs)}`;
 }
-
 function formatBadgeCount(count: number): string {
   return count > 99 ? "99+" : String(count);
 }
-
 const headerStyle: CSSProperties = {
   position: "sticky",
   top: 10,
@@ -247,14 +245,12 @@ const headerStyle: CSSProperties = {
   maxHeight: 96,
   overflow: "hidden",
 };
-
 const topRowStyle: CSSProperties = {
   display: "flex",
   alignItems: "center",
   gap: 10,
   minWidth: 0,
 };
-
 const brandStyle: CSSProperties = {
   display: "flex",
   alignItems: "center",
@@ -262,7 +258,6 @@ const brandStyle: CSSProperties = {
   minWidth: 0,
   flex: "0 1 auto",
 };
-
 const brandTitleStyle: CSSProperties = {
   fontSize: 14,
   fontWeight: 700,
@@ -270,7 +265,6 @@ const brandTitleStyle: CSSProperties = {
   color: "var(--text-primary)",
   whiteSpace: "nowrap",
 };
-
 const statusPillStyle: CSSProperties = {
   display: "inline-flex",
   alignItems: "center",
@@ -286,18 +280,15 @@ const statusPillStyle: CSSProperties = {
   lineHeight: 1,
   whiteSpace: "nowrap",
 };
-
 const smallButtonStyle: CSSProperties = {
   height: 28,
   fontSize: 11,
   whiteSpace: "nowrap",
 };
-
 const smallIconButtonStyle: CSSProperties = {
   height: 28,
   width: 28,
 };
-
 const navTrackStyle: CSSProperties = {
   display: "flex",
   alignItems: "center",
@@ -312,14 +303,12 @@ const navTrackStyle: CSSProperties = {
   minWidth: 0,
   flex: "1 1 auto",
 };
-
 const workerEditorStyle: CSSProperties = {
   display: "inline-flex",
   alignItems: "center",
   gap: 4,
   height: 28,
 };
-
 const workerCountStyle: CSSProperties = {
   minWidth: 22,
   textAlign: "center",
@@ -328,7 +317,6 @@ const workerCountStyle: CSSProperties = {
   color: "var(--text-primary)",
   fontVariantNumeric: "tabular-nums",
 };
-
 function accentRowStyle(active: boolean): CSSProperties {
   return {
     display: "flex",
@@ -351,7 +339,6 @@ function accentRowStyle(active: boolean): CSSProperties {
     textAlign: "left",
   };
 }
-
 function tabButtonStyle(active: boolean): CSSProperties {
   return {
     display: "inline-flex",
@@ -377,7 +364,6 @@ function tabButtonStyle(active: boolean): CSSProperties {
     transition: "background 120ms ease, color 120ms ease",
   };
 }
-
 function countBadgeStyle(color: string): CSSProperties {
   return {
     marginLeft: 2,
@@ -398,7 +384,6 @@ function countBadgeStyle(color: string): CSSProperties {
     boxSizing: "border-box",
   };
 }
-
 const popoverSectionLabelStyle: CSSProperties = {
   fontSize: 10,
   fontWeight: 600,
@@ -407,14 +392,12 @@ const popoverSectionLabelStyle: CSSProperties = {
   color: "var(--text-muted)",
   marginBottom: 6,
 };
-
 const popoverNoteStyle: CSSProperties = {
   marginTop: 10,
   fontSize: 10,
   color: "var(--text-muted)",
   lineHeight: 1.4,
 };
-
 const swatchStyle = (color: string): CSSProperties => ({
   width: 12,
   height: 12,
@@ -423,8 +406,8 @@ const swatchStyle = (color: string): CSSProperties => ({
   border: "1px solid var(--border-default)",
   flex: "0 0 auto",
 });
-
 export const TopHeader: FC<TopHeaderProps> = ({
+  studioMode = "arena", onChangeStudioMode, createTab = "studio", onSelectCreateTab, execEnabled = true,
   activeTab,
   onSelectTab,
   campaignName,
@@ -458,15 +441,12 @@ export const TopHeader: FC<TopHeaderProps> = ({
   const [replayError, setReplayError] = useState(false);
   const [runnerBusy, setRunnerBusy] = useState(false);
   const [runnerError, setRunnerError] = useState(false);
-
   useEffect(() => {
     setDraftDuration(normalizeDuration(durationLimitSecs));
   }, [durationLimitSecs]);
-
   useEffect(() => {
     setDraftWorkers(clampWorkers(maxWorkers, hostCpuCores));
   }, [maxWorkers, hostCpuCores]);
-
   const loadHistory = useCallback(async () => {
     setHistoryLoading(true);
     setHistoryError(false);
@@ -479,11 +459,9 @@ export const TopHeader: FC<TopHeaderProps> = ({
       setHistoryLoading(false);
     }
   }, []);
-
   useEffect(() => {
     void loadHistory();
   }, [loadHistory]);
-
   const handleLoadReplay = useCallback(
     async (campaignId: string) => {
       setReplayLoadingId(campaignId);
@@ -494,11 +472,9 @@ export const TopHeader: FC<TopHeaderProps> = ({
           isRecord(payload) && isRecord(payload.data) ? payload.data : payload;
         const record = isRecord(body) ? body : {};
         const candidate = record.snapshots ?? record.points;
-
         if (!Array.isArray(candidate) || candidate.length === 0) {
           throw new Error("Replay contains no points");
         }
-
         const points = candidate as unknown as LoadReplayPointsInput;
         await Promise.resolve(arenaWs.loadReplayPoints(points));
         onReplayLoaded?.(campaignId);
@@ -510,7 +486,6 @@ export const TopHeader: FC<TopHeaderProps> = ({
     },
     [onReplayLoaded],
   );
-
   const normalizedRunnerState = String(runnerState).toLowerCase();
   const normalizedWsStatus = wsStatus.toLowerCase();
   const runnerLocked = isReplay || normalizedRunnerState === "replay";
@@ -520,24 +495,20 @@ export const TopHeader: FC<TopHeaderProps> = ({
       normalizedRunnerState === "active");
   const isPaused = !runnerLocked && normalizedRunnerState === "paused";
   const configLocked = isRunning || isPaused || runnerLocked;
-
   const streamLive = normalizedWsStatus === "connected";
   const streamReconnecting =
     normalizedWsStatus === "reconnecting" ||
     normalizedWsStatus === "connecting";
-
   const streamLabel = streamLive
     ? "Stream: Live 5 Hz"
     : streamReconnecting
       ? "Stream: Reconnecting"
       : "Stream: Offline";
-
   const streamTone: DotTone = streamLive
     ? "ok"
     : streamReconnecting
       ? "warn"
       : "idle";
-
   const runnerLabel = isReplay
     ? "Replay"
     : isRunning
@@ -545,7 +516,6 @@ export const TopHeader: FC<TopHeaderProps> = ({
       : isPaused
         ? "Paused"
         : "Idle";
-
   const runnerTone: DotTone = isReplay
     ? "info"
     : isRunning
@@ -553,9 +523,7 @@ export const TopHeader: FC<TopHeaderProps> = ({
       : isPaused
         ? "warn"
         : "idle";
-
   const elapsedLabel = formatClock(elapsedSecs);
-
   const handleRunnerAction = useCallback(
     async (action: RunnerAction) => {
       setRunnerBusy(true);
@@ -581,7 +549,6 @@ export const TopHeader: FC<TopHeaderProps> = ({
     },
     [draftDuration, draftWorkers, hostCpuCores],
   );
-
   const bumpWorkers = useCallback(
     (delta: number) => {
       setDraftWorkers((prev) =>
@@ -590,17 +557,28 @@ export const TopHeader: FC<TopHeaderProps> = ({
     },
     [hostCpuCores],
   );
-
   const canPause = isRunning && !runnerBusy;
   const canResume = isPaused && !runnerBusy;
   const canStop = (isRunning || isPaused) && !runnerBusy;
   const canStart = !configLocked && !runnerBusy;
-
   return (
     <header className="arena-surface-floating" style={headerStyle}>
       <div style={topRowStyle}>
         <div style={brandStyle}>
-          <span style={brandTitleStyle}>ARENA</span>
+          <span style={brandTitleStyle}>{studioMode === "create" ? "STUDIO" : "ARENA"}</span>
+          <div role="group" aria-label="Studio mode" style={{ display: "inline-flex", gap: 4 }}>
+            <button type="button" aria-pressed={studioMode === "create"} onClick={() => onChangeStudioMode?.("create")} style={tabButtonStyle(studioMode === "create")}>
+              Create
+            </button>
+            <button type="button" aria-pressed={studioMode === "arena"} onClick={() => onChangeStudioMode?.("arena")} style={tabButtonStyle(studioMode === "arena")}>
+              Arena
+            </button>
+          </div>
+          {!execEnabled && !isReplay ? (
+            <span style={statusPillStyle}>
+              <Lock size={11} /> Exec Locked
+            </span>
+          ) : null}
           <span style={statusPillStyle}>
             <StatusDot tone={runnerTone} />
             {runnerLabel}
@@ -624,10 +602,8 @@ export const TopHeader: FC<TopHeaderProps> = ({
             {campaignName || "No campaign"}
           </span>
         </div>
-
         <div style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 6 }}>
           {activeWorkers}/{maxWorkers} workers
-
           {!configLocked ? (
             <div style={workerEditorStyle}>
               <TooltipHint content="Fewer workers">
@@ -657,7 +633,6 @@ export const TopHeader: FC<TopHeaderProps> = ({
               </TooltipHint>
             </div>
           ) : null}
-
           <Select.Root
             value={String(draftDuration)}
             onValueChange={(value) => setDraftDuration(Number(value))}
@@ -675,7 +650,6 @@ export const TopHeader: FC<TopHeaderProps> = ({
               ))}
             </Select.Content>
           </Select.Root>
-
           {canStart ? (
             <Button
               size="1"
@@ -688,7 +662,6 @@ export const TopHeader: FC<TopHeaderProps> = ({
               Start
             </Button>
           ) : null}
-
           {canPause ? (
             <Button
               size="1"
@@ -701,7 +674,6 @@ export const TopHeader: FC<TopHeaderProps> = ({
               Pause
             </Button>
           ) : null}
-
           {canResume ? (
             <Button
               size="1"
@@ -714,7 +686,6 @@ export const TopHeader: FC<TopHeaderProps> = ({
               Resume
             </Button>
           ) : null}
-
           {canStop ? (
             <Button
               size="1"
@@ -728,7 +699,6 @@ export const TopHeader: FC<TopHeaderProps> = ({
               Stop
             </Button>
           ) : null}
-
           <Popover.Root>
             <Popover.Trigger>
               <IconButton
@@ -770,7 +740,6 @@ export const TopHeader: FC<TopHeaderProps> = ({
               </div>
             </Popover.Content>
           </Popover.Root>
-
           <DropdownMenu.Root
             onOpenChange={(open) => {
               if (open) {
@@ -819,7 +788,6 @@ export const TopHeader: FC<TopHeaderProps> = ({
               ) : null}
             </DropdownMenu.Content>
           </DropdownMenu.Root>
-
           <TooltipHint content={logsOpen ? "Hide logs" : "Show logs"}>
             <IconButton
               variant="soft"
@@ -831,7 +799,6 @@ export const TopHeader: FC<TopHeaderProps> = ({
               <Terminal size={14} />
             </IconButton>
           </TooltipHint>
-
           <TooltipHint content="Help">
             <IconButton
               variant="soft"
@@ -845,9 +812,24 @@ export const TopHeader: FC<TopHeaderProps> = ({
           </TooltipHint>
         </div>
       </div>
-
       <nav style={navTrackStyle} aria-label="Primary navigation">
-        {NAV_ITEMS.map((item) => {
+        {studioMode === "create" ? (
+          <>
+          {CREATE_NAV_ITEMS.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      aria-pressed={createTab === item.id}
+                      style={tabButtonStyle(createTab === item.id)}
+                      onClick={() => onSelectCreateTab?.(item.id)}
+                    >
+                      <item.icon size={13} /> {item.label}
+                    </button>
+                  ))}
+          </>
+        ) : (
+          <>
+          {NAV_ITEMS.map((item) => {
           const active = activeTab === item.id;
           const Icon = item.icon;
           const badge =
@@ -856,7 +838,6 @@ export const TopHeader: FC<TopHeaderProps> = ({
               : item.id === "queue"
                 ? queueBuildingCount
                 : 0;
-
           return (
             <button
               key={item.id}
@@ -881,8 +862,9 @@ export const TopHeader: FC<TopHeaderProps> = ({
             </button>
           );
         })}
+          </>
+        )}
       </nav>
-
       {runnerError ? (
         <span
           role="status"
@@ -901,5 +883,4 @@ export const TopHeader: FC<TopHeaderProps> = ({
     </header>
   );
 };
-
 export default TopHeader;

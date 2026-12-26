@@ -166,6 +166,7 @@ def fuzz_command(
         False, "--heuristic-triage", help="Skip LLM triage; use heuristics for Stage 1b."
     ),
     visualize: bool = typer.Option(False, "--visualize/--no-visualize", help="Serve the visualizer."),
+    legacy_visualizer: bool = typer.Option(False, "--legacy-visualizer", help="Use deprecated legacy aiohttp visualizer instead of Unified Studio."),
     host: str = typer.Option("127.0.0.1", "--host", help="Visualizer host."),
     port: int = typer.Option(8095, "--port", help="Visualizer port."),
     keep_alive: bool = typer.Option(False, "--keep-alive", help="Keep visualizer running at exit."),
@@ -341,8 +342,43 @@ def fuzz_command(
     if visualize:
         from fuzzer_llm.visualizer.server import run_visualizer_in_background
 
-        _thread, viz_stop_handle = run_visualizer_in_background(run_root_dir, host=host, port=port)
-        typer.echo(f"visualizer: http://{host}:{port} serving {run_root_dir}")
+        if not legacy_visualizer:
+            import subprocess as _subprocess
+
+            from fuzzer_llm.cli.studio_cmd import find_arena_binary
+
+            arena_bin = find_arena_binary()
+            if arena_bin is not None:
+                proc = _subprocess.Popen(
+                    [str(arena_bin), "--studio", "--mode", "create", "--host", host, "--port", str(port)],
+                )
+
+                class _StudioStopHandle:
+                    """Lightweight handle to stop the Unified Studio process."""
+
+                    def __init__(self, p: _subprocess.Popen[bytes]) -> None:
+                        self._proc = p
+
+                    def stop(self) -> None:
+                        """Terminate the studio process gracefully, then forcefully."""
+                        self._proc.terminate()
+                        try:
+                            self._proc.wait(timeout=5)
+                        except _subprocess.TimeoutExpired:
+                            self._proc.kill()
+                            self._proc.wait(timeout=5)
+
+                viz_stop_handle = _StudioStopHandle(proc)
+                typer.echo(f"studio visualizer: http://{host}:{port} serving {run_root_dir}")
+            else:
+                typer.echo("WARNING: arena binary not found; falling back to legacy visualizer.")
+                _thread, viz_stop_handle = run_visualizer_in_background(run_root_dir, host=host, port=port)
+        else:
+            typer.echo(
+                "DEPRECATION NOTICE: --legacy-visualizer is deprecated; use `fuzzerllm studio` instead.",
+                err=True,
+            )
+            _thread, viz_stop_handle = run_visualizer_in_background(run_root_dir, host=host, port=port)
 
     try:
         # ---------------------------------------------------------- #

@@ -8,6 +8,7 @@ pub mod protocol;
 pub mod providers;
 pub mod queue;
 pub mod store;
+pub mod studio;
 
 pub use crash::*;
 pub use diagnostics::*;
@@ -16,4 +17,4 @@ pub use metrics::*;
 pub use protocol::*;
 pub use providers::*;
 pub use queue::*;
-pub use store::*;
+pub use store::*;pub use studio::*;

@@ -1429,11 +1429,22 @@ def handle_bridge_request(
         elif action in ("seed_synthesis", "synthesize_seeds"):
             return _seed_synthesis(req, emit_progress=emit_progress)
 
+        elif action in (
+            "studio-rank",
+            "studio-fuzz",
+            "studio-repair",
+            "studio-load-run",
+            "studio-improve-from-arena",
+        ):
+            from fuzzer_llm.cli.studio_bridge import handle_studio_action
+
+            return handle_studio_action(action, req, emit_progress=emit_progress)
         else:
             return {"ok": False, "error": f"unknown action: {action}"}
 
     except Exception as e:
-        return {"ok": False, "error": f"Internal bridge error: {str(e)}"}
+        from fuzzer_llm.cli.studio_bridge import redact_secrets
+        return {"ok": False, "error": f"Internal bridge error: {redact_secrets(str(e))}"}
 
 
 @app.command()
@@ -1463,8 +1474,14 @@ def arena_bridge_command(stream: bool = STREAM_OPT) -> None:
             sys.stdout.write(json.dumps(result) + "\n")
         sys.stdout.flush()
 
+    except json.JSONDecodeError:
+        error_resp = {"ok": False, "error": "invalid JSON request"}
+        sys.stdout.write(json.dumps(error_resp) + "\n")
+        sys.stdout.flush()
+        sys.exit(1)
     except Exception as e:
-        error_resp = {"ok": False, "error": f"Fatal bridge error: {str(e)}"}
+        from fuzzer_llm.cli.studio_bridge import redact_secrets
+        error_resp = {"ok": False, "error": f"Fatal bridge error: {redact_secrets(str(e))}"}
         sys.stdout.write(json.dumps(error_resp) + "\n")
         sys.stdout.flush()
         sys.exit(1)

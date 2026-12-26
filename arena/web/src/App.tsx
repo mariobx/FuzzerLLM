@@ -43,6 +43,48 @@ import { CorpusView } from "./components/CorpusView";
 import { SeedSynthesisView } from "./components/SeedSynthesisView";
 import { CompareView } from "./components/CompareView";
 import { NodesView } from "./components/NodesView";
+import type { CreateTabId } from "./components/TopHeader";
+import SafetyLockBanner from "./components/SafetyLockBanner";
+import { StudioView } from "./components/StudioView";
+import { RankingView } from "./components/RankingView";
+import WorkbenchView from "./components/WorkbenchView";
+import { OssFuzzView } from "./components/OssFuzzView";
+import {
+  cancelStudioJob,
+  fetchStudioState,
+  handoffToArena,
+  improveFromArena,
+  launchStudioJob,
+  listStudioRuns,
+  loadStudioRun,
+} from "./lib/studioApi";
+import type {
+  PipelineStageEvent,
+  StudioJobSpec,
+  StudioRunFolder,
+  StudioStateSnapshot,
+  StudioTargetArtifact,
+} from "./types/studio";
+
+const INITIAL_STUDIO_STATE: StudioStateSnapshot = {
+  mode: "create",
+  exec_enabled: false,
+  active_job_id: undefined,
+  job_status: "idle",
+  stage: "",
+  usage: {
+    prompt_tokens: 0,
+    completion_tokens: 0,
+    total_tokens: 0,
+    estimated_cost_usd: 0,
+    model: "",
+    provider_id: "",
+  },
+  candidates: [],
+  targets: [],
+  events: [],
+  loaded_run_dir: undefined,
+};
 
 const TAB_ORDER: TabId[] = [
   "overview",
@@ -150,6 +192,168 @@ export default function App(): ReactElement {
   const [crashes, setCrashes] = useState<CrashSummary[]>([]);
   const [timeSeries, setTimeSeries] = useState<TelemetryPoint[]>([]);
   const [targetTimeSeries, setTargetTimeSeries] = useState<Record<string, TelemetryPoint[]>>({});
+  const [studioMode, setStudioMode] = useState<"create" | "arena">("arena");
+  const [createTab, setCreateTab] = useState<CreateTabId>("studio");
+  const [execEnabled, setExecEnabled] = useState<boolean>(true);
+  const [studioState, setStudioState] = useState<StudioStateSnapshot>(INITIAL_STUDIO_STATE);
+  const [studioRuns, setStudioRuns] = useState<StudioRunFolder[]>([]);
+  const [studioBusy, setStudioBusy] = useState<boolean>(false);
+  const [workbenchGuidance, setWorkbenchGuidance] = useState<string>("");
+
+  const refreshStudioState = async (): Promise<void> => {
+    const snap = await fetchStudioState();
+    setStudioState(snap);
+    setExecEnabled(snap.exec_enabled);
+  };
+
+  const handleRefreshStudioRuns = async (): Promise<void> => {
+    const res = await listStudioRuns();
+    setStudioRuns(Array.isArray(res.runs) ? res.runs : []);
+  };
+
+  const handleLaunchStudioJob = async (
+    spec: Partial<StudioJobSpec> & { kind: StudioJobSpec["kind"] }
+  ): Promise<void> => {
+    setStudioBusy(true);
+    try {
+      await launchStudioJob(spec);
+      await refreshStudioState();
+    } finally {
+      setStudioBusy(false);
+    }
+  };
+
+  const handleCancelStudioJob = async (jobId: string): Promise<void> => {
+    await cancelStudioJob(jobId);
+    await refreshStudioState();
+  };
+
+  const handleLoadStudioRun = async (path: string): Promise<void> => {
+    const snap = await loadStudioRun(path);
+    setStudioState(snap);
+    setExecEnabled(snap.exec_enabled);
+  };
+
+  const handleSendToArena = async (
+    targetOrId: string | StudioTargetArtifact,
+    switchToArena = false
+  ): Promise<void> => {
+    const targetId = typeof targetOrId === "string" ? targetOrId : targetOrId.target_id;
+    const target = studioState.targets.find((t) => t.target_id === targetId);
+    if (!target) return;
+    await handoffToArena({
+      target_id: target.target_id,
+      harness_path: target.harness_path ?? undefined,
+      harness_code: target.harness_code,
+      language: target.language,
+      corpus_dir: target.corpus_dir ?? undefined,
+      dict_entries: target.dict_entries,
+      switch_to_arena: switchToArena,
+    });
+    await refreshStudioState();
+    setSelectedTargetId(target.target_id);
+    if (switchToArena) {
+      setStudioMode("arena");
+      setActiveTab("queue");
+    }
+  };
+
+  const handleRunRepair = async (payload: {
+    target_id: string;
+    harness_code: string;
+    compiler_error: string;
+    guidance: string;
+    provider_id?: string;
+    model?: string;
+    language: string;
+  }): Promise<void> => {
+    await launchStudioJob({
+      kind: "repair",
+      target_id: payload.target_id,
+      harness_code: payload.harness_code,
+      compiler_error: payload.compiler_error,
+      guidance: payload.guidance,
+      provider_id: payload.provider_id,
+      model: payload.model,
+    });
+    await refreshStudioState();
+  };
+
+  const handleGenerateFromRanking = async (selectedSymbols: string[]): Promise<void> => {
+    await launchStudioJob({ kind: "fuzz", selected_symbols: selectedSymbols });
+    setCreateTab("studio");
+    await refreshStudioState();
+  };
+
+  const handleImproveFromArena = async (targetId: string): Promise<void> => {
+    const res = await improveFromArena({ target_id: targetId });
+    setWorkbenchGuidance(res.guidance);
+    setSelectedTargetId(targetId);
+    setStudioMode("create");
+    setCreateTab("workbench");
+  };
+
+  const studioRailTargets = useMemo<RailTargetSummary[]>(
+    () =>
+      studioState.targets.map(
+        (t) =>
+          ({
+            target_id: t.target_id,
+            name: t.symbol || t.target_id,
+            language: t.language,
+            stage: t.stage,
+            status: "idle",
+            execs_per_sec: 0,
+            cov_edges: 0,
+            crashes: 0,
+            workers: 0,
+          } as RailTargetSummary)
+      ),
+    [studioState.targets]
+  );
+
+  useEffect(() => {
+    fetchStudioState()
+      .then((snap) => {
+        setStudioState(snap);
+        setExecEnabled(snap.exec_enabled);
+        if (snap.mode === "create") setStudioMode("create");
+      })
+      .catch(() => undefined);
+    handleRefreshStudioRuns().catch(() => undefined);
+  }, []);
+
+  useEffect(() => {
+    if (studioState.job_status !== "running") return;
+    const id = window.setInterval(() => {
+      refreshStudioState().catch(() => undefined);
+    }, 2500);
+    return () => window.clearInterval(id);
+  }, [studioState.job_status]);
+
+  useEffect(() => {
+    const onStateUpdated = (ev: Event) => {
+      const detail = (ev as CustomEvent<StudioStateSnapshot>).detail;
+      if (detail) {
+        setStudioState(detail);
+        setExecEnabled(detail.exec_enabled);
+      } else {
+        refreshStudioState().catch(() => undefined);
+      }
+    };
+    const onStageEvent = (ev: Event) => {
+      const detail = (ev as CustomEvent<PipelineStageEvent>).detail;
+      if (detail) {
+        refreshStudioState().catch(() => undefined);
+      }
+    };
+    document.addEventListener("studio_state_updated", onStateUpdated);
+    document.addEventListener("studio_stage_event", onStageEvent);
+    return () => {
+      document.removeEventListener("studio_state_updated", onStateUpdated);
+      document.removeEventListener("studio_stage_event", onStageEvent);
+    };
+  }, []);
 
   const headerRecord: object = campaignMeta?.campaign ?? {};
   const campaignName =
@@ -729,7 +933,7 @@ const renderTab = (): ReactElement => {
           />
         );
       case "coverage":
-        return <CoverageView targets={targets} isReplay={isReplay} />;
+        return <CoverageView targets={targets} isReplay={isReplay} onImproveHarness={(tid: string) => { void handleImproveFromArena(tid); }} />;
       case "crashes":
         return <CrashesView isReplay={isReplay} />;
       case "corpus":
@@ -766,6 +970,11 @@ const renderTab = (): ReactElement => {
     <div className="arena-app" data-surface={surface} data-accent={accent}>
       <LiquidGlassBackdrop />
       <TopHeader
+        studioMode={studioMode}
+        onChangeStudioMode={setStudioMode}
+        createTab={createTab}
+        onSelectCreateTab={setCreateTab}
+        execEnabled={execEnabled}
         activeTab={activeTab}
         onSelectTab={setActiveTab}
         campaignName={campaignName}
@@ -790,9 +999,10 @@ const renderTab = (): ReactElement => {
       />
       <div className="arena-body">
         <WorkspaceRail
+          studioMode={studioMode}
           collapsed={railCollapsed}
           onToggleCollapse={toggleRail}
-          targets={filteredRailTargets}
+          targets={studioMode === "create" ? studioRailTargets : filteredRailTargets}
           batches={batches}
           selectedBatch={selectedBatch}
           onSelectBatch={handleBatchChange}
@@ -806,7 +1016,69 @@ const renderTab = (): ReactElement => {
           isReplay={isReplay}
         />
         <main className="arena-main">
-          <ErrorBoundary viewName={activeTab} resetKey={`${activeTab}:${selectedTargetId ?? "all"}`} onOpenDiagnostics={openDiagnostics}>{renderTab()}</ErrorBoundary>
+          <ErrorBoundary
+            viewName={studioMode === "create" ? createTab : activeTab}
+            resetKey={`${studioMode}:${studioMode === "create" ? createTab : activeTab}:${selectedTargetId ?? "all"}`}
+            onOpenDiagnostics={openDiagnostics}
+          >
+            {studioMode === "create" ? (
+              <>
+                {createTab === "studio" ? (
+                  <StudioView
+                    studioState={studioState}
+                    runs={studioRuns}
+                    busy={studioBusy}
+                    onLaunchJob={handleLaunchStudioJob}
+                    onCancelJob={handleCancelStudioJob}
+                    onLoadRun={handleLoadStudioRun}
+                    onRefreshRuns={handleRefreshStudioRuns}
+                    onSendToArena={(targetId) => handleSendToArena(targetId, true)}
+                    onSelectTarget={(targetId) => {
+                      setSelectedTargetId(targetId);
+                      setCreateTab("workbench");
+                    }}
+                  />
+                ) : null}
+                {createTab === "ranking" ? (
+                  <RankingView
+                    candidates={studioState.candidates}
+                    busy={studioBusy}
+                    onGenerateHarnesses={(syms) => {
+                      void handleGenerateFromRanking(syms);
+                    }}
+                    onRunRank={() => setCreateTab("studio")}
+                  />
+                ) : null}
+                {createTab === "workbench" ? (
+                  <WorkbenchView
+                    targets={studioState.targets}
+                    selectedTargetId={selectedTargetId}
+                    initialGuidance={workbenchGuidance}
+                    busy={studioBusy}
+                    onSelectTarget={setSelectedTargetId}
+                    onRunRepair={handleRunRepair}
+                    onSendToArena={handleSendToArena}
+                  />
+                ) : null}
+                {createTab === "ossfuzz" ? (
+                  <OssFuzzView
+                    targets={studioState.targets}
+                    selectedTargetId={selectedTargetId}
+                    onSelectTarget={setSelectedTargetId}
+                  />
+                ) : null}
+              </>
+            ) : (
+              <>
+                <SafetyLockBanner
+                  execEnabled={execEnabled}
+                  isReplay={isReplay}
+                  onSwitchToCreate={() => setStudioMode("create")}
+                />
+                {renderTab()}
+              </>
+            )}
+          </ErrorBoundary>
         </main>
       </div>
       <LogsDrawer
