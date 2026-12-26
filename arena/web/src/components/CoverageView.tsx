@@ -1,3 +1,4 @@
+import { FrontierBlockerCard } from "./FrontierBlockerCard";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { EChartsOption } from "echarts";
 import { Wrench,
@@ -1309,6 +1310,18 @@ export function CoverageView({ targets, isReplay, onImproveHarness }: CoverageVi
             </ul>
           </div>
         </GlassCard>
+      </div>
+      <div className="mt-3">
+        <FrontierBlockerCard
+          blockers={rankedBlockers.slice(0, 8).map((b, idx) => ({
+            caller: b.function_name || baseName(b.file),
+            uncovered_callees: [baseName(b.file)],
+            sink_roi_score: Math.max(1, 10 - idx),
+            depth: 1,
+            recommended_focus:
+              idx < 2 ? "high_value_sink_gate" : "branch_frontier_unlock",
+          }))}
+        />
       </div>
     </div>
   );

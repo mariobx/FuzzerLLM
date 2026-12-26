@@ -615,7 +615,7 @@ function TargetsPanel({
     const maxCrashes = Math.max(1, ...ordered.map((row) => row.crashes));
 
     return {
-      grid: { left: 8, right: 32, top: 32, bottom: 8, containLabel: true },
+      grid: { left: 8, right: 64, top: 32, bottom: 8, containLabel: true },
       legend: {
         textStyle: { color: mutedColor },
         data: ["Coverage Edges", "Execs/s", "Crashes"],

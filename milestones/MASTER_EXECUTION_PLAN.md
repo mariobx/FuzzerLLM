@@ -144,6 +144,30 @@ and non-standard project layout detection.
 CliRunner-based integration tests covering all three Wave M subcommands with
 temporary directories and synthetic input files.
 
+## Phase 12: Wave N (M588-M595)
+
+| ID | Title | Status |
+|----|-------|--------|
+| M588 | Metamorphic test harness generation | Done |
+| M589 | Coverage frontier analysis | Done |
+| M590 | Invariant replay hooks | Done |
+| M591 | Differential oracle v1-v2 support | Done |
+| M592 | Multi-language harness templates | Done |
+| M593 | Frontier blocker summarization | Done |
+| M594 | CLI subcommand registration | Done |
+| M595 | Integration tests for Wave N commands | Done |
+
+## Phase 12 Wave N (M588-M595)
+
+- **M588**: Coverage frontier analysis and blocker identification
+- **M589**: Metamorphic test harness generation for multiple languages
+- **M590**: Invariant replay hooks for metamorphic testing
+- **M591**: Call graph parsing and frontier computation
+- **M592**: Differential oracle kind support (v1 vs v2)
+- **M593**: Round-trip inverse function harness generation
+- **M594**: Offline Typer CLI subcommands for metamorphic-harness and coverage-frontier
+- **M595**: Integration tests and security matrix verification
+
 ## Explicitly Cut or Deferred
 
 * Cut (7): `M499` (KVM/Nyx VM snapshots), `M498` (LibAFL crate rewrite), `M483` (SymCC/QSYM LLVM passes), `M507` (networked MBFuzzer), `M504` (DUALLM), `M496` (LibAFLGo paper comparison), `M490` (IssueMut).
