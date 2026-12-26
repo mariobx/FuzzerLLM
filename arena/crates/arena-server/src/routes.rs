@@ -261,6 +261,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .merge(crate::dedup_routes::dedup_router())
         .merge(crate::forecast_routes::forecast_router())
         .merge(crate::genealogy_routes::genealogy_router())
+        .merge(crate::slo_routes::slo_router())
         .layer(middleware::from_fn_with_state(
             state.clone(),
             auth::require_auth_middleware,

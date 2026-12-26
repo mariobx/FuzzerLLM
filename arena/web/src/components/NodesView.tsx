@@ -1,3 +1,4 @@
+import { SloWatchdogBanner } from "./SloWatchdogBanner";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useWorkspace } from "../lib/workspaceContext";
 import type { ColumnDef } from "@tanstack/react-table";
@@ -755,6 +756,8 @@ export function NodesView({ targets, isReplay }: NodesViewProps) {
           },
         ]}
       />
+
+      <SloWatchdogBanner execsPerSec={localHost?.execs_per_sec ?? 0} stabilityPct={99.0} rssMb={localHost?.ram_used_mb ?? 0} />
 
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-2">

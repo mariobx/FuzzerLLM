@@ -204,6 +204,16 @@ testable components that do not execute untrusted targets.
 - [x] M610
 - [x] M611
 
+## Phase 15: Wave Q (M612 to M619, Rust ddmin Delta-Debugger, Campaign SLO Watchdog, Stateful API Sequence Generator, Hardened CI Workflow Synthesizer, SLO/ddmin Routes, SloWatchdogBanner, Wave Q CLI, and Self-Fuzz v8)
+- [x] M612
+- [x] M613
+- [x] M614
+- [x] M615
+- [x] M616
+- [x] M617
+- [x] M618
+- [x] M619
+
 ## Explicitly Cut or Deferred
 
 * Cut (7): `M499` (KVM/Nyx VM snapshots), `M498` (LibAFL crate rewrite), `M483` (SymCC/QSYM LLVM passes), `M507` (networked MBFuzzer), `M504` (DUALLM), `M496` (LibAFLGo paper comparison), `M490` (IssueMut).
