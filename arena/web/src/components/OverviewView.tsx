@@ -21,6 +21,7 @@ import {
 import { SyncedTimeChart } from "./charts/SyncedTimeChart";
 import type { ChartSeriesDef } from "./charts/SyncedTimeChart";
 import { useWorkspace } from "../lib/workspaceContext";
+import { formatInteger, formatNumber, formatPercent } from "../lib/formatters";
 
 export interface Anomaly {
   kind: string;
@@ -111,26 +112,7 @@ const STABILITY_SERIES: ChartSeriesDef[] = [
 
 const STABILITY_THRESHOLD = 85;
 
-function formatNumber(value: number | null | undefined): string {
-  if (value === null || value === undefined || !Number.isFinite(value)) {
-    return "n/a";
-  }
-  return value.toLocaleString("en-US", { maximumFractionDigits: 1 });
-}
 
-function formatInteger(value: number): string {
-  if (!Number.isFinite(value)) {
-    return "n/a";
-  }
-  return Math.round(value).toLocaleString("en-US");
-}
-
-function formatPercent(value: number): string {
-  if (!Number.isFinite(value)) {
-    return "n/a";
-  }
-  return `${value.toFixed(1)}%`;
-}
 
 function stateTone(state: string): "ok" | "warn" | "err" | "info" | "idle" {
   const normalized = state.toLowerCase();

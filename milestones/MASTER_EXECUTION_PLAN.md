@@ -46,14 +46,14 @@ Phase 3 exit gate: full 9-language tests, self-fuzzing FuzzerLLM itself, ablatio
 
 ## Phase 5: Wave G (M532 to M539, Academic SOTA and Live Forensics Surfacing)
 
-- [ ] M532: Wave G milestone.
-- [ ] M533: Wave G milestone.
-- [ ] M534: Wave G milestone.
-- [ ] M535: Wave G milestone.
-- [ ] M536: Wave G milestone.
-- [ ] M537: Wave G milestone.
-- [ ] M538: Wave G milestone.
-- [ ] M539: Wave G milestone.
+- [x] M532: Wave G milestone.
+- [x] M533: Wave G milestone.
+- [x] M534: Wave G milestone.
+- [x] M535: Wave G milestone.
+- [x] M536: Wave G milestone.
+- [x] M537: Wave G milestone.
+- [x] M538: Wave G milestone.
+- [x] M539: Wave G milestone.
 
 ## Explicitly Cut or Deferred
 

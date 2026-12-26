@@ -1,5 +1,6 @@
 // arena/web/src/views/CrashesView.tsx
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { PatchPreviewPanel } from "./PatchPreviewPanel";
 import type { ReactNode } from "react";
 import type { ColumnDef } from "@tanstack/react-table";
 import {
@@ -1357,6 +1358,7 @@ export function CrashesView({ isReplay }: CrashesViewProps) {
                       </div>
                       <HexPayloadViewer bytes={hexPreview} />
                     </section>
+                    <PatchPreviewPanel crashId={detail?.id ?? selectedId} targetId={detail?.target_id ?? null} />
                   </div>
                 )}
               </div>

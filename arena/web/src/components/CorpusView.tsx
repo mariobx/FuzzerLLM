@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { CorpusDistillButton } from "./CorpusDistillButton";
 import type { ChangeEvent, DragEvent } from "react";
 import type { ColumnDef } from "@tanstack/react-table";
 import type { EChartsOption } from "echarts";
@@ -1204,6 +1205,7 @@ export function CorpusView({ targets, isReplay }: CorpusViewProps) {
                   <Minimize2 className="h-3.5 w-3.5" />
                   Minimize Corpus
                 </button>
+                <CorpusDistillButton targetId={activeTargetId} onDistilled={() => void loadSeeds(activeTargetId, page)} />
                 <button
                   type="button"
                   onClick={handleSynthesize}

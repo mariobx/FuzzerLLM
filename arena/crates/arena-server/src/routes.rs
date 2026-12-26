@@ -251,6 +251,8 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .merge(crate::diagnostics_routes::diagnostics_router())
         .merge(crate::v3_routes::v3_router())
         .merge(crate::studio_routes::studio_router())
+        .merge(crate::forensics_routes::forensics_router())
+        .merge(crate::patch_routes::patch_router())
         .layer(middleware::from_fn_with_state(
             state.clone(),
             auth::require_auth_middleware,

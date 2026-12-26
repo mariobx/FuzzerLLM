@@ -256,6 +256,12 @@ export function RankingView({
             <Filter className="h-4 w-4" />
             Ranking Controls
           </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="arena-glass-pill text-[11px] text-[var(--text-secondary)] px-2.5 py-0.5 rounded-full">Taint Reachability</span>
+          <span className="arena-glass-pill text-[11px] text-[var(--text-secondary)] px-2.5 py-0.5 rounded-full">Parser Boundary</span>
+          <span className="arena-glass-pill text-[11px] text-[var(--text-secondary)] px-2.5 py-0.5 rounded-full">Concurrency Hazard</span>
+          <span className="arena-glass-pill text-[11px] text-[var(--text-secondary)] px-2.5 py-0.5 rounded-full">Call-Depth Centrality</span>
+        </div>
 
           <div className="flex flex-wrap items-center gap-2">
             <div className="relative min-w-56 flex-1">

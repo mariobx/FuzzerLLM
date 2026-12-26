@@ -8,6 +8,8 @@ mod v3_routes;
 mod providers_routes;
 mod queue_routes;
 mod routes;
+mod forensics_routes;
+mod patch_routes;
 mod studio_routes;
 mod state;
 mod ws;
