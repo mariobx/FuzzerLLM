@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useWorkspace } from "../lib/workspaceContext";
 import type { ColumnDef } from "@tanstack/react-table";
 import { Select } from "@radix-ui/themes";
 import {
@@ -44,38 +45,69 @@ export interface NodesViewProps {
   isReplay: boolean;
 }
 
-interface FleetHost {
-  host_id: string;
-  online: boolean;
-  workers: number;
-  execs_per_sec: number;
-  cpu_pct: number;
-  ram_mib: number;
-  sandbox_bwrap: boolean;
-  engine_afl: boolean;
-  engine_llvm_cov: boolean;
-  languages: string[];
+interface RawHostCapabilities {
+  num_cpus?: number;
+  total_ram_mb?: number;
+  avail_ram_mb?: number;
+  has_bwrap?: boolean;
+  languages?: unknown;
+  has_aflpp?: boolean;
+  has_llvm_cov?: boolean;
 }
 
 interface RawFleetHost {
   host_id: string;
   online?: boolean;
   status?: string;
+  last_heartbeat_ms?: number;
+  max_workers?: number;
   workers?: number;
   active_workers?: number;
   execs_per_sec?: number;
   cpu_pct?: number;
   ram_mib?: number;
   ram_used_mb?: number;
+  ram_total_mb?: number;
   sandbox_bwrap?: boolean;
   bwrap_available?: boolean;
   engine_afl?: boolean;
   engine_llvm_cov?: boolean;
   languages?: unknown;
+  capabilities?: RawHostCapabilities;
+}
+
+interface FleetHost {
+  host_id: string;
+  online: boolean;
+  last_heartbeat_ms: number;
+  max_workers: number;
+  workers: number;
+  execs_per_sec: number;
+  cpu_pct: number;
+  ram_used_mb: number;
+  ram_total_mb: number;
+  num_cpus: number;
+  sandbox_bwrap: boolean;
+  engine_afl: boolean;
+  engine_llvm_cov: boolean;
+  languages: string[];
 }
 
 interface FleetResponse {
   hosts?: RawFleetHost[];
+}
+
+interface RawBanditDecision {
+  target_id?: string;
+  current_cores?: number;
+  previous_cores?: number;
+  recommended_cores?: number;
+  delta?: number;
+  delta_cores?: number;
+  ucb1?: number;
+  ucb1_score?: number;
+  energy_share?: number;
+  rationale?: string;
 }
 
 interface BanditDecision {
@@ -119,24 +151,91 @@ const LANGUAGE_BADGES = [
 
 const LANE_OPTIONS = ["lane-0", "lane-1", "lane-2", "lane-3"] as const;
 
+const LANGUAGE_DISPLAY_MAP: Record<string, string> = {
+  c: "C",
+  cpp: "C++",
+  "c++": "C++",
+  python: "Python",
+  py: "Python",
+  rust: "Rust",
+  rs: "Rust",
+  go: "Go",
+  golang: "Go",
+  js: "JS/TS",
+  javascript: "JS/TS",
+  ts: "JS/TS",
+  typescript: "JS/TS",
+  kotlin: "Kotlin",
+  kt: "Kotlin",
+  swift: "Swift",
+};
+
+function displayLanguageValue(item: unknown): string | null {
+  if (typeof item !== "string") {
+    return null;
+  }
+  const key = item.trim().toLowerCase();
+  if (key.length === 0) {
+    return null;
+  }
+  return LANGUAGE_DISPLAY_MAP[key] ?? item.trim();
+}
+
+function normalizeLanguages(...sources: unknown[]): string[] {
+  const seen = new Set<string>();
+  const ordered: string[] = [];
+  for (const source of sources) {
+    if (!Array.isArray(source)) {
+      continue;
+    }
+    for (const item of source) {
+      const value = displayLanguageValue(item);
+      if (value === null) {
+        continue;
+      }
+      const dedupeKey = value.toLowerCase();
+      if (seen.has(dedupeKey)) {
+        continue;
+      }
+      seen.add(dedupeKey);
+      ordered.push(value);
+    }
+  }
+  return ordered;
+}
+
+function toFiniteNumber(value: unknown, fallback = 0): number {
+  return typeof value === "number" && Number.isFinite(value) ? value : fallback;
+}
+
 function normalizeHost(raw: RawFleetHost): FleetHost {
+  const caps = raw.capabilities ?? {};
   const workersValue = raw.active_workers ?? raw.workers;
-  const ramValue = raw.ram_used_mb ?? raw.ram_mib;
-  const languages = Array.isArray(raw.languages)
-    ? raw.languages.filter((item): item is string => typeof item === "string")
-    : [];
+  const ramUsedValue = raw.ram_used_mb ?? raw.ram_mib ?? caps.total_ram_mb;
+  const ramTotalValue = raw.ram_total_mb ?? caps.total_ram_mb ?? ramUsedValue;
+
+  const numCpus = toFiniteNumber(caps.num_cpus, 0);
+  const maxWorkers = toFiniteNumber(raw.max_workers, 0);
+
   return {
     host_id: raw.host_id,
     online: raw.online ?? raw.status === "online",
-    workers: typeof workersValue === "number" ? workersValue : 0,
-    execs_per_sec:
-      typeof raw.execs_per_sec === "number" ? raw.execs_per_sec : 0,
-    cpu_pct: typeof raw.cpu_pct === "number" ? raw.cpu_pct : 0,
-    ram_mib: typeof ramValue === "number" ? ramValue : 0,
-    sandbox_bwrap: raw.bwrap_available ?? raw.sandbox_bwrap ?? false,
-    engine_afl: raw.engine_afl ?? false,
-    engine_llvm_cov: raw.engine_llvm_cov ?? false,
-    languages,
+    last_heartbeat_ms: toFiniteNumber(raw.last_heartbeat_ms, 0),
+    max_workers: maxWorkers,
+    workers: toFiniteNumber(workersValue, 0),
+    execs_per_sec: toFiniteNumber(raw.execs_per_sec, 0),
+    cpu_pct: toFiniteNumber(raw.cpu_pct, 0),
+    ram_used_mb: toFiniteNumber(ramUsedValue, 0),
+    ram_total_mb: toFiniteNumber(ramTotalValue, 0),
+    num_cpus: numCpus,
+    sandbox_bwrap: Boolean(
+      caps.has_bwrap ?? raw.bwrap_available ?? raw.sandbox_bwrap ?? false,
+    ),
+    engine_afl: Boolean(caps.has_aflpp ?? raw.engine_afl ?? false),
+    engine_llvm_cov: Boolean(
+      caps.has_llvm_cov ?? raw.engine_llvm_cov ?? false,
+    ),
+    languages: normalizeLanguages(caps.languages, raw.languages),
   };
 }
 
@@ -146,10 +245,7 @@ async function fetchFleet(): Promise<FleetHost[]> {
     const payload = result as unknown as FleetResponse;
     const hosts = Array.isArray(payload.hosts) ? payload.hosts : [];
     return hosts
-      .filter(
-        (host): host is RawFleetHost =>
-          typeof host?.host_id === "string",
-      )
+      .filter((host): host is RawFleetHost => typeof host?.host_id === "string")
       .map((host) => normalizeHost(host));
   } catch {
     return [];
@@ -170,14 +266,51 @@ async function assignFleetLane(payload: AssignLanePayload): Promise<boolean> {
   }
 }
 
+function normalizeDecision(raw: RawBanditDecision): BanditDecision {
+  const currentCores = toFiniteNumber(
+    raw.current_cores ?? raw.previous_cores,
+    0,
+  );
+  const recommendedCores = toFiniteNumber(
+    raw.recommended_cores ?? currentCores,
+    currentCores,
+  );
+  const delta = toFiniteNumber(
+    raw.delta ?? raw.delta_cores ?? recommendedCores - currentCores,
+    0,
+  );
+  const ucb1 = toFiniteNumber(raw.ucb1 ?? raw.ucb1_score, 0);
+  const shareRaw = toFiniteNumber(raw.energy_share, 0);
+  const energyShare = shareRaw > 0 && shareRaw <= 1 ? shareRaw * 100 : shareRaw;
+
+  return {
+    target_id: typeof raw.target_id === "string" ? raw.target_id : "unknown",
+    current_cores: currentCores,
+    recommended_cores: recommendedCores,
+    delta,
+    ucb1,
+    energy_share: energyShare,
+    rationale: typeof raw.rationale === "string" ? raw.rationale : "",
+  };
+}
+
 async function fetchBanditSchedule(
   totalCores: number,
 ): Promise<BanditScheduleResponse> {
   try {
     const res = (await apiFetchBanditSchedule(
       totalCores,
-    )) as unknown as BanditScheduleResponse;
-    return { decisions: res.decisions, total_cores: res.total_cores };
+    )) as unknown as Omit<BanditScheduleResponse, "decisions"> & {
+      decisions?: RawBanditDecision[];
+    };
+    const decisions = Array.isArray(res.decisions)
+      ? res.decisions.map(normalizeDecision)
+      : [];
+    return {
+      decisions,
+      total_cores: toFiniteNumber(res.total_cores, totalCores),
+      policy: typeof res.policy === "string" ? res.policy : undefined,
+    };
   } catch {
     return {};
   }
@@ -200,6 +333,16 @@ function formatPercent(value: number): string {
   return `${value.toFixed(1)}%`;
 }
 
+function formatRam(mb: number): string {
+  if (!Number.isFinite(mb) || mb <= 0) {
+    return "0 MB";
+  }
+  if (mb >= 1024) {
+    return `${(mb / 1024).toFixed(1)} GB`;
+  }
+  return `${formatNumber(mb)} MB`;
+}
+
 function clampInt(value: number, min: number, max: number): number {
   if (!Number.isFinite(value)) {
     return min;
@@ -208,8 +351,10 @@ function clampInt(value: number, min: number, max: number): number {
 }
 
 export function NodesView({ targets, isReplay }: NodesViewProps) {
+  const { selectedTargetId } = useWorkspace();
   const [hosts, setHosts] = useState<FleetHost[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
+  const [showJoinCard, setShowJoinCard] = useState<boolean>(false);
 
   const [assignHostId, setAssignHostId] = useState<string>("");
   const [assignTargetId, setAssignTargetId] = useState<string>("");
@@ -221,7 +366,9 @@ export function NodesView({ targets, isReplay }: NodesViewProps) {
   const [totalCores, setTotalCores] = useState<number>(16);
   const [banditBusy, setBanditBusy] = useState<boolean>(false);
   const [banditDecisions, setBanditDecisions] = useState<BanditDecision[]>([]);
-  const [banditSummary, setBanditSummary] = useState<BanditScheduleResponse>({});
+  const [banditSummary, setBanditSummary] = useState<BanditScheduleResponse>(
+    {},
+  );
 
   const loadFleet = useCallback(async () => {
     const nextHosts = await fetchFleet();
@@ -260,8 +407,13 @@ export function NodesView({ targets, isReplay }: NodesViewProps) {
     }
   }, [targets, assignTargetId]);
 
-  const offlineHosts = useMemo(
-    () => hosts.filter((host) => !host.online),
+  const localHost = useMemo(
+    () => hosts.find((host) => host.host_id === "local") ?? null,
+    [hosts],
+  );
+
+  const remoteHosts = useMemo(
+    () => hosts.filter((host) => host.host_id !== "local"),
     [hosts],
   );
 
@@ -311,7 +463,9 @@ export function NodesView({ targets, isReplay }: NodesViewProps) {
 
     setBanditBusy(true);
     const schedule = await fetchBanditSchedule(clampInt(totalCores, 1, 128));
-    setBanditDecisions(Array.isArray(schedule.decisions) ? schedule.decisions : []);
+    setBanditDecisions(
+      Array.isArray(schedule.decisions) ? schedule.decisions : [],
+    );
     setBanditSummary(schedule);
     setBanditBusy(false);
   }, [banditBusy, totalCores]);
@@ -349,7 +503,9 @@ export function NodesView({ targets, isReplay }: NodesViewProps) {
               };
               const name = escapeTooltipHtml(String(entry.seriesName ?? ""));
               const value = escapeTooltipHtml(String(entry.value ?? ""));
-              const color = escapeTooltipHtml(String(entry.color ?? textPrimary));
+              const color = escapeTooltipHtml(
+                String(entry.color ?? textPrimary),
+              );
               return `<div style="display:flex;align-items:center;gap:6px;margin-top:4px;"><span style="display:inline-block;width:8px;height:8px;border-radius:2px;background:${color};"></span><span>${name}</span><span style="margin-left:auto;font-family:monospace;">${value}</span></div>`;
             })
             .join("");
@@ -423,9 +579,9 @@ export function NodesView({ targets, isReplay }: NodesViewProps) {
       },
       {
         accessorKey: "current_cores",
-        header: "Current",
+        header: "Current cores",
         cell: (info) => (
-          <span className="font-mono-num tabular-nums">
+          <span className="font-mono text-[11px] text-[var(--text-muted)]">
             {formatNumber(Number(info.getValue()))}
           </span>
         ),
@@ -434,7 +590,7 @@ export function NodesView({ targets, isReplay }: NodesViewProps) {
         accessorKey: "recommended_cores",
         header: "Recommended",
         cell: (info) => (
-          <span className="font-mono-num tabular-nums">
+          <span className="font-mono text-[11px] text-[var(--text-primary)]">
             {formatNumber(Number(info.getValue()))}
           </span>
         ),
@@ -444,16 +600,10 @@ export function NodesView({ targets, isReplay }: NodesViewProps) {
         header: "Delta",
         cell: (info) => {
           const delta = Number(info.getValue());
-          const tone =
-            delta > 0
-              ? "text-[var(--status-ok)]"
-              : delta < 0
-                ? "text-[var(--status-err)]"
-                : "text-[var(--text-muted)]";
-          const prefix = delta > 0 ? "+" : "";
+          const sign = delta > 0 ? "+" : "";
           return (
-            <span className={`font-mono-num tabular-nums ${tone}`}>
-              {prefix}
+            <span className="font-mono text-[11px] text-[var(--text-primary)]">
+              {sign}
               {formatNumber(delta)}
             </span>
           );
@@ -461,28 +611,19 @@ export function NodesView({ targets, isReplay }: NodesViewProps) {
       },
       {
         accessorKey: "ucb1",
-        header: "UCB1",
+        header: "UCB1 score",
         cell: (info) => (
-          <span className="font-mono-num tabular-nums">
-            {Number(info.getValue()).toFixed(3)}
+          <span className="font-mono text-[11px] text-[var(--text-primary)]">
+            {formatNumber(Number(info.getValue()), 2)}
           </span>
         ),
       },
       {
         accessorKey: "energy_share",
-        header: "Energy Share",
+        header: "Core share",
         cell: (info) => (
-          <span className="font-mono-num tabular-nums">
+          <span className="font-mono text-[11px] text-[var(--text-muted)]">
             {formatPercent(Number(info.getValue()))}
-          </span>
-        ),
-      },
-      {
-        accessorKey: "rationale",
-        header: "Rationale",
-        cell: (info) => (
-          <span className="text-[11px] text-[var(--text-secondary)]">
-            {String(info.getValue())}
           </span>
         ),
       },
@@ -490,419 +631,360 @@ export function NodesView({ targets, isReplay }: NodesViewProps) {
     [],
   );
 
-  const totalWorkers = useMemo(
-    () => connectedHosts.reduce((sum, host) => sum + host.workers, 0),
-    [connectedHosts],
-  );
+  const renderHostCard = (host: FleetHost, isLocal: boolean) => {
+    const languages = host.languages.length > 0 ? host.languages : [];
+    const coresLabel =
+      host.num_cpus > 0
+        ? `${host.num_cpus} logical cores`
+        : host.max_workers > 0
+          ? `${host.max_workers} workers`
+          : "n/a";
 
-  const totalExecs = useMemo(
-    () => connectedHosts.reduce((sum, host) => sum + host.execs_per_sec, 0),
-    [connectedHosts],
-  );
-
-  return (
-    <div className="flex h-full min-h-0 flex-col">
-      <ContextStrip tabId="nodes" />
-
-      <div className="flex-1 overflow-auto p-4">
-        <div className="mx-auto flex max-w-7xl flex-col gap-4">
-          {offlineHosts.length > 0 ? (
-            <div
-              role="alert"
-              className="flex items-start gap-3 rounded-lg border border-[var(--status-err)] bg-[var(--bg-surface)] p-3"
-            >
-              <AlertTriangle
-                size={16}
-                strokeWidth={1.8}
-                aria-hidden="true"
-                className="mt-0.5 shrink-0 text-[var(--status-err)]"
-              />
-              <div className="min-w-0">
-                <p className="text-[12px] font-semibold leading-5 text-[var(--text-primary)]">
-                  Offline failover active
-                </p>
-                <p className="mt-0.5 text-[11px] leading-4 text-[var(--text-secondary)]">
-                  These hosts stopped reporting and their lanes were moved to
-                  healthy nodes:
-                </p>
-                <div className="mt-1.5 flex flex-wrap gap-1.5">
-                  {offlineHosts.map((host) => (
-                    <span
-                      key={host.host_id}
-                      className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 font-mono text-[11px] leading-4 text-[var(--text-primary)]"
-                    >
-                      {host.host_id}
-                    </span>
-                  ))}
-                </div>
-              </div>
-            </div>
+    return (
+      <GlassCard key={host.host_id} className="arena-glass p-4">
+        <div className="flex flex-wrap items-center gap-2">
+          <StatusDot tone={host.online ? "success" : "danger"} />
+          <span className="font-mono text-sm text-[var(--text-primary)]">
+            {host.host_id}
+          </span>
+          {isLocal ? (
+            <StatusBadge tone="info">Local Host (This Machine)</StatusBadge>
           ) : null}
+          <StatusBadge tone={host.online ? "success" : "danger"}>
+            {host.online ? "Online" : "Offline"}
+          </StatusBadge>
+          <span className="ml-auto font-mono text-[11px] text-[var(--text-muted)]">
+            {coresLabel}
+          </span>
+        </div>
 
-          <GlassCard
-            title="Host Nodes"
-            subtitle="Connected worker hosts, live throughput, and installed capabilities."
-            action={
-              <button
-                type="button"
-                onClick={() => {
-                  void loadFleet();
-                }}
-                className="inline-flex h-7 items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-[11px] text-[var(--text-secondary)] transition-colors hover:border-[var(--text-muted)] hover:text-[var(--text-primary)] focus-visible:outline focus-visible:outline-1 focus-visible:outline-[var(--accent-primary)]"
-              >
-                <RefreshCw size={12} strokeWidth={1.8} aria-hidden="true" />
-                Refresh
-              </button>
-            }
-          >
-            {loading ? (
-              <p className="text-[12px] text-[var(--text-muted)]">
-                Loading fleet hosts.
-              </p>
-            ) : connectedHosts.length === 0 ? (
-              <EmptyState
-                icon={<Server aria-hidden="true" />}
-                title="No remote agents attached"
-                description="Start an arena-agent on a worker host and point it at the hub to see it here."
-              />
-            ) : (
-              <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
-                {connectedHosts.map((host) => (
-                  <div
-                    key={host.host_id}
-                    className="arena-surface rounded-lg border border-[var(--border-subtle)] p-3"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex min-w-0 items-center gap-2">
-                        <StatusDot tone="ok" pulse />
-                        <span className="truncate font-mono text-[12px] font-semibold text-[var(--text-primary)]">
-                          {host.host_id}
-                        </span>
-                      </div>
-                      <StatusBadge tone="ok">Online</StatusBadge>
-                    </div>
-
-                    <div className="mt-3 grid grid-cols-2 gap-2">
-                      <div className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2">
-                        <div className="text-[10px] uppercase tracking-wide text-[var(--text-muted)]">
-                          Workers
-                        </div>
-                        <div className="font-mono-num mt-0.5 text-[15px] font-semibold tabular-nums text-[var(--text-primary)]">
-                          {formatNumber(host.workers)}
-                        </div>
-                      </div>
-                      <div className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2">
-                        <div className="text-[10px] uppercase tracking-wide text-[var(--text-muted)]">
-                          Execs/s
-                        </div>
-                        <div className="font-mono-num mt-0.5 text-[15px] font-semibold tabular-nums text-[var(--text-primary)]">
-                          {formatNumber(host.execs_per_sec)}
-                        </div>
-                      </div>
-                      <div className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2">
-                        <div className="text-[10px] uppercase tracking-wide text-[var(--text-muted)]">
-                          CPU %
-                        </div>
-                        <div className="font-mono-num mt-0.5 text-[15px] font-semibold tabular-nums text-[var(--text-primary)]">
-                          {formatPercent(host.cpu_pct)}
-                        </div>
-                      </div>
-                      <div className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2">
-                        <div className="text-[10px] uppercase tracking-wide text-[var(--text-muted)]">
-                          RAM MiB
-                        </div>
-                        <div className="font-mono-num mt-0.5 text-[15px] font-semibold tabular-nums text-[var(--text-primary)]">
-                          {formatNumber(host.ram_mib)}
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="mt-3 flex flex-wrap gap-1.5">
-                      <StatusBadge tone={host.sandbox_bwrap ? "ok" : "idle"}>
-                        bwrap
-                      </StatusBadge>
-                      <StatusBadge tone={host.engine_afl ? "ok" : "idle"}>
-                        AFL++
-                      </StatusBadge>
-                      <StatusBadge tone={host.engine_llvm_cov ? "ok" : "idle"}>
-                        llvm-cov
-                      </StatusBadge>
-                    </div>
-
-                    <div className="mt-2 flex flex-wrap gap-1.5">
-                      {LANGUAGE_BADGES.map((language) => {
-                        const installed = host.languages.includes(language);
-                        return (
-                          <span
-                            key={language}
-                            className={
-                              installed
-                                ? "rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 font-mono text-[10px] leading-4 text-[var(--text-primary)]"
-                                : "rounded-md border border-[var(--border-subtle)] px-1.5 py-0.5 font-mono text-[10px] leading-4 text-[var(--text-muted)] opacity-50"
-                            }
-                          >
-                            {language}
-                          </span>
-                        );
-                      })}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </GlassCard>
-
-          <GlassCard
-            title="Throughput"
-            subtitle="Execs per sec and active workers across connected hosts."
-          >
-            {connectedHosts.length === 0 ? (
-              <EmptyState
-                icon={<Network aria-hidden="true" />}
-                title="No throughput data"
-                description="Attach at least one worker host to compare execs per sec and active workers."
-              />
-            ) : (
-              <TokenEChart option={throughputOption} height={260} />
-            )}
-          </GlassCard>
-
-          <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
-            <GlassCard
-              title="Lane Assignment"
-              subtitle="Pin a target to a host lane with a fixed worker count."
-            >
-              <div className="flex flex-col gap-3">
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <label className="flex flex-col gap-1">
-                    <span className="text-[11px] font-medium text-[var(--text-muted)]">
-                      Host
-                    </span>
-                    <Select.Root
-                      value={assignHostId}
-                      onValueChange={setAssignHostId}
-                      disabled={isReplay || connectedHosts.length === 0}
-                    >
-                      <Select.Trigger
-                        placeholder="Select host"
-                        className="w-full"
-                      />
-                      <Select.Content>
-                        {connectedHosts.map((host) => (
-                          <Select.Item key={host.host_id} value={host.host_id}>
-                            {host.host_id}
-                          </Select.Item>
-                        ))}
-                      </Select.Content>
-                    </Select.Root>
-                  </label>
-
-                  <label className="flex flex-col gap-1">
-                    <span className="text-[11px] font-medium text-[var(--text-muted)]">
-                      Target
-                    </span>
-                    <Select.Root
-                      value={assignTargetId}
-                      onValueChange={setAssignTargetId}
-                      disabled={isReplay || targets.length === 0}
-                    >
-                      <Select.Trigger
-                        placeholder="Select target"
-                        className="w-full"
-                      />
-                      <Select.Content>
-                        {targets.map((target) => (
-                          <Select.Item key={target.id} value={target.id}>
-                            {target.name ?? target.id}
-                          </Select.Item>
-                        ))}
-                      </Select.Content>
-                    </Select.Root>
-                  </label>
-
-                  <label className="flex flex-col gap-1">
-                    <span className="text-[11px] font-medium text-[var(--text-muted)]">
-                      Lane
-                    </span>
-                    <Select.Root
-                      value={assignLane}
-                      onValueChange={setAssignLane}
-                      disabled={isReplay}
-                    >
-                      <Select.Trigger
-                        placeholder="Select lane"
-                        className="w-full"
-                      />
-                      <Select.Content>
-                        {LANE_OPTIONS.map((lane) => (
-                          <Select.Item key={lane} value={lane}>
-                            {lane}
-                          </Select.Item>
-                        ))}
-                      </Select.Content>
-                    </Select.Root>
-                  </label>
-
-                  <label className="flex flex-col gap-1">
-                    <span className="text-[11px] font-medium text-[var(--text-muted)]">
-                      Workers
-                    </span>
-                    <input
-                      type="number"
-                      min={1}
-                      max={16}
-                      value={assignWorkers}
-                      disabled={isReplay}
-                      onChange={(event) => {
-                        setAssignWorkers(
-                          clampInt(Number(event.target.value), 1, 16),
-                        );
-                      }}
-                      className="h-8 w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 font-mono-num text-[12px] tabular-nums text-[var(--text-primary)] focus-visible:outline focus-visible:outline-1 focus-visible:outline-[var(--accent-primary)]"
-                    />
-                  </label>
-                </div>
-
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void handleAssignLane();
-                    }}
-                    disabled={isReplay || assignBusy}
-                    className="inline-flex h-8 items-center gap-1.5 rounded-md bg-[var(--accent-primary)] px-3 text-[12px] font-medium text-[var(--text-primary)] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline focus-visible:outline-1 focus-visible:outline-[var(--accent-primary)]"
-                  >
-                    Assign Lane
-                  </button>
-                  {isReplay ? (
-                    <span className="text-[11px] text-[var(--text-muted)]">
-                      Lane assignment is disabled in replay mode.
-                    </span>
-                  ) : null}
-                </div>
-
-                {assignMessage.length > 0 ? (
-                  <p className="text-[11px] leading-4 text-[var(--text-secondary)]">
-                    {assignMessage}
-                  </p>
-                ) : null}
-              </div>
-            </GlassCard>
-
-            <GlassCard
-              title="UCB1 Core Power Scheduler"
-              subtitle="Rebalance core allocation across targets using UCB1 scores."
-              action={
-                <TooltipHint
-                  content="UCB1 balances exploring new targets with exploiting targets that keep finding crashes."
-                  detail="Set the total core budget, then compute a fresh rebalance."
-                />
-              }
-            >
-              <div className="flex flex-col gap-3">
-                <div className="flex flex-wrap items-end gap-3">
-                  <label className="flex flex-col gap-1">
-                    <span className="text-[11px] font-medium text-[var(--text-muted)]">
-                      Total Cores
-                    </span>
-                    <input
-                      type="number"
-                      min={1}
-                      max={128}
-                      value={totalCores}
-                      onChange={(event) => {
-                        setTotalCores(
-                          clampInt(Number(event.target.value), 1, 128),
-                        );
-                      }}
-                      className="h-8 w-28 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 font-mono-num text-[12px] tabular-nums text-[var(--text-primary)] focus-visible:outline focus-visible:outline-1 focus-visible:outline-[var(--accent-primary)]"
-                    />
-                  </label>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void handleComputeRebalance();
-                    }}
-                    disabled={banditBusy}
-                    className="inline-flex h-8 items-center gap-1.5 rounded-md bg-[var(--accent-primary)] px-3 text-[12px] font-medium text-[var(--text-primary)] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline focus-visible:outline-1 focus-visible:outline-[var(--accent-primary)]"
-                  >
-                    <Cpu size={13} strokeWidth={1.8} aria-hidden="true" />
-                    Compute UCB1 Rebalance
-                  </button>
-                </div>
-
-                {banditDecisions.length > 0 ? (
-                  <div className="flex flex-wrap gap-1.5">
-                    <StatusBadge tone="info">
-                      Targets: {banditDecisions.length}
-                    </StatusBadge>
-                    <StatusBadge tone="accent">
-                      Cores: {formatNumber(banditSummary.total_cores ?? totalCores)}
-                    </StatusBadge>
-                    {banditSummary.policy ? (
-                      <StatusBadge tone="idle">
-                        Policy: {banditSummary.policy}
-                      </StatusBadge>
-                    ) : null}
-                  </div>
-                ) : null}
-
-                <DataTable<BanditDecision>
-                  data={banditDecisions}
-                  columns={banditColumns}
-                  emptyTitle="No rebalance computed"
-                  emptyDescription="Set a total core budget and compute a UCB1 rebalance to see per target recommendations."
-                  getRowId={(row) => row.target_id}
-                  maxHeight="320px"
-                />
-              </div>
-            </GlassCard>
-          </div>
-
-          <GlassCard
-            title="Agent Join Command"
-            subtitle="Run this on a worker host to attach it to the hub."
-          >
-            <div className="flex flex-col gap-2">
-              <div className="flex items-center gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2">
-                <Terminal
-                  size={14}
-                  strokeWidth={1.8}
-                  aria-hidden="true"
-                  className="shrink-0 text-[var(--text-muted)]"
-                />
-                <code className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap font-mono text-[11px] leading-4 text-[var(--text-primary)]">
-                  {AGENT_JOIN_COMMAND}
-                </code>
-                <CopyChip
-                  value={AGENT_JOIN_COMMAND}
-                  label="Copy"
-                  displayValue="arena-agent"
-                />
-              </div>
-              <p className="text-[11px] leading-4 text-[var(--text-muted)]">
-                The token is intentionally redacted. Replace the placeholder with
-                your own arena token before running the command.
-              </p>
+        <div className="mt-3 grid grid-cols-2 gap-3 md:grid-cols-4">
+          <div>
+            <div className="text-[10px] uppercase tracking-wide text-[var(--text-muted)]">
+              CPU
             </div>
-          </GlassCard>
-
-          <div className="flex flex-wrap items-center gap-3 text-[11px] text-[var(--text-muted)]">
-            <span className="font-mono-num tabular-nums">
-              Connected hosts: {formatNumber(connectedHosts.length)}
-            </span>
-            <span className="font-mono-num tabular-nums">
-              Total workers: {formatNumber(totalWorkers)}
-            </span>
-            <span className="font-mono-num tabular-nums">
-              Total execs/s: {formatNumber(totalExecs)}
-            </span>
+            <div className="font-mono text-sm text-[var(--text-primary)]">
+              {formatPercent(host.cpu_pct)}
+            </div>
+          </div>
+          <div>
+            <div className="text-[10px] uppercase tracking-wide text-[var(--text-muted)]">
+              RAM
+            </div>
+            <div className="font-mono text-sm text-[var(--text-primary)]">
+              {formatRam(host.ram_used_mb)} / {formatRam(host.ram_total_mb)}
+            </div>
+          </div>
+          <div>
+            <div className="text-[10px] uppercase tracking-wide text-[var(--text-muted)]">
+              Workers
+            </div>
+            <div className="font-mono text-sm text-[var(--text-primary)]">
+              {formatNumber(host.workers)}
+              {host.max_workers > 0
+                ? ` / ${formatNumber(host.max_workers)}`
+                : ""}
+            </div>
+          </div>
+          <div>
+            <div className="text-[10px] uppercase tracking-wide text-[var(--text-muted)]">
+              Throughput
+            </div>
+            <div className="font-mono text-sm text-[var(--text-primary)]">
+              {formatNumber(host.execs_per_sec)} exec/s
+            </div>
           </div>
         </div>
+
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <StatusBadge tone={host.sandbox_bwrap ? "success" : "warning"}>
+            {host.sandbox_bwrap ? "bwrap sandbox" : "no bwrap"}
+          </StatusBadge>
+          <StatusBadge tone={host.engine_afl ? "success" : "neutral"}>
+            {host.engine_afl ? "AFL++" : "no AFL++"}
+          </StatusBadge>
+          <StatusBadge tone={host.engine_llvm_cov ? "success" : "neutral"}>
+            {host.engine_llvm_cov ? "LLVM coverage" : "no LLVM coverage"}
+          </StatusBadge>
+        </div>
+
+        <div className="mt-3 flex flex-wrap items-center gap-1">
+          <span className="mr-1 text-[10px] uppercase tracking-wide text-[var(--text-muted)]">
+            Toolchains:
+          </span>
+          {languages.length > 0 ? (
+            languages.map((language) => (
+              <StatusBadge key={`${host.host_id}-${language}`} tone="neutral">
+                {language}
+              </StatusBadge>
+            ))
+          ) : (
+            <span className="font-mono text-[11px] text-[var(--text-muted)]">
+              n/a
+            </span>
+          )}
+        </div>
+      </GlassCard>
+    );
+  };
+
+  return (
+    <div className="flex flex-col gap-4">
+      <ContextStrip
+        items={[
+          {
+            label: "Connected hosts",
+            value: `${formatNumber(connectedHosts.length)} / ${formatNumber(hosts.length)}`,
+          },
+          {
+            label: "Local host",
+            value: localHost
+              ? localHost.online
+                ? "online"
+                : "offline"
+              : "n/a",
+          },
+          {
+            label: "Remote agents",
+            value: formatNumber(remoteHosts.length),
+          },
+          {
+            label: "Mode",
+            value: isReplay ? "Replay" : "Live",
+          },
+        ]}
+      />
+
+      <div className="flex items-center justify-between">
+        <div className="flex items-center gap-2">
+          <Server className="h-4 w-4 text-[var(--text-muted)]" />
+          <h2 className="text-sm font-semibold text-[var(--text-primary)]">
+            Fleet hosts
+          </h2>
+        </div>
+        <button
+          type="button"
+          onClick={() => void loadFleet()}
+          className="inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] px-2 py-1 text-xs text-[var(--text-primary)]"
+        >
+          <RefreshCw className="h-3 w-3" />
+          Refresh
+        </button>
       </div>
+
+      {loading ? (
+        <EmptyState title="Loading fleet..." />
+      ) : (
+        <div className="flex flex-col gap-3">
+          {localHost ? (
+            renderHostCard(localHost, true)
+          ) : (
+            <GlassCard className="arena-glass p-4">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="h-4 w-4 text-[var(--text-muted)]" />
+                <span className="text-sm text-[var(--text-primary)]">
+                  Local host card not yet reported by hub.
+                </span>
+              </div>
+            </GlassCard>
+          )}
+
+          {remoteHosts.length > 0 ? (
+            <div className="flex flex-col gap-3">
+              <div className="flex items-center gap-2">
+                <Network className="h-4 w-4 text-[var(--text-muted)]" />
+                <h3 className="text-xs font-semibold uppercase tracking-wide text-[var(--text-muted)]">
+                  Remote hosts
+                </h3>
+              </div>
+              {remoteHosts.map((host) => renderHostCard(host, false))}
+            </div>
+          ) : null}
+        </div>
+      )}
+
+      <GlassCard className="arena-glass p-4">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <Terminal className="h-4 w-4 text-[var(--text-muted)]" />
+            <h3 className="text-sm font-semibold text-[var(--text-primary)]">
+              Optional: connect a remote agent
+            </h3>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowJoinCard((prev) => !prev)}
+            className="rounded border border-[var(--border-subtle)] px-2 py-1 text-xs text-[var(--text-primary)]"
+          >
+            {showJoinCard ? "Hide" : "Show"}
+          </button>
+        </div>
+        {showJoinCard ? (
+          <div className="mt-3 flex flex-col gap-2">
+            <div className="text-xs text-[var(--text-muted)]">
+              Expand to multiple machines by running the agent against the hub
+              WebSocket endpoint.
+            </div>
+            <CopyChip value={AGENT_JOIN_COMMAND} />
+          </div>
+        ) : (
+          <div className="mt-2 text-xs text-[var(--text-muted)]">
+            This machine is registered automatically. Add remote hosts when
+            you need more cores.
+          </div>
+        )}
+      </GlassCard>
+
+      <GlassCard className="arena-glass p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Cpu className="h-4 w-4 text-[var(--text-muted)]" />
+            <h3 className="text-sm font-semibold text-[var(--text-primary)]">
+              Smart Auto-Focus (UCB1 Core Rebalance)
+            </h3>
+            <TooltipHint label="Upper Confidence Bound scheduler rebalances cores across targets." />
+          </div>
+          <div className="flex items-center gap-2">
+            <label className="flex items-center gap-1 text-xs text-[var(--text-muted)]">
+              Total cores
+              <input
+                type="number"
+                min={1}
+                max={128}
+                value={totalCores}
+                onChange={(event) =>
+                  setTotalCores(clampInt(Number(event.target.value), 1, 128))
+                }
+                className="w-16 rounded border border-[var(--border-subtle)] bg-transparent px-1 py-0.5 font-mono text-xs text-[var(--text-primary)]"
+              />
+            </label>
+            <button
+              type="button"
+              onClick={() => void handleComputeRebalance()}
+              disabled={banditBusy}
+              className="rounded border border-[var(--border-subtle)] px-2 py-1 text-xs text-[var(--text-primary)]"
+            >
+              {banditBusy ? "Scheduling..." : "Compute rebalance"}
+            </button>
+          </div>
+        </div>
+
+        <div className="mt-3 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3 text-xs text-[var(--text-muted)]">
+          Automatically shifts CPU cores toward targets discovering new coverage
+          or crashes, while still reserving occasional time for quieter targets
+          (Upper Confidence Bound algorithm).
+        </div>
+
+        {banditDecisions.length === 0 ? (
+          <div className="mt-3">
+            <EmptyState title="No rebalance decisions yet. Compute rebalance to preview core allocation." />
+          </div>
+        ) : (
+          <div className="mt-3">
+            <DataTable data={banditDecisions} columns={banditColumns} />
+          </div>
+        )}
+      </GlassCard>
+
+      <GlassCard className="arena-glass p-4">
+        <div className="flex items-center gap-2">
+          <Cpu className="h-4 w-4 text-[var(--text-muted)]" />
+          <h3 className="text-sm font-semibold text-[var(--text-primary)]">
+            Assign lane
+          </h3>
+        </div>
+
+        <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-4">
+          <label className="flex flex-col gap-1 text-xs text-[var(--text-muted)]">
+            Host
+            <Select.Root value={assignHostId} onValueChange={setAssignHostId}>
+              <Select.Trigger />
+              <Select.Content>
+                {hosts.map((host) => (
+                  <Select.Item key={host.host_id} value={host.host_id}>
+                    {host.host_id}
+                  </Select.Item>
+                ))}
+              </Select.Content>
+            </Select.Root>
+          </label>
+
+          <label className="flex flex-col gap-1 text-xs text-[var(--text-muted)]">
+            Target
+            <Select.Root
+              value={assignTargetId}
+              onValueChange={setAssignTargetId}
+            >
+              <Select.Trigger />
+              <Select.Content>
+                {targets.map((target) => (
+                  <Select.Item key={target.id} value={target.id}>
+                    {target.name ?? target.id}
+                  </Select.Item>
+                ))}
+              </Select.Content>
+            </Select.Root>
+          </label>
+
+          <label className="flex flex-col gap-1 text-xs text-[var(--text-muted)]">
+            Lane
+            <Select.Root
+              value={assignLane}
+              onValueChange={(value) =>
+                setAssignLane(value as (typeof LANE_OPTIONS)[number])
+              }
+            >
+              <Select.Trigger />
+              <Select.Content>
+                {LANE_OPTIONS.map((lane) => (
+                  <Select.Item key={lane} value={lane}>
+                    {lane}
+                  </Select.Item>
+                ))}
+              </Select.Content>
+            </Select.Root>
+          </label>
+
+          <label className="flex flex-col gap-1 text-xs text-[var(--text-muted)]">
+            Workers
+            <input
+              type="number"
+              min={1}
+              max={16}
+              value={assignWorkers}
+              onChange={(event) =>
+                setAssignWorkers(clampInt(Number(event.target.value), 1, 16))
+              }
+              className="rounded border border-[var(--border-subtle)] bg-transparent px-2 py-1 font-mono text-xs text-[var(--text-primary)]"
+            />
+          </label>
+        </div>
+
+        <div className="mt-3 flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void handleAssignLane()}
+            disabled={isReplay || assignBusy}
+            className="rounded border border-[var(--border-subtle)] px-3 py-1 text-xs text-[var(--text-primary)]"
+          >
+            {assignBusy ? "Assigning..." : "Assign lane"}
+          </button>
+          {assignMessage.length > 0 ? (
+            <span className="text-xs text-[var(--text-muted)]">
+              {assignMessage}
+            </span>
+          ) : null}
+        </div>
+      </GlassCard>
+
+      {connectedHosts.length > 0 ? (
+        <GlassCard className="arena-glass p-4">
+          <h3 className="text-sm font-semibold text-[var(--text-primary)]">
+            Throughput by host
+          </h3>
+          <TokenEChart option={throughputOption} height={260} />
+        </GlassCard>
+      ) : null}
     </div>
   );
 }
-
-export default NodesView;

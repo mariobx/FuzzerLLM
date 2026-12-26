@@ -67,6 +67,7 @@ pub struct BisectReport {
 
 const MAX_REPLAY_RUNS: u32 = 20;
 const MIN_REPLAY_RUNS: u32 = 1;
+#[allow(dead_code)]
 const DEFAULT_REPLAY_RUNS: u32 = 5;
 const MAX_BISECT_COMMITS: usize = 128;
 const MIN_BISECT_COMMITS: usize = 2;
@@ -190,6 +191,19 @@ pub async fn minimize_crash_in_bwrap(
     out_path: &Path,
     limits: &SandboxLimits,
 ) -> Result<MinimizeReport, RunnerError> {
+    if target.language == arena_core::manifest::Language::Python
+        || lane.engine == EngineKind::Atheris
+    {
+        return crate::crash_caps::minimize_python_crash_in_bwrap(
+            target,
+            lane,
+            source_root,
+            crash_artifact,
+            out_path,
+            limits,
+        )
+        .await;
+    }
     let original = std::fs::read(crash_artifact)?;
     let before_bytes = original.len();
 

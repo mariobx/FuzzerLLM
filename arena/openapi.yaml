@@ -1,20 +1,21 @@
-openapi: "3.1.0"
+openapi: 3.1.0
 info:
   title: FuzzerLLM Arena API
-  description: REST and WebSocket endpoints for the FuzzerLLM Arena campaign management, crash triage, corpus management, and fleet coordination.
-  version: "1.0.0"
+  description: REST and WebSocket endpoints for the FuzzerLLM Arena campaign management,
+    crash triage, corpus management, and fleet coordination.
+  version: 1.0.0
 servers:
-  - url: http://127.0.0.1:8787
-    description: Local development server
+- url: http://127.0.0.1:8787
+  description: Local development server
 security:
-  - bearerAuth: []
+- bearerAuth: []
 paths:
   /api/v1/health:
     get:
       summary: Health check
       description: Returns the current health status of the arena server.
       responses:
-        "200":
+        '200':
           description: Service is healthy
           content:
             application/json:
@@ -29,7 +30,7 @@ paths:
       summary: Prometheus metrics
       description: Exposes metrics in Prometheus text format for monitoring.
       responses:
-        "200":
+        '200':
           description: Metrics in Prometheus format
           content:
             text/plain:
@@ -38,9 +39,10 @@ paths:
   /api/v1/campaign:
     get:
       summary: Get campaign status
-      description: Retrieves the current status and configuration of the active fuzzing campaign.
+      description: Retrieves the current status and configuration of the active fuzzing
+        campaign.
       responses:
-        "200":
+        '200':
           description: Campaign status
           content:
             application/json:
@@ -57,16 +59,21 @@ paths:
   /api/v1/campaign/{action}:
     post:
       summary: Execute campaign action
-      description: Performs a specific action on the campaign such as start, stop, or pause.
+      description: Performs a specific action on the campaign such as start, stop,
+        or pause.
       parameters:
-        - name: action
-          in: path
-          required: true
-          schema:
-            type: string
-            enum: [start, stop, pause, resume]
+      - name: action
+        in: path
+        required: true
+        schema:
+          type: string
+          enum:
+          - start
+          - stop
+          - pause
+          - resume
       responses:
-        "200":
+        '200':
           description: Action executed successfully
           content:
             application/json:
@@ -80,7 +87,7 @@ paths:
       summary: Export campaign data
       description: Exports the full campaign data including results, logs, and metadata.
       responses:
-        "200":
+        '200':
           description: Campaign export data
           content:
             application/json:
@@ -91,19 +98,23 @@ paths:
       summary: Worker action
       description: Executes an action on a specific worker identified by its ID.
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: string
-        - name: action
-          in: path
-          required: true
-          schema:
-            type: string
-            enum: [start, stop, restart, status]
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: action
+        in: path
+        required: true
+        schema:
+          type: string
+          enum:
+          - start
+          - stop
+          - restart
+          - status
       responses:
-        "200":
+        '200':
           description: Worker action result
           content:
             application/json:
@@ -114,13 +125,13 @@ paths:
       summary: Get coverage report
       description: Retrieves the coverage report for a specific fuzzing target.
       parameters:
-        - name: target_id
-          in: path
-          required: true
-          schema:
-            type: string
+      - name: target_id
+        in: path
+        required: true
+        schema:
+          type: string
       responses:
-        "200":
+        '200':
           description: Coverage report
           content:
             application/json:
@@ -137,13 +148,13 @@ paths:
       summary: Refresh coverage
       description: Triggers a refresh of the coverage data for the specified target.
       parameters:
-        - name: target_id
-          in: path
-          required: true
-          schema:
-            type: string
+      - name: target_id
+        in: path
+        required: true
+        schema:
+          type: string
       responses:
-        "200":
+        '200':
           description: Coverage refreshed
           content:
             application/json:
@@ -154,7 +165,7 @@ paths:
       summary: List crashes
       description: Returns a list of all discovered crashes with their metadata.
       responses:
-        "200":
+        '200':
           description: List of crashes
           content:
             application/json:
@@ -175,13 +186,13 @@ paths:
       summary: Get crash details
       description: Retrieves detailed information about a specific crash.
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: string
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
       responses:
-        "200":
+        '200':
           description: Crash details
           content:
             application/json:
@@ -192,13 +203,13 @@ paths:
       summary: Get crash input hex
       description: Returns the hex dump of the input that triggered the crash.
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: string
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
       responses:
-        "200":
+        '200':
           description: Hex dump of crash input
           content:
             text/plain:
@@ -209,13 +220,13 @@ paths:
       summary: Download crash input
       description: Downloads the raw input file that triggered the crash.
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: string
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
       responses:
-        "200":
+        '200':
           description: Binary crash input
           content:
             application/octet-stream:
@@ -225,15 +236,16 @@ paths:
   /api/v1/crashes/{id}/sarif:
     get:
       summary: Get SARIF report
-      description: Returns the crash report in SARIF (Static Analysis Results Interchange Format).
+      description: Returns the crash report in SARIF (Static Analysis Results Interchange
+        Format).
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: string
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
       responses:
-        "200":
+        '200':
           description: SARIF formatted report
           content:
             application/json:
@@ -244,13 +256,13 @@ paths:
       summary: Replay crash
       description: Replays the crash input to verify it still triggers the issue.
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: string
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
       responses:
-        "200":
+        '200':
           description: Replay result
           content:
             application/json:
@@ -264,13 +276,13 @@ paths:
       summary: Minimize crash input
       description: Minimizes the crash input to the smallest reproducer.
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: string
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
       responses:
-        "200":
+        '200':
           description: Minimization result
           content:
             application/json:
@@ -279,15 +291,16 @@ paths:
   /api/v1/crashes/{id}/bisect:
     post:
       summary: Bisect crash
-      description: Performs binary search to identify the commit that introduced the crash.
+      description: Performs binary search to identify the commit that introduced the
+        crash.
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: string
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
       responses:
-        "200":
+        '200':
           description: Bisect result
           content:
             application/json:
@@ -298,13 +311,13 @@ paths:
       summary: Triage crash
       description: Automatically triages the crash and assigns severity and category.
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: string
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
       responses:
-        "200":
+        '200':
           description: Triage result
           content:
             application/json:
@@ -313,15 +326,16 @@ paths:
   /api/v1/crashes/{id}/advisory:
     post:
       summary: Generate exploitability and security advisory
-      description: Scores crash exploitability (CWE, CVSS 3.1 estimate, access type) and renders a GitHub Security Advisory Markdown report via arena-bridge.
+      description: Scores crash exploitability (CWE, CVSS 3.1 estimate, access type)
+        and renders a GitHub Security Advisory Markdown report via arena-bridge.
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: string
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
       responses:
-        "200":
+        '200':
           description: Exploitability score and security advisory
           content:
             application/json:
@@ -337,20 +351,21 @@ paths:
                     format: float
                   advisory_markdown:
                     type: string
-        "404":
+        '404':
           description: Crash not found
   /api/v1/crashes/{id}/root-cause:
     post:
       summary: Analyze crash root cause and patch diff
-      description: Analyzes a crash to determine its root cause category, associated CWE, and a suggested guard with a unified diff hint for remediation.
+      description: Analyzes a crash to determine its root cause category, associated
+        CWE, and a suggested guard with a unified diff hint for remediation.
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: string
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
       responses:
-        "200":
+        '200':
           description: Root cause analysis result
           content:
             application/json:
@@ -371,20 +386,20 @@ paths:
                     type: string
                   unified_diff_hint:
                     type: string
-        "404":
+        '404':
           description: Crash not found
   /api/v1/corpus/{target_id}:
     get:
       summary: Get corpus
       description: Retrieves the current corpus for the specified fuzzing target.
       parameters:
-        - name: target_id
-          in: path
-          required: true
-          schema:
-            type: string
+      - name: target_id
+        in: path
+        required: true
+        schema:
+          type: string
       responses:
-        "200":
+        '200':
           description: Corpus data
           content:
             application/json:
@@ -395,11 +410,11 @@ paths:
       summary: Inject into corpus
       description: Injects new inputs into the corpus for the specified target.
       parameters:
-        - name: target_id
-          in: path
-          required: true
-          schema:
-            type: string
+      - name: target_id
+        in: path
+        required: true
+        schema:
+          type: string
       requestBody:
         content:
           application/json:
@@ -408,7 +423,7 @@ paths:
               items:
                 type: string
       responses:
-        "200":
+        '200':
           description: Injection result
           content:
             application/json:
@@ -419,13 +434,13 @@ paths:
       summary: Minimize corpus
       description: Minimizes the corpus by removing redundant inputs.
       parameters:
-        - name: target_id
-          in: path
-          required: true
-          schema:
-            type: string
+      - name: target_id
+        in: path
+        required: true
+        schema:
+          type: string
       responses:
-        "200":
+        '200':
           description: Minimization result
           content:
             application/json:
@@ -434,15 +449,16 @@ paths:
   /api/v1/corpus/{target_id}/energy:
     get:
       summary: Rank corpus seed energy (Entropic/AFLFast)
-      description: Ranks corpus seeds by their energy value using the Entropic (AFLFast) scheduling strategy, reporting seed counts and per-seed energy entries.
+      description: Ranks corpus seeds by their energy value using the Entropic (AFLFast)
+        scheduling strategy, reporting seed counts and per-seed energy entries.
       parameters:
-        - name: target_id
-          in: path
-          required: true
-          schema:
-            type: string
+      - name: target_id
+        in: path
+        required: true
+        schema:
+          type: string
       responses:
-        "200":
+        '200':
           description: Seed energy ranking result
           content:
             application/json:
@@ -463,18 +479,20 @@ paths:
                     type: array
                     items:
                       type: object
-        "404":
+        '404':
           description: Unknown target
   /api/v1/corpus/{target_id}/branch-seeds:
     post:
       summary: Synthesize branch-condition magic and boundary seeds
-      description: Statically extracts magic byte comparisons, length guards, and switch constants from the target source files and writes targeted boundary seeds directly into its corpus directory.
+      description: Statically extracts magic byte comparisons, length guards, and
+        switch constants from the target source files and writes targeted boundary
+        seeds directly into its corpus directory.
       parameters:
-        - name: target_id
-          in: path
-          required: true
-          schema:
-            type: string
+      - name: target_id
+        in: path
+        required: true
+        schema:
+          type: string
       requestBody:
         required: false
         content:
@@ -486,7 +504,7 @@ paths:
                   type: integer
                   default: 32
       responses:
-        "200":
+        '200':
           description: Branch seed synthesis summary
           content:
             application/json:
@@ -505,20 +523,20 @@ paths:
                     type: array
                     items:
                       type: string
-        "404":
+        '404':
           description: Unknown target or no manifest loaded
   /api/v1/dict/{target_id}:
     get:
       summary: Get dictionary
       description: Retrieves the dictionary of tokens for the specified target.
       parameters:
-        - name: target_id
-          in: path
-          required: true
-          schema:
-            type: string
+      - name: target_id
+        in: path
+        required: true
+        schema:
+          type: string
       responses:
-        "200":
+        '200':
           description: Dictionary data
           content:
             application/json:
@@ -528,18 +546,18 @@ paths:
       summary: Update dictionary
       description: Updates the dictionary of tokens for the specified target.
       parameters:
-        - name: target_id
-          in: path
-          required: true
-          schema:
-            type: string
+      - name: target_id
+        in: path
+        required: true
+        schema:
+          type: string
       requestBody:
         content:
           application/json:
             schema:
               type: object
       responses:
-        "200":
+        '200':
           description: Dictionary updated
           content:
             application/json:
@@ -550,13 +568,13 @@ paths:
       summary: Boost target
       description: Increases the fuzzing intensity for the specified target.
       parameters:
-        - name: target_id
-          in: path
-          required: true
-          schema:
-            type: string
+      - name: target_id
+        in: path
+        required: true
+        schema:
+          type: string
       responses:
-        "200":
+        '200':
           description: Boost applied
           content:
             application/json:
@@ -567,7 +585,7 @@ paths:
       summary: List campaign history
       description: Returns a list of all past campaigns with their results.
       responses:
-        "200":
+        '200':
           description: Campaign history
           content:
             application/json:
@@ -580,13 +598,13 @@ paths:
       summary: Replay campaign
       description: Retrieves the replay data for a specific past campaign.
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: string
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
       responses:
-        "200":
+        '200':
           description: Campaign replay data
           content:
             application/json:
@@ -597,18 +615,18 @@ paths:
       summary: Campaign diff
       description: Compares two campaigns and returns the differences.
       parameters:
-        - name: from
-          in: query
-          required: true
-          schema:
-            type: string
-        - name: to
-          in: query
-          required: true
-          schema:
-            type: string
+      - name: from
+        in: query
+        required: true
+        schema:
+          type: string
+      - name: to
+        in: query
+        required: true
+        schema:
+          type: string
       responses:
-        "200":
+        '200':
           description: Diff between campaigns
           content:
             application/json:
@@ -619,7 +637,7 @@ paths:
       summary: List fleet
       description: Returns the list of all workers in the distributed fleet.
       responses:
-        "200":
+        '200':
           description: Fleet status
           content:
             application/json:
@@ -642,7 +660,7 @@ paths:
                 target_id:
                   type: string
       responses:
-        "200":
+        '200':
           description: Assignment result
           content:
             application/json:
@@ -651,15 +669,16 @@ paths:
   /api/v1/bundles/{target_id}:
     get:
       summary: Get bundle
-      description: Retrieves the fuzzing bundle (corpus, dictionary, config) for a target.
+      description: Retrieves the fuzzing bundle (corpus, dictionary, config) for a
+        target.
       parameters:
-        - name: target_id
-          in: path
-          required: true
-          schema:
-            type: string
+      - name: target_id
+        in: path
+        required: true
+        schema:
+          type: string
       responses:
-        "200":
+        '200':
           description: Bundle data
           content:
             application/json:
@@ -668,7 +687,8 @@ paths:
   /api/v1/scheduler/bandit:
     post:
       summary: Compute Multi-Armed Bandit core allocation
-      description: Computes UCB1 and coverage-velocity CPU core reallocation across active fuzzing targets via arena-bridge.
+      description: Computes UCB1 and coverage-velocity CPU core reallocation across
+        active fuzzing targets via arena-bridge.
       requestBody:
         content:
           application/json:
@@ -678,7 +698,7 @@ paths:
                 total_cores:
                   type: integer
       responses:
-        "200":
+        '200':
           description: Bandit core allocation result
           content:
             application/json:
@@ -696,9 +716,10 @@ paths:
   /api/v1/queue:
     get:
       summary: Get queue snapshot
-      description: Returns the current Arena v2 build queue snapshot including sources, items, and scheduler state.
+      description: Returns the current Arena v2 build queue snapshot including sources,
+        items, and scheduler state.
       responses:
-        "200":
+        '200':
           description: Queue snapshot
           content:
             application/json:
@@ -707,7 +728,8 @@ paths:
   /api/v1/queue/sources:
     post:
       summary: Add and scan directory source
-      description: Registers a new directory source, scans it for fuzz targets, and begins watching for changes.
+      description: Registers a new directory source, scans it for fuzz targets, and
+        begins watching for changes.
       requestBody:
         required: true
         content:
@@ -715,26 +737,27 @@ paths:
             schema:
               $ref: '#/components/schemas/QueueSourceAdd'
       responses:
-        "200":
+        '200':
           description: Source added and scanned
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/QueueSource'
-        "409":
+        '409':
           description: Source already exists
   /api/v1/queue/sources/{id}:
     delete:
       summary: Remove source and cascade items
-      description: Removes a directory source and cascades the deletion to all of its queued items.
+      description: Removes a directory source and cascades the deletion to all of
+        its queued items.
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: string
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
       responses:
-        "200":
+        '200':
           description: Source removed
           content:
             application/json:
@@ -745,37 +768,39 @@ paths:
                     type: string
                   removed_items:
                     type: integer
-        "404":
+        '404':
           description: Source not found
   /api/v1/queue/sources/{id}/rescan:
     post:
       summary: Rescan directory source
-      description: Re-scans an existing directory source and updates its queued items to reflect on-disk changes.
+      description: Re-scans an existing directory source and updates its queued items
+        to reflect on-disk changes.
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: string
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
       responses:
-        "200":
+        '200':
           description: Rescan complete
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/QueueSource'
-        "404":
+        '404':
           description: Source not found
   /api/v1/queue/items/{id}:
     patch:
       summary: Update queue item
-      description: Updates the priority, enabled flag, pinned workers, or status of a queued build item.
+      description: Updates the priority, enabled flag, pinned workers, or status of
+        a queued build item.
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: string
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
       requestBody:
         required: true
         content:
@@ -783,26 +808,26 @@ paths:
             schema:
               $ref: '#/components/schemas/QueueItemUpdate'
       responses:
-        "200":
+        '200':
           description: Item updated
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/QueueItem'
-        "404":
+        '404':
           description: Item not found
   /api/v1/queue/items/{id}/retry:
     post:
       summary: Retry failed build
       description: Re-queues a failed build item for a bounded BuildPool retry attempt.
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: string
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
       responses:
-        "200":
+        '200':
           description: Retry scheduled
           content:
             application/json:
@@ -813,14 +838,15 @@ paths:
                     type: string
                   queued:
                     type: boolean
-        "404":
+        '404':
           description: Item not found
-        "409":
+        '409':
           description: BuildPool at capacity
   /api/v1/queue/policy:
     put:
       summary: Update queue scheduling policy
-      description: Updates the queue scheduling policy including fair_time_slice, ucb1_adaptive, manual_pin, and build_concurrency.
+      description: Updates the queue scheduling policy including fair_time_slice,
+        ucb1_adaptive, manual_pin, and build_concurrency.
       requestBody:
         required: true
         content:
@@ -828,7 +854,7 @@ paths:
             schema:
               $ref: '#/components/schemas/QueuePolicy'
       responses:
-        "200":
+        '200':
           description: Policy updated
           content:
             application/json:
@@ -837,29 +863,31 @@ paths:
   /api/v1/fs/browse:
     get:
       summary: Browse server directory
-      description: Lists a safe, sandboxed server directory for the folder picker. The path is confined to the allowed root.
+      description: Lists a safe, sandboxed server directory for the folder picker.
+        The path is confined to the allowed root.
       parameters:
-        - name: path
-          in: query
-          required: false
-          schema:
-            type: string
-            default: /
+      - name: path
+        in: query
+        required: false
+        schema:
+          type: string
+          default: /
       responses:
-        "200":
+        '200':
           description: Directory listing
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/DirectoryListing'
-        "400":
+        '400':
           description: Path outside allowed root
   /api/v1/providers:
     get:
       summary: List provider status entries
-      description: Lists safe, masked provider status entries without exposing any secret material.
+      description: Lists safe, masked provider status entries without exposing any
+        secret material.
       responses:
-        "200":
+        '200':
           description: Provider status list
           content:
             application/json:
@@ -869,7 +897,8 @@ paths:
                   $ref: '#/components/schemas/ProviderStatus'
     post:
       summary: Save provider metadata and secret
-      description: Saves provider metadata and a local 0600 secret file. The secret is stored server-side and never returned.
+      description: Saves provider metadata and a local 0600 secret file. The secret
+        is stored server-side and never returned.
       requestBody:
         required: true
         content:
@@ -877,26 +906,26 @@ paths:
             schema:
               $ref: '#/components/schemas/ProviderSave'
       responses:
-        "200":
+        '200':
           description: Provider saved
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ProviderStatus'
-        "409":
+        '409':
           description: Provider id already exists
   /api/v1/providers/{id}:
     delete:
       summary: Remove provider
       description: Removes a provider and its local secret file.
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: string
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
       responses:
-        "200":
+        '200':
           description: Provider removed
           content:
             application/json:
@@ -905,56 +934,59 @@ paths:
                 properties:
                   removed:
                     type: string
-        "404":
+        '404':
           description: Provider not found
   /api/v1/providers/{id}/test:
     post:
       summary: Test provider connection
-      description: Runs a server-side live connection and model discovery test against the provider.
+      description: Runs a server-side live connection and model discovery test against
+        the provider.
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: string
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
       responses:
-        "200":
+        '200':
           description: Provider test result
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ProviderTest'
-        "404":
+        '404':
           description: Provider not found
   /api/v1/synthesis/{target_id}/recommend:
     get:
       summary: Recommend synthesis engine
-      description: Returns the recommended synthesis engine for a target based on its manifest and coverage profile.
+      description: Returns the recommended synthesis engine for a target based on
+        its manifest and coverage profile.
       parameters:
-        - name: target_id
-          in: path
-          required: true
-          schema:
-            type: string
+      - name: target_id
+        in: path
+        required: true
+        schema:
+          type: string
       responses:
-        "200":
+        '200':
           description: Engine recommendation
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/SynthesisRecommendation'
-        "404":
+        '404':
           description: Unknown target or no manifest loaded
   /api/v1/synthesis/{target_id}/run:
     post:
       summary: Run unified synthesis
-      description: Runs the unified four-engine synthesis pipeline (branch_magic, concolic_crc32, grammar_infill, llm_g2fuzz) for a target.
+      description: Runs the unified four-engine synthesis pipeline (branch_magic,
+        concolic_crc32, grammar_infill, llm_g2fuzz) for a target.
       parameters:
-        - name: target_id
-          in: path
-          required: true
-          schema:
-            type: string
+      - name: target_id
+        in: path
+        required: true
+        schema:
+          type: string
       requestBody:
         required: false
         content:
@@ -962,26 +994,26 @@ paths:
             schema:
               $ref: '#/components/schemas/SynthesisRun'
       responses:
-        "200":
+        '200':
           description: Synthesis run summary
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/SynthesisRunResult'
-        "404":
+        '404':
           description: Unknown target or no manifest loaded
   /api/v1/synthesis/history:
     get:
       summary: List synthesis history
       description: Returns persisted synthesis run history.
       parameters:
-        - name: target_id
-          in: query
-          required: false
-          schema:
-            type: string
+      - name: target_id
+        in: query
+        required: false
+        schema:
+          type: string
       responses:
-        "200":
+        '200':
           description: Synthesis history
           content:
             application/json:
@@ -994,15 +1026,242 @@ paths:
       summary: Telemetry WebSocket
       description: WebSocket endpoint for 5 Hz telemetry stream.
       responses:
-        "101":
+        '101':
           description: WebSocket connection established
   /ws/agent:
     get:
       summary: Fleet Agent WebSocket
       description: WebSocket endpoint for distributed fleet agent communication.
       responses:
-        "101":
+        '101':
           description: WebSocket connection established
+  /api/v1/diagnostics/events:
+    get:
+      summary: List diagnostics events
+      operationId: getDiagnosticsEvents
+      parameters:
+      - name: level
+        in: query
+        required: false
+        schema:
+          type: string
+        description: Filter by event level
+      - name: component
+        in: query
+        required: false
+        schema:
+          type: string
+        description: Filter by component
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+        description: Maximum number of events
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  events:
+                    type: array
+                    items: &id001
+                      type: object
+                      properties:
+                        level:
+                          type: string
+                        component:
+                          type: string
+                        action:
+                          type: string
+                        message:
+                          type: string
+                        ts_ms:
+                          type: integer
+                  count:
+                    type: integer
+                  jsonl_path:
+                    type: string
+  /api/v1/diagnostics/client-error:
+    post:
+      summary: Report a client-side error
+      operationId: postDiagnosticsClientError
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                message:
+                  type: string
+                component:
+                  type: string
+                action:
+                  type: string
+                target_id:
+                  type: string
+                http_status:
+                  type: integer
+                detail:
+                  type: string
+                level:
+                  type: string
+              required:
+              - message
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                  event: *id001
+  /api/v1/telemetry/targets/{target_id}:
+    get:
+      summary: Get telemetry points for a target
+      operationId: getTelemetryTarget
+      parameters:
+      - name: target_id
+        in: path
+        required: true
+        schema:
+          type: string
+        description: Target identifier
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  target_id:
+                    type: string
+                  points:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        ts_ms:
+                          type: integer
+                        value:
+                          type: number
+  /api/v1/coverage:
+    get:
+      summary: Coverage overview
+      operationId: getCoverage
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  targets:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        target_id:
+                          type: string
+                  blockers:
+                    type: array
+                    items:
+                      type: string
+                  summary:
+                    type: object
+                    properties: {}
+  /api/v1/corpus:
+    get:
+      summary: List corpus seeds
+      operationId: getCorpus
+      parameters:
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+        description: Pagination offset
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+        description: Pagination limit
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  seeds:
+                    type: array
+                    items:
+                      type: object
+                      properties: {}
+                  total:
+                    type: integer
+                  offset:
+                    type: integer
+                  limit:
+                    type: integer
+                  target_count:
+                    type: integer
+                  target_counts:
+                    type: object
+                    properties: {}
+  /api/v1/providers/{id}/models:
+    get:
+      summary: List models for a provider
+      operationId: getProviderModels
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+        description: Provider identifier
+      - name: refresh
+        in: query
+        required: false
+        schema:
+          type: boolean
+        description: Bypass the model cache
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                  provider_id:
+                    type: string
+                  models:
+                    type: array
+                    items:
+                      type: object
+                      properties: {}
+                  count:
+                    type: integer
+                  cached:
+                    type: boolean
+                  fetched_at_ms:
+                    type: integer
+                  error:
+                    type: string
 components:
   securitySchemes:
     bearerAuth:
@@ -1044,12 +1303,15 @@ components:
           format: date-time
         status:
           type: string
-          enum: [scanning, ready, error]
+          enum:
+          - scanning
+          - ready
+          - error
     QueueSourceAdd:
       type: object
       required:
-        - name
-        - path
+      - name
+      - path
       properties:
         name:
           type: string
@@ -1079,7 +1341,12 @@ components:
             type: string
         status:
           type: string
-          enum: [pending, running, succeeded, failed, retrying]
+          enum:
+          - pending
+          - running
+          - succeeded
+          - failed
+          - retrying
         attempts:
           type: integer
         last_error:
@@ -1100,7 +1367,12 @@ components:
             type: string
         status:
           type: string
-          enum: [pending, running, succeeded, failed, retrying]
+          enum:
+          - pending
+          - running
+          - succeeded
+          - failed
+          - retrying
     QueuePolicy:
       type: object
       properties:
@@ -1143,7 +1415,9 @@ components:
                 type: string
               type:
                 type: string
-                enum: [directory, file]
+                enum:
+                - directory
+                - file
     ProviderStatus:
       type: object
       properties:
@@ -1151,7 +1425,11 @@ components:
           type: string
         kind:
           type: string
-          enum: [openai, anthropic, gemini, local]
+          enum:
+          - openai
+          - anthropic
+          - gemini
+          - local
         display_name:
           type: string
         model:
@@ -1164,14 +1442,18 @@ components:
     ProviderSave:
       type: object
       required:
-        - id
-        - kind
+      - id
+      - kind
       properties:
         id:
           type: string
         kind:
           type: string
-          enum: [openai, anthropic, gemini, local]
+          enum:
+          - openai
+          - anthropic
+          - gemini
+          - local
         display_name:
           type: string
         model:
@@ -1180,7 +1462,8 @@ components:
           type: string
         api_key:
           type: string
-          description: Secret material. Stored server-side with 0600 permissions and never returned in responses.
+          description: Secret material. Stored server-side with 0600 permissions and
+            never returned in responses.
     ProviderTest:
       type: object
       properties:
@@ -1197,7 +1480,11 @@ components:
       properties:
         engine:
           type: string
-          enum: [branch_magic, concolic_crc32, grammar_infill, llm_g2fuzz]
+          enum:
+          - branch_magic
+          - concolic_crc32
+          - grammar_infill
+          - llm_g2fuzz
         confidence:
           type: number
           format: float
@@ -1208,7 +1495,11 @@ components:
       properties:
         engine:
           type: string
-          enum: [branch_magic, concolic_crc32, grammar_infill, llm_g2fuzz]
+          enum:
+          - branch_magic
+          - concolic_crc32
+          - grammar_infill
+          - llm_g2fuzz
         max_seeds:
           type: integer
           default: 32

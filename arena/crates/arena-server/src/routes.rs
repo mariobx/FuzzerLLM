@@ -239,14 +239,16 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         )
         .route("/api/v1/metrics/prometheus", get(metrics_prometheus))
         .route("/api/v1/campaign/export", get(campaign_export))
+        .merge(crate::queue_routes::queue_router())
+        .merge(crate::providers_routes::providers_router())
+        .merge(crate::diagnostics_routes::diagnostics_router())
+        .merge(crate::v3_routes::v3_router())
         .layer(middleware::from_fn_with_state(
             state.clone(),
             auth::require_auth_middleware,
         ))
         .layer(RequestBodyLimitLayer::new(4 * 1024 * 1024))
         .fallback(assets::static_asset_handler)
-        .merge(crate::queue_routes::queue_router())
-        .merge(crate::providers_routes::providers_router())
         .with_state(state)
 }
 
@@ -387,6 +389,15 @@ async fn campaign_action(
 
     if let Some(pool) = &state.pool {
         if let Err(e) = pool.handle_command(cmd.clone()).await {
+            state.record_diagnostic(
+                arena_core::DiagnosticLevel::Error,
+                "campaign",
+                action.clone(),
+                None,
+                Some(500),
+                format!("command failed: {e}"),
+                None,
+            );
             return internal(&format!("command failed: {e}"));
         }
     } else {
@@ -397,6 +408,21 @@ async fn campaign_action(
         Some(p) => p.current_state().await,
         None => CampaignState::Idle,
     };
+
+    if let Some(cid) = state.campaign_id().await {
+        let ended = if current == CampaignState::Completed {
+            Some(
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis() as i64)
+                    .unwrap_or(0),
+            )
+        } else {
+            None
+        };
+        let _ = state.store.lock().await.update_campaign_state(&cid, current, ended);
+    }
+    
 
     Json(serde_json::json!({
         "ok": true,
@@ -440,14 +466,25 @@ async fn campaign_coverage(
     AxumPath(target_id): AxumPath<String>,
     Query(q): Query<CoverageQuery>,
 ) -> Response {
-    let cache = state.coverage_cache.read().await;
-    let key = q.target_id.unwrap_or(target_id);
-    match cache.get(&key) {
+        let key = q.target_id.unwrap_or(target_id);
+        let cached = state.coverage_cache.read().await.get(&key).cloned();
+        match cached {
         Some(report) => match serde_json::to_value(report) {
             Ok(v) => Json(v).into_response(),
             Err(e) => internal(&format!("serialization error: {e}")),
         },
-        None => not_found("no coverage data"),
+        None => {
+            if let Some(manifest) = &state.manifest {
+                if let Some(target) = manifest.targets.iter().find(|t| t.id == key) {
+                    let report = crate::v3_routes::static_seed_coverage_report(target, &manifest.source_root);
+                    return match serde_json::to_value(report) {
+                        Ok(v) => Json(v).into_response(),
+                        Err(e) => internal(&format!("serialization error: {e}")),
+                    };
+                }
+            }
+            not_found("no coverage data")
+        }
     }
 }
 
@@ -486,7 +523,18 @@ async fn refresh_coverage(
                 Err(e) => internal(&format!("serialization error: {e}")),
             }
         }
-        Err(e) => internal(&format!("coverage failed: {e}")),
+        Err(e) => {
+            state.record_diagnostic(
+                arena_core::DiagnosticLevel::Error,
+                "coverage",
+                "refresh",
+                Some(target_id),
+                Some(500),
+                format!("coverage failed: {e}"),
+                None,
+            );
+            internal(&format!("coverage failed: {e}"))
+        }
     }
 }
 
@@ -508,12 +556,44 @@ async fn crash_detail(
     State(state): State<Arc<AppState>>,
     AxumPath(id): AxumPath<String>,
 ) -> Response {
-    let store = state.store.lock().await;
-    match store.get_crash(&id) {
-        Ok(Some(crash)) => Json(serde_json::json!({ "crash": crash })).into_response(),
-        Ok(None) => not_found("crash not found"),
-        Err(e) => internal(&format!("store error: {e}")),
-    }
+    let crash = {
+        let store = state.store.lock().await;
+        match store.get_crash(&id) {
+            Ok(Some(crash)) => crash,
+            Ok(None) => return not_found("crash not found"),
+            Err(e) => return internal(&format!("store error: {e}")),
+        }
+    };
+    let capabilities = if let Some(manifest) = &state.manifest {
+        if let Some((target, lane)) = resolve_target_lane(manifest, &crash) {
+            arena_runner::check_crash_capabilities(
+                &target,
+                &lane,
+                &manifest.source_root,
+                Path::new(&crash.artifact_path),
+            )
+            .await
+        } else {
+            arena_runner::CrashCapabilities {
+                can_replay: false,
+                replay_unavailable_reason: Some("Crash lane not found in manifest".into()),
+                can_minimize: false,
+                minimize_unavailable_reason: Some("Crash lane not found in manifest".into()),
+                can_bisect: false,
+                bisect_unavailable_reason: Some("Crash lane not found in manifest".into()),
+            }
+        }
+    } else {
+        arena_runner::CrashCapabilities {
+            can_replay: false,
+            replay_unavailable_reason: Some("Replay mode or no live manifest loaded".into()),
+            can_minimize: false,
+            minimize_unavailable_reason: Some("Replay mode or no live manifest loaded".into()),
+            can_bisect: false,
+            bisect_unavailable_reason: Some("Replay mode or no live manifest loaded".into()),
+        }
+    };
+    Json(serde_json::json!({ "crash": crash, "capabilities": capabilities })).into_response()
 }
 
 async fn crash_hex(
@@ -623,6 +703,37 @@ async fn crash_replay(
     let limits = SandboxLimits::default();
     let artifact_path = record.artifact_path.clone();
     drop(store);
+    if let Some(manifest) = &state.manifest {
+        if let Some((target, lane)) = resolve_target_lane(manifest, &record) {
+            let caps = arena_runner::check_crash_capabilities(
+                &target,
+                &lane,
+                &manifest.source_root,
+                Path::new(&artifact_path),
+            )
+            .await;
+            if !caps.can_replay {
+                let reason = caps
+                    .bisect_unavailable_reason
+                    .clone()
+                    .unwrap_or_else(|| "Bisect unavailable".to_string());
+                state.record_diagnostic(
+                    arena_core::DiagnosticLevel::Warn,
+                    "crash",
+                    "bisect",
+                    Some(id.clone()),
+                    Some(400),
+                    reason.clone(),
+                    None,
+                );
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({ "error": reason, "capabilities": caps })),
+                )
+                    .into_response();
+            }
+        }
+    }
     let result = replay_crash_in_bwrap(
         &target,
         &lane,
@@ -650,7 +761,18 @@ async fn crash_replay(
             }))
             .into_response()
         }
-        Err(e) => internal(&format!("replay failed: {e}")),
+        Err(e) => {
+            state.record_diagnostic(
+                arena_core::DiagnosticLevel::Error,
+                "crash",
+                "replay",
+                Some(id.clone()),
+                Some(500),
+                format!("replay failed: {e}"),
+                None,
+            );
+            internal(&format!("replay failed: {e}"))
+        }
     }
 }
 
@@ -714,7 +836,18 @@ async fn crash_minimize(
             }))
             .into_response()
         }
-        Err(e) => internal(&format!("minimize failed: {e}")),
+        Err(e) => {
+            state.record_diagnostic(
+                arena_core::DiagnosticLevel::Error,
+                "crash",
+                "minimize",
+                Some(id.clone()),
+                Some(500),
+                format!("minimize failed: {e}"),
+                None,
+            );
+            internal(&format!("minimize failed: {e}"))
+        }
     }
 }
 
@@ -744,6 +877,34 @@ async fn crash_bisect(
     let bad_rev = body.as_ref().and_then(|b| b.bad_rev.clone());
     let artifact_path = record.artifact_path.clone();
     drop(store);
+
+    let caps = arena_runner::check_crash_capabilities(
+        &target,
+        &lane,
+        &manifest.source_root,
+        Path::new(&artifact_path),
+    )
+    .await;
+    if !caps.can_bisect {
+        let reason = caps
+            .bisect_unavailable_reason
+            .clone()
+            .unwrap_or_else(|| "Git bisect is unavailable for this crash target".to_string());
+        state.record_diagnostic(
+            arena_core::DiagnosticLevel::Warn,
+            "crashes",
+            "bisect",
+            Some(record.target_id.clone()),
+            Some(400),
+            reason.clone(),
+            Some(id.clone()),
+        );
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": reason, "capabilities": caps })),
+        )
+            .into_response();
+    }
 
     let (tx, mut rx) = tokio::sync::mpsc::channel::<WsServerMsg>(16);
     let ws_tx = state.ws_tx.clone();
@@ -792,7 +953,18 @@ async fn crash_bisect(
             }))
             .into_response()
         }
-        Err(e) => internal(&format!("bisect failed: {e}")),
+        Err(e) => {
+            state.record_diagnostic(
+                arena_core::DiagnosticLevel::Error,
+                "crash",
+                "bisect",
+                Some(id.clone()),
+                Some(500),
+                format!("bisect failed: {e}"),
+                None,
+            );
+            internal(&format!("bisect failed: {e}"))
+        }
     }
 }
 
@@ -1038,7 +1210,7 @@ async fn scheduler_bandit(
             .iter()
             .map(|t| {
                 let matching = workers.iter().filter(|w| w.target_id == t.id).collect::<Vec<_>>();
-                let current_cores = matching.len().max(1) as u32;
+                let current_cores = matching.len().clamp(1, state.max_workers.max(1)) as u32;
                 let execs_total: u64 = matching.iter().map(|w| w.total_execs).sum();
                 let execs_per_sec: f64 = matching.iter().map(|w| w.execs_per_sec).sum();
                 let cov_edges = matching
@@ -1063,7 +1235,7 @@ async fn scheduler_bandit(
             .collect(),
         None => {
             let matching = workers.iter().filter(|w| w.target_id == "default").collect::<Vec<_>>();
-            let current_cores = matching.len().max(1) as u32;
+            let current_cores = matching.len().clamp(1, state.max_workers.max(1)) as u32;
             let execs_total: u64 = matching.iter().map(|w| w.total_execs).sum();
             let execs_per_sec: f64 = matching.iter().map(|w| w.execs_per_sec).sum();
             let cov_edges = matching
@@ -1242,7 +1414,18 @@ async fn corpus_minimize(
             .await;
     match result {
         Ok(stats) => Json(serde_json::json!({ "ok": true, "stats": stats })).into_response(),
-        Err(e) => internal(&format!("minimize failed: {e}")),
+        Err(e) => {
+            state.record_diagnostic(
+                arena_core::DiagnosticLevel::Error,
+                "corpus",
+                "minimize",
+                Some(target_id.clone()),
+                Some(500),
+                format!("minimize failed: {e}"),
+                None,
+            );
+            internal(&format!("minimize failed: {e}"))
+        }
     }
 }
 
@@ -1484,13 +1667,15 @@ async fn boost(
 }
 
 async fn history_campaigns(State(state): State<Arc<AppState>>) -> Response {
-    let store = state.store.lock().await;
-    let campaigns = store.list_campaigns();
-    let list = match campaigns {
-        Ok(list) => list,
-        Err(e) => return internal(&format!("store error: {e}")),
+    let list = {
+        let store = state.store.lock().await;
+        match store.list_campaigns() {
+            Ok(list) => list,
+            Err(e) => return internal(&format!("store error: {e}")),
+        }
     };
-    Json(serde_json::json!({ "campaigns": list })).into_response()
+    let enriched = crate::v3_routes::enrich_campaign_history(&state, list).await;
+    Json(serde_json::json!({ "campaigns": enriched })).into_response()
 }
 
 async fn history_replay(
@@ -1876,6 +2061,8 @@ mod tests {
             agent_hub: Arc::new(Mutex::new(AgentHub::new())),
             started_at: std::time::Instant::now(),
             provider_store: Arc::new(arena_core::ProviderStore::new(std::env::temp_dir().join("fuzzerllm-test-providers"))),
+            diagnostics: Arc::new(arena_core::DiagnosticsLog::with_default_capacity(None)),
+            models_cache: Arc::new(RwLock::new(HashMap::new())),
             build_pool: Arc::new(arena_runner::BuildPool::new(4)),
         }
     }

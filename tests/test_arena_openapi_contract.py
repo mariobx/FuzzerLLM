@@ -13,9 +13,12 @@ ROUTE_FILES = (
     ARENA_DIR / "crates" / "arena-server" / "src" / "routes.rs",
     ARENA_DIR / "crates" / "arena-server" / "src" / "queue_routes.rs",
     ARENA_DIR / "crates" / "arena-server" / "src" / "providers_routes.rs",
+    ARENA_DIR / "crates" / "arena-server" / "src" / "diagnostics_routes.rs",
+    ARENA_DIR / "crates" / "arena-server" / "src" / "v3_routes.rs",
 )
 OPENAPI_YAML = ARENA_DIR / "openapi.yaml"
 API_TS = ARENA_DIR / "web" / "src" / "lib" / "api.ts"
+API_V3_TS = ARENA_DIR / "web" / "src" / "lib" / "apiV3.ts"
 WEB_SRC = ARENA_DIR / "web" / "src"
 CRATES_DIR = ARENA_DIR / "crates"
 
@@ -42,52 +45,6 @@ def _normalize_param_names(path: str) -> str:
     return re.sub(r"\{[^}]+\}", "{param}", path)
 
 
-def _extract_frontend_api_calls() -> set[str]:
-    """Extract REST endpoint patterns from api.ts, normalize, and prefix /api/v1."""
-    text = API_TS.read_text(encoding="utf-8")
-    raw_paths: list[str] = []
-
-    # Match backtick template literals containing API_BASE
-    for m in re.finditer(r"`([^`]*API_BASE[^`]*)`", text):
-        raw_paths.append(m.group(1))
-
-    # Match double-quoted strings passed to request() (generic or non-generic)
-    for m in re.finditer(r'request(?:<[^>]+>)?\(\s*"([^"]+)"', text):
-        raw_paths.append(m.group(1))
-
-    # Match single-quoted strings passed to request() (generic or non-generic)
-    for m in re.finditer(r"request(?:<[^>]+>)?\(\s*'([^']+)'", text):
-        raw_paths.append(m.group(1))
-
-    # Match backtick template literals passed to request() (generic or non-generic)
-    for m in re.finditer(r"request(?:<[^>]+>)?\(\s*`([^`]+)`", text):
-        raw_paths.append(m.group(1))
-
-    normalized: set[str] = set()
-    for raw in raw_paths:
-        # Skip the generic request() wrapper's own `${API_BASE}${path}` line
-        if raw == "${API_BASE}${path}":
-            continue
-        # Strip ${API_BASE} prefix
-        path = re.sub(r"\$\{API_BASE\}", "", raw)
-        # Strip trailing JS query-string template interpolations like ${query ? ...}
-        path = re.sub(r"\$\{[^}]*\?\s*[^}]*$", "", path)
-        path = re.sub(r"\$\{query[^}]*$", "", path)
-        # Strip query strings
-        path = path.split("?")[0]
-        # Normalize ${encodeURIComponent(...)} and other template segments to {param}
-        path = re.sub(r"\$\{[^}]+\}", "{param}", path)
-        # Prefix with /api/v1 if not already present
-        if not path.startswith("/api/v1"):
-            path = "/api/v1" + path
-        # Skip the generic request() wrapper's own ${path} after normalization
-        if path in ("/api/v1/{param}", "/api/v1{param}"):
-            continue
-        if path:
-            normalized.add(path)
-    return normalized
-
-
 def _compile_rust_route_regex(route: str) -> re.Pattern[str]:
     """Compile a Rust route path into a regex where {param} becomes [^/]+."""
     parts = route.split("/")
@@ -98,6 +55,40 @@ def _compile_rust_route_regex(route: str) -> re.Pattern[str]:
         else:
             regex_parts.append(re.escape(part))
     return re.compile("^" + "/".join(regex_parts) + "$")
+
+
+def _extract_frontend_api_calls() -> set[str]:
+    """Extract REST endpoint patterns from api.ts and apiV3.ts, normalize, and prefix /api/v1."""
+    text = API_TS.read_text(encoding="utf-8")
+    if API_V3_TS.exists():
+        text += "\n" + API_V3_TS.read_text(encoding="utf-8")
+    raw_paths: list[str] = []
+
+    for m in re.finditer(r"`([^`]*API_BASE[^`]*)`", text):
+        raw_paths.append(m.group(1))
+    for m in re.finditer(r'rerequest(?:V3)?(?:<[^>]+>)?\(\s*"([^"]+)"', text):
+        raw_paths.append(m.group(1))
+    for m in re.finditer(r"request(?:V3)?(?:<[^>]+>)?\(\s*'([^']+)'", text):
+        raw_paths.append(m.group(1))
+    for m in re.finditer(r"request(?:V3)?(?:<[^>]+>)?\(\s*`([^`]+)`", text):
+        raw_paths.append(m.group(1))
+
+    normalized: set[str] = set()
+    for raw in raw_paths:
+        if raw == "${API_BASE}${path}":
+            continue
+        path = re.sub(r"\$\{API_BASE\}", "", raw)
+        path = re.sub(r"\$\{[^}]*\?\s*[^}]*$", "", path)
+        path = re.sub(r"\$\{query[^}]*\}?$", "", path)
+        path = path.split("?")[0]
+        path = re.sub(r"\$\{[^}]+\}", "{param}", path)
+        if not path.startswith("/api/v1"):
+            path = "/api/v1" + (path if path.startswith("/") else "/" + path)
+        if path in ("/api/v1/{param}", "/api/v1{param}"):
+            continue
+        if path:
+            normalized.add(path)
+    return normalized
 
 
 def test_openapi_yaml_valid_and_covers_every_rust_route() -> None:

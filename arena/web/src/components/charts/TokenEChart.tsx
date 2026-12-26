@@ -9,7 +9,7 @@ const HTML_ESCAPES: Record<string, string> = {
   "'": "&#39;",
 };
 
-export function readCssToken(varName: string, fallback: string): string {
+export function readCssToken(varName: string, fallback = "currentColor"): string {
   if (typeof window === "undefined" || typeof document === "undefined") {
     return fallback;
   }
@@ -33,9 +33,10 @@ export interface TokenEChartProps {
   option: echarts.EChartsOption;
   height?: number;
   className?: string;
+  ariaLabel?: string;
 }
 
-export function TokenEChart({ option, height = 280, className }: TokenEChartProps) {
+export function TokenEChart({ option, height = 280, className, ariaLabel }: TokenEChartProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<ReturnType<typeof echarts.init> | null>(null);
 
@@ -79,6 +80,7 @@ export function TokenEChart({ option, height = 280, className }: TokenEChartProp
       ref={containerRef}
       className={className}
       style={{ height, width: "100%" }}
+      aria-label={ariaLabel}
     />
   );
 }

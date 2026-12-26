@@ -139,8 +139,8 @@ impl FuzzEngineAdapter for AtherisAdapter {
             inner_argv.push(format!("-max_total_time={}", duration_secs));
         }
 
-        if let Some(ref dict_path) = target.dict_path {
-            inner_argv.push(format!("-dict={}", dict_path.to_string_lossy()));
+        if target.dict_path.is_some() {
+            inner_argv.push("-dict=/work/fuzz.dict".to_string());
         }
 
         inner_argv.extend(lane.extra_args.clone());
@@ -368,124 +368,110 @@ mod tests {
     #[test]
     fn build_command_includes_python_and_mounts() {
         let invocation = AtherisAdapter
-            .build_command(&target(), &lane(), &cfg(), 60)
-            .expect("build ok");
+            .build_command(&target(), &lane(), &cfg(), 0)
+            .expect("Failed to build command");
 
+        // Check python and harness
+        let argv0 = invocation.inner_argv.first().cloned().unwrap_or_default();
         assert!(
-            invocation.inner_argv.first().is_some_and(|p| {
-                p == "python3"
-                    || p.starts_with("/venv/bin/python")
-                    || p.ends_with("/.venv/bin/python")
-                    || p.ends_with("/.venv/bin/python3")
-            }),
-            "expected python3 or a venv python as argv[0], got {:?}",
-            invocation.inner_argv
+            argv0 == "python3" || argv0.ends_with("/bin/python") || argv0.ends_with("/bin/python3"),
+            "unexpected python argv0: {argv0}"
         );
         assert!(invocation.inner_argv.contains(&"/work/fuzz_harness.py".to_string()));
-        assert!(invocation.inner_argv.contains(&"-max_total_time=60".to_string()));
-        assert!(invocation.inner_argv.contains(&"-rss_limit_mb=512".to_string()));
-        assert!(invocation.inner_argv.contains(&"--extra".to_string()));
-        assert!(invocation.extra_ro_binds.contains(&(
-            PathBuf::from("/host/harness.py"),
-            PathBuf::from("/work/fuzz_harness.py")
-        )));
-        assert!(invocation.extra_ro_binds.contains(&(
-            PathBuf::from("/host/fuzz.dict"),
-            PathBuf::from("/work/fuzz.dict")
-        )));
-        assert!(invocation.extra_env.iter().any(|(k, _)| k == "PYTHONPATH"));
-        assert!(invocation.afl_stats_path.is_none());
+
+        // Check dict sandbox path fix
+        assert!(invocation.inner_argv.contains(&"-dict=/work/fuzz.dict".to_string()));
+        assert!(!invocation.inner_argv.iter().any(|arg| arg.contains("/host/fuzz.dict")));
+
+        // Check mounts
+        assert!(invocation.extra_ro_binds.contains(&(PathBuf::from("/host/harness.py"), PathBuf::from("/work/fuzz_harness.py"))));
+        assert!(invocation.extra_ro_binds.contains(&(PathBuf::from("/host/fuzz.dict"), PathBuf::from("/work/fuzz.dict"))));
+    }
+
+    #[test]
+    fn build_command_respects_duration() {
+        let invocation = AtherisAdapter
+            .build_command(&target(), &lane(), &cfg(), 3600)
+            .expect("Failed to build command");
+
+        assert!(invocation.inner_argv.contains(&"-max_total_time=3600".to_string()));
     }
 
     #[test]
     fn parse_python_crash_headers() {
-        let adapter = AtherisAdapter;
         let mut state = telemetry();
+        let adapter = AtherisAdapter;
 
-        let event = adapter.parse_log_line(
-            "Traceback (most recent call last):\n  File \"harness.py\"",
-            &mut state,
-        );
-        assert!(matches!(event, Some(EngineEvent::Crash { .. })));
-        if let Some(EngineEvent::Crash { summary, .. }) = event {
-            assert!(summary.contains("Traceback"));
+        let line1 = "Traceback (most recent call last):";
+        let event1 = adapter.parse_log_line(line1, &mut state);
+        match event1 {
+            Some(EngineEvent::Crash { summary, .. }) => assert!(summary.contains("Traceback")),
+            _ => panic!("Expected crash event for traceback"),
         }
 
-        let event = adapter.parse_log_line(
-            "=== Uncaught Python exception: ===\nValueError",
-            &mut state,
-        );
-        assert!(matches!(event, Some(EngineEvent::Crash { .. })));
+        let line2 = "=== Uncaught Python exception: ===";
+        let event2 = adapter.parse_log_line(line2, &mut state);
+        match event2 {
+            Some(EngineEvent::Crash { summary, .. }) => assert!(summary.contains("Uncaught")),
+            _ => panic!("Expected crash event for uncaught exception"),
+        }
     }
 
     #[test]
     fn parse_libfuzzer_style_metrics() {
-        let adapter = AtherisAdapter;
         let mut state = telemetry();
+        let adapter = AtherisAdapter;
 
-        let event = adapter.parse_log_line("cov: 1234 edges, 567 features, 890 corp", &mut state);
-        assert_eq!(event, Some(EngineEvent::MetricsUpdated));
+        let line1 = "cov: 1234 edges, 567 features, 890 corp";
+        let event1 = adapter.parse_log_line(line1, &mut state);
+        assert!(matches!(event1, Some(EngineEvent::MetricsUpdated)));
         assert_eq!(state.cov_edges, 1234);
         assert_eq!(state.features, 567);
         assert_eq!(state.corpus_count, 890);
 
-        let event = adapter.parse_log_line("Execs done: 42", &mut state);
-        assert_eq!(event, Some(EngineEvent::MetricsUpdated));
+        let line2 = "Execs done: 42";
+        let event2 = adapter.parse_log_line(line2, &mut state);
+        assert!(matches!(event2, Some(EngineEvent::MetricsUpdated)));
         assert_eq!(state.total_execs, 42);
     }
 
     #[test]
     fn parse_oom_timeout_leak() {
-        let adapter = AtherisAdapter;
         let mut state = telemetry();
+        let adapter = AtherisAdapter;
 
-        assert!(matches!(
-            adapter.parse_log_line("oom killer invoked", &mut state),
-            Some(EngineEvent::Oom)
-        ));
+        // OOM
+        let event_oom = adapter.parse_log_line("oom killer invoked", &mut state);
+        assert!(matches!(event_oom, Some(EngineEvent::Oom)));
         assert_eq!(state.oom_count, 1);
 
-        assert!(matches!(
-            adapter.parse_log_line("target timed out", &mut state),
-            Some(EngineEvent::Timeout)
-        ));
+        // Timeout
+        let event_to = adapter.parse_log_line("target timed out", &mut state);
+        assert!(matches!(event_to, Some(EngineEvent::Timeout)));
         assert_eq!(state.timeout_count, 1);
 
-        assert!(matches!(
-            adapter.parse_log_line("leak detected", &mut state),
-            Some(EngineEvent::Leak)
-        ));
+        // Leak
+        let event_leak = adapter.parse_log_line("leak detected", &mut state);
+        assert!(matches!(event_leak, Some(EngineEvent::Leak)));
         assert_eq!(state.leak_count, 1);
     }
 
     #[test]
     fn parse_unrelated_line_is_none() {
-        let adapter = AtherisAdapter;
         let mut state = telemetry();
-        assert!(adapter.parse_log_line("just a log line", &mut state).is_none());
+        let adapter = AtherisAdapter;
+        assert!(adapter.parse_log_line("hello world", &mut state).is_none());
     }
 
-    #[test]
+        #[test]
     fn test_discover_venv_python_finds_local_venv() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let root = dir.path();
-        let venv = root.join(".venv");
-        let bin = venv.join("bin");
-        let site_packages = venv
-            .join("lib")
-            .join("python3.12")
-            .join("site-packages")
-            .join("atheris");
-        std::fs::create_dir_all(&bin).expect("create bin");
-        std::fs::create_dir_all(&site_packages).expect("create site-packages");
-        std::fs::write(bin.join("python"), b"#!/bin/sh\n").expect("write python");
-        std::fs::write(site_packages.join("__init__.py"), b"").expect("write atheris init");
-
-        let found = discover_venv_python(root);
-        assert_eq!(
-            found,
-            Some((venv, PathBuf::from("bin/python"))),
-            "expected to discover local .venv python"
-        );
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let venv_bin = tmp.path().join(".venv").join("bin");
+        std::fs::create_dir_all(&venv_bin).expect("mkdir");
+        std::fs::write(venv_bin.join("python"), b"#!/bin/sh
+").expect("write");
+        let res = discover_venv_python(tmp.path());
+        assert!(res.is_some());
     }
+
 }

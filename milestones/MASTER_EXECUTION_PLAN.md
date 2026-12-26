@@ -1,0 +1,49 @@
+# FuzzerLLM Master Execution Plan (61 Active Milestones)
+
+Status: Approved and locked via `/grill-me`.
+Baseline: Arena v3 (`M407` to `M440`) verified and committed at Checkpoint 0 (`1020/1020` pytest, `293/293` cargo tests, `0` clippy warnings, `0` TypeScript errors, `16/16` headless Brave visual shots clean).
+
+## Phase 1: Arena Core Foundation and Live Brain (10 Milestones)
+
+Target crates and files: `arena/crates/arena-core/`, `arena/crates/arena-runner/`, `arena/crates/arena-server/`, `arena/web/src/`.
+
+- [ ] M466: Fix `AflPpAdapter` telemetry and crash classification (`engines/aflpp.rs`, `scheduler.rs`). Poll `/work/afl-out/default/fuzzer_stats` directly from `WorkerPool` and map `saved_crashes` to crash events instead of `oom_count`.
+- [ ] M467: Fix `extra_ro_binds` and libFuzzer metric parsing in `SwiftFuzzAdapter`, `JsTsFuzzAdapter` (supporting transpiled `.ts`), and `KotlinFuzzAdapter` (`engines/{swift_fuzz,js_ts_fuzz,kotlin_fuzz}.rs`).
+- [ ] M468: Fix `collect_target_coverage_in_bwrap` in `coverage.rs` so C, C++, Rust, and Go execute real target binaries with `LLVM_PROFILE_FILE=/work/cov_%p.profraw` (or `go test -coverprofile`) over `/corpus` instead of inspecting an empty tempdir.
+- [ ] M471: Enforce hard CPU, memory, and PID limits inside `bwrap` via `prlimit` (`--as`, `--cpu`, `--nproc`) and optional user cgroup v2 scopes (`sandbox.rs`).
+- [ ] M472: Fix language-aware git bisect builds in `war_room.rs` and `crash_caps.rs` (C/C++ via `clang`/`cmake`/`make`, Rust via `cargo fuzz build`, Python direct in `bwrap`) and fix `routes.rs` `crash_replay` diagnostic label.
+- [ ] M473: Upgrade SARIF 2.1.0 export in `routes.rs` and `arena-core/src/crash.rs` with `locations[].physicalLocation` file/line regions, normalized stack `codeFlows`, and CWE rule metadata.
+- [ ] M491: Close the loop between `scheduler_bandit` (UCB1 / Thompson sampling) and live `WorkerPool` reallocation (`scheduler.rs`, `routes.rs`) so workers actually shift away from plateaued targets.
+- [ ] M492: Wire `queue_manager::select_next_items` (`FairTimeSlice`, `Ucb1Adaptive`, `ManualPin`) into live `WorkerPool` and `queue_routes.rs`.
+- [ ] M493: Fix `EnsembleCoordinator` wiring in `main.rs` and `ensemble.rs` so multi-lane targets use isolated per-lane `corpus_dir` and `import_dir` paths (including AFL++ `/work/afl-out/default/queue`) with real periodic cross-lane seed sync.
+- [ ] M508: Upgrade dynamic coverage and Arena UI overlays from line-only to branch-level coverage (`coverage.rs`, `python_coverage.rs`, `llvm_cov_feedback.py`, `CoverageView.tsx`) highlighting partially taken branches.
+
+Phase 1 exit gate: full Cargo clippy + test, Vite typecheck + build, ruff + full pytest, self-fuzzing new parsers, and Phase 1 git checkpoint commit.
+
+## Phase 2: Arena v4 Unified Studio (25 Milestones)
+
+See [ARENA_V4_STUDIO_MASTER_PLAN.md](arena_v4_studio/ARENA_V4_STUDIO_MASTER_PLAN.md) (`M441` to `M465`):
+* Wave 1 (`M441` to `M447`): Rust Studio backend, two-tier safety guard, Python JSONL streaming bridge, OpenAPI contract.
+* Wave 2 (`M448` to `M453`): Dual-mode `Create` and `Arena` header switcher, unified mode-aware Left Rail, Studio and Ranking views.
+* Wave 3 (`M454` to `M459`): Workbench repair diffs, OSS-Fuzz bundle preview/export, closed-loop Improve Harness handoff, Load Past Run Folder.
+* Wave 4 (`M460` to `M465`): `fuzzerllm studio` CLI, legacy visualizer parity gate, 1440x900 headless Brave visual audit, 4-angle security audit, deprecation notice, Phase 2 git checkpoint commit.
+
+## Phase 3: Core AI, Solvers, Oracles, AutoCodeRover, and Full 9-Language Parity (26 Milestones)
+
+* Wave A (`M474` to `M481`): Hybrid LSP (`clangd`, `rust-analyzer`, `gopls`, `pyright`) plus tree-sitter CKG, Kotlin/Swift tree-sitter CKG, wired `fake_def_guard.py` + Kotlin/Swift rules, HarnessAgent multi-agent Planner/Coder/Compiler-Triage loop, PromeFuzz API knowledge graph, FuzzSlice + Lyso SARIF alarm slicing and verification.
+* Wave B (`M482`, `M484` to `M489`): Real `z3-solver` BitVec SMT backend, HLPFuzz semantic constraint solving, evolutionary LLM-synthesized G2FUZZ and ELFuzz Python format generators run inside `bwrap`, SeedMind bootstrap loop, WildSync repo test-to-seed mining, NEXZZER dynamic `APIGraph`.
+* Wave C (`M494` to `M495`, `M497`, `M500` to `M503`, `M505` to `M506`): FOX stochastic control + FishFuzz multi-target ranking, RustGo unsafe-block and UTF-8 slicing targeting, repaired Stateful and Metamorphic executable oracles, RBZZER RSS leak-slope oracle, AutoCodeRover autonomous crash-to-patch loop + polyglot `bwrap` verification + regression test synthesis.
+* Wave D (`M509` to `M515`): FuzzIntrospector reachability importer, full 9-language runtime + coverage + minimization parity (Python, C, C++, Rust, Go, JS/TS, Kotlin Jazzer JVM, Swift `Package.swift` + `FuzzTarget.swift` fix), and reproducible end-to-end ablation benchmarks.
+
+Phase 3 exit gate: full 9-language tests, self-fuzzing FuzzerLLM itself, ablation scorecard, and Phase 3 git checkpoint commit.
+
+## Explicitly Cut or Deferred
+
+* Cut (7): `M499` (KVM/Nyx VM snapshots), `M498` (LibAFL crate rewrite), `M483` (SymCC/QSYM LLVM passes), `M507` (networked MBFuzzer), `M504` (DUALLM), `M496` (LibAFLGo paper comparison), `M490` (IssueMut).
+* Deferred for later (2): `M469` to `M470` (multi-PC distributed `arena-agent` execution and gossip).
+
+## Hard Safety and Delivery Invariants
+
+1. `--dangerously-execute-created-code` stays mandatory for live execution and crash replay; `Create` mode in Studio operates safely without it.
+2. Zero-network `bwrap` isolation, `#![forbid(unsafe_code)]` across all Rust crates, and zero `dangerouslySetInnerHTML` across all web components stay enforced.
+3. AutoCodeRover never mutates user target repositories by default: patches are verified in isolated temp clones/worktrees inside `bwrap` and exported as ready-to-apply `.patch` + regression test + advisory bundles unless explicit opt-in `--apply-patch` is passed.

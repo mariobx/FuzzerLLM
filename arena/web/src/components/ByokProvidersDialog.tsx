@@ -1,3 +1,4 @@
+import { getAuthToken } from "../lib/api";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 import { Button, Dialog, Flex, Text, TextField } from "@radix-ui/themes";
@@ -151,10 +152,10 @@ const FALLBACK_PRESETS: InternalPreset[] = [
     raw: {},
   },
   {
-    id: "murmur_local_gateway",
+    id: "murmur",
     label: "Murmur Local Gateway",
     category: "Local",
-    default_url: "http://127.0.0.1:8080/v1",
+    default_url: "http://127.0.0.1:11435/v1",
     protocol: "open_ai",
     env_key: "MURMUR_GATEWAY_API_KEY",
     default_model: "",
@@ -804,7 +805,7 @@ export function ByokProvidersDialog({
     try {
       const response = await fetch("/api/v1/providers", {
         method: "GET",
-        headers: { Accept: "application/json" },
+        headers: withAuthHeaders({ Accept: "application/json" }),
       });
       const payload = await readResponsePayload(response);
 
@@ -950,10 +951,10 @@ export function ByokProvidersDialog({
         `/api/v1/providers/${encodeURIComponent(selectedPreset.id)}/test`,
         {
           method: "POST",
-          headers: {
+          headers: withAuthHeaders({
             "Content-Type": "application/json",
             Accept: "application/json",
-          },
+          }),
           body: JSON.stringify(requestBody),
         },
       );
@@ -1034,6 +1035,7 @@ export function ByokProvidersDialog({
 
     const requestBody: Record<string, string> = {
       id: selectedPreset.id,
+      label: selectedPreset.label,
       base_url: trimmedBaseUrl,
       protocol,
       default_model: defaultModel.trim(),
@@ -1045,10 +1047,10 @@ export function ByokProvidersDialog({
     try {
       const response = await fetch("/api/v1/providers", {
         method: "POST",
-        headers: {
+        headers: withAuthHeaders({
           "Content-Type": "application/json",
           Accept: "application/json",
-        },
+        }),
         body: JSON.stringify(requestBody),
       });
 
@@ -1106,7 +1108,7 @@ export function ByokProvidersDialog({
         `/api/v1/providers/${encodeURIComponent(selectedPreset.id)}`,
         {
           method: "DELETE",
-          headers: { Accept: "application/json" },
+          headers: withAuthHeaders({ Accept: "application/json" }),
         },
       );
 
@@ -1729,3 +1731,8 @@ export function ByokProvidersDialog({
 }
 
 export default ByokProvidersDialog;
+
+function withAuthHeaders(headers: Record<string, string> = {}): Record<string, string> {
+  const tok = getAuthToken();
+  return tok ? { ...headers, Authorization: `Bearer ${tok}` } : headers;
+}

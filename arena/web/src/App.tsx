@@ -10,19 +10,20 @@ import {
   fetchCrashes,
   fetchFleet,
   fetchQueue,
+  fetchTargetTelemetry,
   setAuthToken,
 } from "./lib/api";
 import type {
   AggregateTelemetry,
   CampaignSnapshot,
   CrashSummary,
-  FleetStatus,
   QueueSnapshot,
   TargetSpec,
   TelemetryPoint,
   WorkerTelemetry,
 } from "./types/protocol";
 
+import { LiquidGlassBackdrop } from "./components/LiquidGlassBackdrop";
 import { TopHeader } from "./components/TopHeader";
 import { WorkspaceRail } from "./components/WorkspaceRail";
 import type { RailTargetSummary } from "./components/WorkspaceRail";
@@ -31,6 +32,10 @@ import { LogsDrawer } from "./components/LogsDrawer";
 import { GlossaryModal } from "./components/GlossaryModal";
 import AuthModal from "./components/AuthModal";
 import { OverviewView } from "./components/OverviewView";
+import type {
+  CrashSummary as OverviewCrashSummary,
+  WorkerTelemetry as OverviewWorkerTelemetry,
+} from "./components/OverviewView";
 import { QueueView } from "./components/QueueView";
 import { CoverageView } from "./components/CoverageView";
 import { CrashesView } from "./components/CrashesView";
@@ -52,8 +57,27 @@ const TAB_ORDER: TabId[] = [
 
 const RAIL_STORAGE_KEY = "arena_rail_collapsed";
 const TIME_SERIES_LIMIT = 600;
+const FLEET_REFRESH_MS = 10_000;
 const DEFAULT_MAX_WORKERS = 8;
 const DEFAULT_MEM_LIMIT_MB = 2048;
+
+interface TargetAccumulator {
+  execs: number;
+  totalExecs: number;
+  covEdges: number;
+  corpusCount: number;
+  stabilitySum: number;
+  stabilityN: number;
+  crashes: number;
+  workers: number;
+}
+
+interface CorpusTargetSpec {
+  id: string;
+  name: string;
+  lane?: string;
+  language?: string;
+}
 
 function readText(source: object, key: string, fallback = ""): string {
   const value = (source as Record<string, unknown>)[key];
@@ -81,6 +105,12 @@ function isEditableTarget(target: EventTarget | null): boolean {
   return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable;
 }
 
+function capSeries(points: TelemetryPoint[]): TelemetryPoint[] {
+  return points.length > TIME_SERIES_LIMIT
+    ? points.slice(points.length - TIME_SERIES_LIMIT)
+    : points;
+}
+
 export default function App(): ReactElement {
   const workspace = useWorkspace();
   const {
@@ -95,6 +125,7 @@ export default function App(): ReactElement {
     logsOpen,
     setLogsOpen,
     logsWorkerFilter,
+    openDiagnosticsLogs,
   } = workspace;
 
   const [campaignMeta, setCampaignMeta] = useState<CampaignSnapshot | null>(null);
@@ -118,6 +149,7 @@ export default function App(): ReactElement {
   const [aggregate, setAggregate] = useState<AggregateTelemetry | null>(null);
   const [crashes, setCrashes] = useState<CrashSummary[]>([]);
   const [timeSeries, setTimeSeries] = useState<TelemetryPoint[]>([]);
+  const [targetTimeSeries, setTargetTimeSeries] = useState<Record<string, TelemetryPoint[]>>({});
 
   const headerRecord: object = campaignMeta?.campaign ?? {};
   const campaignName =
@@ -139,14 +171,53 @@ export default function App(): ReactElement {
             ? navigator.hardwareConcurrency
             : 4,
         );
-  const effectiveMaxWorkers = maxWorkers > 0 ? maxWorkers : Math.max(activeWorkers, 1);
+  const effectiveMaxWorkers = Math.max(maxWorkers, activeWorkers, 1);
+
+  const queueBuildingCount = useMemo(() => {
+    const items = queueSnapshot?.items ?? [];
+    let count = 0;
+    for (const item of items) {
+      const status = readText(item, "status").toLowerCase();
+      if (status === "building" || status === "queued" || status === "pending") {
+        count += 1;
+      }
+    }
+    return count;
+  }, [queueSnapshot]);
 
   const railTargets = useMemo<RailTargetSummary[]>(() => {
-    const workerByTarget = new Map<string, WorkerTelemetry>();
+    const accByTarget = new Map<string, TargetAccumulator>();
     for (const worker of workers) {
       const tid = readText(worker, "target_id");
-      if (tid) {
-        workerByTarget.set(tid, worker);
+      if (!tid) {
+        continue;
+      }
+      const acc = accByTarget.get(tid) ?? {
+        execs: 0,
+        totalExecs: 0,
+        covEdges: 0,
+        corpusCount: 0,
+        stabilitySum: 0,
+        stabilityN: 0,
+        crashes: 0,
+        workers: 0,
+      };
+      acc.execs += readNumber(worker, "execs_per_sec");
+      acc.totalExecs += readNumber(worker, "total_execs");
+      acc.covEdges = Math.max(acc.covEdges, readNumber(worker, "cov_edges"));
+      acc.corpusCount = Math.max(acc.corpusCount, readNumber(worker, "corpus_count"));
+      acc.workers += 1;
+      accByTarget.set(tid, acc);
+    }
+
+    for (const crash of crashes) {
+      const tid = readText(crash, "target_id");
+      if (!tid) {
+        continue;
+      }
+      const acc = accByTarget.get(tid);
+      if (acc) {
+        acc.crashes += 1;
       }
     }
 
@@ -161,12 +232,16 @@ export default function App(): ReactElement {
     const seen = new Set<string>();
     const result: RailTargetSummary[] = [];
 
-    const pushTarget = (tid: string, spec: object | undefined, queueItem: object | undefined): void => {
+    const pushTarget = (
+      tid: string,
+      spec: object | undefined,
+      queueItem: object | undefined,
+    ): void => {
       if (!tid || seen.has(tid)) {
         return;
       }
       seen.add(tid);
-      const worker = workerByTarget.get(tid);
+      const acc = accByTarget.get(tid);
       const source: object = spec ?? queueItem ?? {};
       const batchSource: object = queueItem ?? source;
       result.push({
@@ -174,11 +249,11 @@ export default function App(): ReactElement {
         name: readText(source, "name", tid),
         language: readText(source, "language", "unknown"),
         batch_label: readText(batchSource, "batch", "Unbatched"),
-        status: worker ? readText(worker, "state", "running") : readText(source, "status", "idle"),
-        execs_per_sec: worker ? readNumber(worker, "execs_per_sec") : 0,
-        cov_edges: worker ? readNumber(worker, "cov_edges") : 0,
-        crashes: worker ? readNumber(worker, "crashes") : 0,
-        workers: worker ? 1 : 0,
+        status: acc ? "running" : readText(source, "status", "idle"),
+        execs_per_sec: acc ? acc.execs : 0,
+        cov_edges: acc ? acc.covEdges : 0,
+        crashes: acc ? acc.crashes : 0,
+        workers: acc ? acc.workers : 0,
       } as RailTargetSummary);
     };
 
@@ -189,13 +264,12 @@ export default function App(): ReactElement {
     for (const [tid, item] of queueByTarget) {
       pushTarget(tid, undefined, item);
     }
-    for (const [tid, worker] of workerByTarget) {
+    for (const tid of accByTarget.keys()) {
       pushTarget(tid, undefined, undefined);
-      void worker;
     }
 
     return result;
-  }, [targets, workers, queueSnapshot]);
+  }, [targets, workers, queueSnapshot, crashes]);
 
   const batches = useMemo<string[]>(() => {
     const labels = new Set<string>();
@@ -204,6 +278,13 @@ export default function App(): ReactElement {
     }
     return Array.from(labels).sort();
   }, [railTargets]);
+
+  const filteredRailTargets = useMemo<RailTargetSummary[]>(() => {
+    if (selectedBatch === "all") {
+      return railTargets;
+    }
+    return railTargets.filter((t) => (t.batch_label ?? "Unbatched") === selectedBatch);
+  }, [railTargets, selectedBatch]);
 
   const overviewAggregate = useMemo(
     () =>
@@ -219,30 +300,133 @@ export default function App(): ReactElement {
     [aggregate],
   );
 
-  const overviewWorkers = useMemo(
-    () => workers.map((w) => ({ ...w, lane: w.lane_id })),
+  const overviewWorkers = useMemo<OverviewWorkerTelemetry[]>(
+    () =>
+      workers.map((w) => {
+        const raw = w as unknown as Record<string, unknown>;
+        const laneRaw = raw.lane_id ?? raw.lane;
+        const lane = typeof laneRaw === "string" && laneRaw.length > 0 ? laneRaw : "default";
+        const langRaw = raw.language;
+        const language =
+          typeof langRaw === "string" && langRaw.length > 0 ? langRaw : "unknown";
+        return {
+          ...w,
+          lane,
+          language,
+        } as OverviewWorkerTelemetry;
+      }),
     [workers],
   );
 
-  const overviewCrashes = useMemo(
-    () => crashes.map((c) => ({ ...c, crash_id: c.id })),
+  const overviewCrashes = useMemo<OverviewCrashSummary[]>(
+    () =>
+      crashes.map((c) => {
+        const raw = c as unknown as Record<string, unknown>;
+        const idRaw = raw.id ?? raw.crash_id;
+        const crash_id = typeof idRaw === "string" ? idRaw : "";
+        const firstSeenRaw = raw.first_seen_ms;
+        const first_seen_ms =
+          typeof firstSeenRaw === "number" && Number.isFinite(firstSeenRaw) ? firstSeenRaw : 0;
+        return {
+          ...c,
+          crash_id,
+          first_seen_ms,
+        } as OverviewCrashSummary;
+      }),
     [crashes],
   );
 
-  const overviewTimeSeries = useMemo(
-    () =>
-      timeSeries.map((p) => ({
-        ...p,
-        t: p.ts_ms / 1000,
-        total_execs: aggregate?.total_execs ?? 0,
-      })),
-    [timeSeries, aggregate],
-  );
+  const selectedTargetSeries = useMemo<TelemetryPoint[]>(() => {
+    if (!selectedTargetId) {
+      return [];
+    }
+    const raw = targetTimeSeries[selectedTargetId] ?? [];
+    return raw;
+  }, [selectedTargetId, targetTimeSeries]);
 
-  const corpusNodesTargets = useMemo(
-    () => targets.map((t) => ({ ...t, id: t.target_id, name: t.target_id })),
+  const corpusNodesTargets = useMemo<CorpusTargetSpec[]>(
+    () =>
+      targets.map((t) => {
+        const raw = t as unknown as Record<string, unknown>;
+        const idRaw = raw.target_id ?? raw.id;
+        const id = typeof idRaw === "string" && idRaw.length > 0 ? idRaw : "unknown";
+        const nameRaw = raw.name;
+        const name =
+          typeof nameRaw === "string" && nameRaw.length > 0 ? nameRaw : id;
+        const laneRaw = raw.lane ?? raw.lane_id;
+        const lane = typeof laneRaw === "string" && laneRaw.length > 0 ? laneRaw : undefined;
+        const langRaw = raw.language;
+        const language =
+          typeof langRaw === "string" && langRaw.length > 0 ? langRaw : undefined;
+        return { id, name, lane, language };
+      }),
     [targets],
   );
+
+  const handleBatchChange = useCallback((nextBatch: string): void => {
+    setSelectedBatch(nextBatch);
+  }, []);
+
+  const handleSelectTarget = useCallback(
+    (targetId: string | null): void => {
+      setSelectedTargetId(targetId);
+      if (targetId) {
+        void fetchTargetTelemetry(targetId)
+          .then((res) => {
+            const rawPts = Array.isArray(res?.points) ? res.points : [];
+            if (rawPts.length > 0) {
+              const mapped: TelemetryPoint[] = rawPts.map((pt) => ({
+                ts_ms: pt.ts_ms,
+                t: Math.floor(pt.ts_ms / 1000),
+                execs_per_sec: pt.execs_per_sec,
+                total_execs: pt.total_execs,
+                cov_edges: pt.cov_edges,
+                corpus_count: pt.corpus_count,
+                stability_pct: pt.stability_pct,
+                unique_crashes: 0,
+              }));
+              setTargetTimeSeries((prev) => ({
+                ...prev,
+                [targetId]: capSeries(mapped),
+              }));
+            }
+          })
+          .catch(() => undefined);
+      }
+    },
+    [setSelectedTargetId],
+  );
+
+  const toggleRail = useCallback((): void => {
+    setRailCollapsed((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(RAIL_STORAGE_KEY, next ? "1" : "0");
+      } catch {
+        // ignore storage failures
+      }
+      return next;
+    });
+  }, []);
+
+  const refreshStatus = useCallback(async (): Promise<void> => {
+    try {
+      const queue = await fetchQueue();
+      setQueueSnapshot(queue);
+    } catch {
+      // ignore
+    }
+    try {
+      const list = await fetchCrashes();
+      setCrashes(list);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const openDiagnostics = useCallback((): void => {
+    openDiagnosticsLogs();
+  }, [openDiagnosticsLogs]);
 
   const handleAuthSubmit = useCallback(async (token: string): Promise<void> => {
     setAuthToken(token);
@@ -270,6 +454,26 @@ export default function App(): ReactElement {
         if (!cancelled) {
           setCampaignMeta(snapshot);
           setAggregate(snapshot.aggregate ?? null);
+          const snap = snapshot as unknown as Record<string, unknown>;
+          if (typeof snap.max_workers === "number" && snap.max_workers > 0) {
+            setMaxWorkers(snap.max_workers);
+          }
+          if (typeof snap.mem_limit_mb === "number" && snap.mem_limit_mb > 0) {
+            setMemLimitMb(snap.mem_limit_mb);
+          }
+          if (typeof snap.duration_limit_secs === "number" && snap.duration_limit_secs >= 0) {
+            setDurationLimitSecs(snap.duration_limit_secs);
+          }
+          if (typeof snap.elapsed_secs === "number" && snap.elapsed_secs >= 0) {
+            setElapsedSecs(Math.floor(snap.elapsed_secs));
+          }
+          if (snap.mode === "replay") {
+            setIsReplay(true);
+          }
+          const snapTargets = (snapshot as unknown as { targets?: TargetSpec[] }).targets;
+          if (Array.isArray(snapTargets)) {
+            setTargets(snapTargets);
+          }
         }
       })
       .catch((err: unknown) => {
@@ -286,18 +490,6 @@ export default function App(): ReactElement {
       })
       .catch(() => undefined);
 
-    fetchFleet()
-      .then((fleet: FleetStatus) => {
-        if (cancelled) {
-          return;
-        }
-        const hostInfo: object = (fleet as unknown as { host?: object }).host ?? fleet;
-        setHostCpuCores(readNumber(hostInfo, "cpu_cores"));
-        setHostRamUsedMb(readNumber(hostInfo, "ram_used_mb"));
-        setHostRamTotalMb(readNumber(hostInfo, "ram_total_mb"));
-      })
-      .catch(() => undefined);
-
     fetchCrashes()
       .then((list) => {
         if (!cancelled) {
@@ -306,112 +498,215 @@ export default function App(): ReactElement {
       })
       .catch(() => undefined);
 
-    arenaWs.connect();
-    const offStatus = arenaWs.onStatus((status) => setWsStatus(status));
-    const offTelemetry = arenaWs.onTelemetry((payload) => {
-      setWorkers(payload.workers);
-      if (payload.aggregate) {
-        setAggregate(payload.aggregate);
-        setElapsedSecs(payload.aggregate.elapsed_secs ?? 0);
-        setDurationLimitSecs(payload.aggregate.duration_limit_secs ?? 0);
-        const point = { ...payload.aggregate, ts: Date.now() } as unknown as TelemetryPoint;
-        setTimeSeries((prev) => {
-          const next = [...prev, point];
-          return next.length > TIME_SERIES_LIMIT
-            ? next.slice(next.length - TIME_SERIES_LIMIT)
-            : next;
-        });
-      }
-    });
-
-    const handleQueueUpdated = (): void => {
-      fetchQueue()
-        .then((snapshot) => setQueueSnapshot(snapshot))
-        .catch(() => undefined);
-    };
-
-    const handleCrashDiscovered = (): void => {
-      fetchCrashes()
-        .then((list) => setCrashes(list))
-        .catch(() => undefined);
-    };
-
-    const handleUnauthorized = (): void => setAuthOpen(true);
-
-    document.addEventListener("queue_updated", handleQueueUpdated);
-    document.addEventListener("crash_discovered", handleCrashDiscovered);
-    window.addEventListener("arena:unauthorized", handleUnauthorized);
+    fetchFleet()
+      .then((fleet) => {
+        if (cancelled) {
+          return;
+        }
+        const rawFleet = fleet as unknown as Record<string, unknown>;
+        const ws = Array.isArray(rawFleet.workers)
+          ? (rawFleet.workers as WorkerTelemetry[])
+          : [];
+        setWorkers(ws);
+        const host = (rawFleet.host as Record<string, unknown> | undefined) ?? undefined;
+        if (host) {
+          const cores = host.cpu_cores;
+          if (typeof cores === "number" && Number.isFinite(cores)) {
+            setHostCpuCores(cores);
+          }
+          const ramUsed = host.ram_used_mb;
+          if (typeof ramUsed === "number" && Number.isFinite(ramUsed)) {
+            setHostRamUsedMb(ramUsed);
+          }
+          const ramTotal = host.ram_total_mb;
+          if (typeof ramTotal === "number" && Number.isFinite(ramTotal)) {
+            setHostRamTotalMb(ramTotal);
+          }
+        }
+      })
+      .catch(() => undefined);
 
     return () => {
       cancelled = true;
-      offStatus();
-      offTelemetry();
-      document.removeEventListener("queue_updated", handleQueueUpdated);
-      document.removeEventListener("crash_discovered", handleCrashDiscovered);
-      window.removeEventListener("arena:unauthorized", handleUnauthorized);
+    };
+  }, []);
+
+  useEffect(() => {
+    arenaWs.onStatus((status: string) => {
+      setWsStatus(status);
+    });
+    arenaWs.connect();
+    return () => {
       arenaWs.disconnect();
     };
   }, []);
 
   useEffect(() => {
-    if (wsStatus === "unauthorized") {
-      setAuthOpen(true);
-    }
-  }, [wsStatus]);
+    const interval = window.setInterval(() => {
+      void fetchFleet()
+        .then((fleet) => {
+          const rawFleet = fleet as unknown as Record<string, unknown>;
+          const ws = Array.isArray(rawFleet.workers)
+            ? (rawFleet.workers as WorkerTelemetry[])
+            : [];
+          setWorkers(ws);
+        })
+        .catch(() => undefined);
+    }, FLEET_REFRESH_MS);
+    return () => {
+      window.clearInterval(interval);
+    };
+  }, []);
 
   useEffect(() => {
-    if (!campaignMeta) {
-      return;
-    }
-    setMaxWorkers(campaignMeta.max_workers ?? DEFAULT_MAX_WORKERS);
-    setMemLimitMb(campaignMeta.mem_limit_mb ?? DEFAULT_MEM_LIMIT_MB);
-    setTargets(campaignMeta.targets ?? []);
-    if (campaignMeta.mode === "replay") {
-      setIsReplay(true);
-    }
-  }, [campaignMeta]);
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(RAIL_STORAGE_KEY, railCollapsed ? "1" : "0");
-    } catch {
-      /* ignore storage failures */
-    }
-  }, [railCollapsed]);
-
-  useEffect(() => {
-    const handler = (e: KeyboardEvent): void => {
-      if (isEditableTarget(e.target)) {
-        return;
+    const offTelemetry = arenaWs.onTelemetry((msg) => {
+      const payload = msg as unknown as Record<string, unknown>;
+      const agg = (payload.aggregate ?? payload) as Record<string, unknown>;
+      const tsMs = typeof agg.ts_ms === "number" ? agg.ts_ms : Date.now();
+      if (payload.aggregate) {
+        setAggregate(payload.aggregate as AggregateTelemetry);
       }
-      if (e.metaKey || e.ctrlKey || e.altKey) {
-        return;
+      const nextWorkers: WorkerTelemetry[] = Array.isArray(payload.workers)
+        ? payload.workers
+        : [];
+      if (Array.isArray(payload.workers)) {
+        setWorkers(nextWorkers);
       }
-
-      const key = e.key;
-      if (/^[1-8]$/.test(key)) {
-        const tab = TAB_ORDER[Number(key) - 1];
-        if (tab) {
-          setActiveTab(tab);
+      setTimeSeries((prev) => [
+        ...prev,
+        {
+          ts_ms: tsMs,
+          t: Math.floor(tsMs / 1000),
+          execs_per_sec: Number(agg.execs_per_sec ?? 0) ?? 0,
+          total_execs: Number(agg.total_execs ?? 0) ?? 0,
+          cov_edges: Number(agg.cov_edges ?? 0) ?? 0,
+          corpus_count: Number(agg.corpus_count ?? 0) ?? 0,
+          stability_pct: Number(agg.stability_pct ?? 0) ?? 0,
+          unique_crashes: Number(agg.unique_crashes ?? 0) ?? 0,
+        },
+      ]);
+      const targetAgg = new Map<
+        string,
+        {
+          execs: number;
+          totalExecs: number;
+          covEdges: number;
+          corpusCount: number;
+          stabilitySum: number;
+          count: number;
         }
+      >();
+      for (const w of nextWorkers) {
+        const prevAgg = targetAgg.get(w.target_id);
+        const stab = typeof w.stability_pct === "number" ? w.stability_pct : 100;
+        if (prevAgg) {
+          prevAgg.execs += w.execs_per_sec ?? 0;
+          prevAgg.totalExecs += w.total_execs ?? 0;
+          prevAgg.covEdges = Math.max(prevAgg.covEdges, w.cov_edges ?? 0);
+          prevAgg.corpusCount = Math.max(prevAgg.corpusCount, w.corpus_count ?? 0);
+          prevAgg.stabilitySum += stab;
+          prevAgg.count += 1;
+        } else {
+          targetAgg.set(w.target_id, {
+            execs: w.execs_per_sec ?? 0,
+            totalExecs: w.total_execs ?? 0,
+            covEdges: w.cov_edges ?? 0,
+            corpusCount: w.corpus_count ?? 0,
+            stabilitySum: stab,
+            count: 1,
+          });
+        }
+      }
+      setTargetTimeSeries((prev) => {
+        const next: Record<string, TelemetryPoint[]> = { ...prev };
+        for (const [targetId, a] of targetAgg) {
+          const existing = (prev[targetId] as TelemetryPoint[] | undefined) ?? [];
+          next[targetId] = capSeries([
+            ...existing,
+            {
+              ts_ms: tsMs,
+              t: Math.floor(tsMs / 1000),
+              execs_per_sec: a.execs,
+              total_execs: a.totalExecs,
+              cov_edges: a.covEdges,
+              corpus_count: a.corpusCount,
+              stability_pct: a.count > 0 ? a.stabilitySum / a.count : 100,
+              unique_crashes: 0,
+            },
+          ]);
+        }
+        return next;
+      });
+    });
+    return () => {
+      offTelemetry();
+    };
+  }, []);
+
+  useEffect(() => {
+    const interval = window.setInterval(() => {
+      setElapsedSecs((prev) => prev + 1);
+    }, 1000);
+    return () => {
+      window.clearInterval(interval);
+    };
+  }, []);
+
+  useEffect(() => {
+    const handleKey = (event: KeyboardEvent): void => {
+      if (isEditableTarget(event.target)) {
         return;
       }
-      if (key === "[") {
-        setRailCollapsed((prev) => !prev);
-      } else if (key === "l") {
-        setLogsOpen(!logsOpen);
-      } else if (key === "?") {
+      if (event.key === "?") {
         setGlossaryOpen((prev) => !prev);
-      } else if (key === "Escape") {
-        setGlossaryOpen(false);
-        setLogsOpen(false);
+        return;
+      }
+      if ((event.key === "`" && (event.metaKey || event.ctrlKey)) || ((event.key === "l" || event.key === "L") && !event.ctrlKey && !event.metaKey && !event.altKey)) {
+        setLogsOpen(!logsOpen);
+        return;
+      }
+      const idx = Number(event.key);
+      if (Number.isInteger(idx) && idx >= 1 && idx <= TAB_ORDER.length && !event.ctrlKey && !event.metaKey) {
+        setActiveTab(TAB_ORDER[idx - 1]);
       }
     };
-    window.addEventListener("keydown", handler);
-    return () => window.removeEventListener("keydown", handler);
+    window.addEventListener("keydown", handleKey);
+    return () => {
+      window.removeEventListener("keydown", handleKey);
+    };
   }, [logsOpen, setActiveTab, setLogsOpen]);
 
-  const renderActiveView = (): ReactElement | null => {
+  const handleReplayLoaded = useCallback((id: string): void => {
+    setCampaignId(id);
+  }, []);
+
+  const setCampaignId = useCallback((id: string): void => {
+    setCampaignMeta((prev) => {
+      if (!prev) {
+        return prev;
+      }
+      return {
+        ...prev,
+        campaign: {
+          ...prev.campaign,
+          campaign_id: id,
+        } as typeof prev.campaign,
+      };
+    });
+    setIsReplay(true);
+  }, []);
+
+    const toOverviewPoints = (pts: TelemetryPoint[]) =>
+    pts.map((p) => ({
+      t: p.t ?? Math.floor(p.ts_ms / 1000),
+      execs_per_sec: p.execs_per_sec,
+      total_execs: p.total_execs ?? 0,
+      cov_edges: p.cov_edges,
+      corpus_count: p.corpus_count,
+      stability_pct: p.stability_pct,
+    }));
+
+const renderTab = (): ReactElement => {
     switch (activeTab) {
       case "overview":
         return (
@@ -419,8 +714,9 @@ export default function App(): ReactElement {
             aggregate={overviewAggregate}
             workers={overviewWorkers}
             crashes={overviewCrashes}
-            timeSeries={overviewTimeSeries}
+            timeSeries={toOverviewPoints(timeSeries)}
             selectedTargetId={selectedTargetId}
+            targetTimeSeries={toOverviewPoints(selectedTargetSeries)}
           />
         );
       case "queue":
@@ -428,9 +724,7 @@ export default function App(): ReactElement {
           <QueueView
             isReplay={isReplay}
             onQueueChanged={() => {
-              fetchQueue()
-                .then((snapshot) => setQueueSnapshot(snapshot))
-                .catch(() => undefined);
+              void refreshStatus();
             }}
           />
         );
@@ -443,19 +737,34 @@ export default function App(): ReactElement {
       case "synthesis":
         return <SeedSynthesisView targets={targets} isReplay={isReplay} />;
       case "compare":
-        return <CompareView currentCampaignId={campaignId} />;
+        return (
+          <CompareView
+            currentCampaignId={campaignId}
+            selectedTargetId={selectedTargetId}
+            targets={targets}
+            workers={workers}
+            crashes={crashes}
+          />
+        );
       case "nodes":
-        return <NodesView targets={corpusNodesTargets} isReplay={isReplay} />;
+        return <NodesView targets={corpusNodesTargets as unknown as Array<{ id: string; name: string; [key: string]: unknown }>} isReplay={isReplay} />;
       default:
-        return null;
+        return (
+          <OverviewView
+            aggregate={overviewAggregate}
+            workers={overviewWorkers}
+            crashes={overviewCrashes}
+            timeSeries={toOverviewPoints(timeSeries)}
+            selectedTargetId={selectedTargetId}
+            targetTimeSeries={toOverviewPoints(selectedTargetSeries)}
+          />
+        );
     }
   };
 
   return (
-    <div
-      className="flex min-h-screen flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)]"
-      data-mem-limit-mb={memLimitMb}
-    >
+    <div className="arena-app" data-surface={surface} data-accent={accent}>
+      <LiquidGlassBackdrop />
       <TopHeader
         activeTab={activeTab}
         onSelectTab={setActiveTab}
@@ -469,10 +778,7 @@ export default function App(): ReactElement {
         maxWorkers={effectiveMaxWorkers}
         hostCpuCores={effectiveHostCpuCores}
         crashCount={crashes.length}
-        queueBuildingCount={
-          (queueSnapshot?.items ?? []).filter((item) => String(readText(item, "status")) === "building")
-            .length
-        }
+        queueBuildingCount={queueBuildingCount}
         surface={surface}
         accent={accent}
         onChangeSurface={setSurface}
@@ -480,18 +786,18 @@ export default function App(): ReactElement {
         onOpenHelp={() => setGlossaryOpen(true)}
         onToggleLogs={() => setLogsOpen(!logsOpen)}
         logsOpen={logsOpen}
-        onReplayLoaded={() => setIsReplay(true)}
+        onReplayLoaded={handleReplayLoaded}
       />
-      <div className="flex flex-1 min-h-0">
+      <div className="arena-body">
         <WorkspaceRail
           collapsed={railCollapsed}
-          onToggleCollapse={() => setRailCollapsed((prev) => !prev)}
-          targets={railTargets}
+          onToggleCollapse={toggleRail}
+          targets={filteredRailTargets}
           batches={batches}
           selectedBatch={selectedBatch}
-          onSelectBatch={setSelectedBatch}
+          onSelectBatch={handleBatchChange}
           selectedTargetId={selectedTargetId}
-          onSelectTarget={setSelectedTargetId}
+          onSelectTarget={handleSelectTarget}
           onAddFolder={() => setActiveTab("queue")}
           activeWorkers={activeWorkers}
           hostCpuCores={effectiveHostCpuCores}
@@ -499,8 +805,8 @@ export default function App(): ReactElement {
           hostRamTotalMb={hostRamTotalMb}
           isReplay={isReplay}
         />
-        <main className="flex-1 min-w-0 overflow-auto p-4 lg:p-5">
-          <ErrorBoundary viewName={activeTab} resetKey={activeTab}>{renderActiveView()}</ErrorBoundary>
+        <main className="arena-main">
+          <ErrorBoundary viewName={activeTab} resetKey={`${activeTab}:${selectedTargetId ?? "all"}`} onOpenDiagnostics={openDiagnostics}>{renderTab()}</ErrorBoundary>
         </main>
       </div>
       <LogsDrawer
@@ -512,7 +818,9 @@ export default function App(): ReactElement {
       <AuthModal
         open={authOpen}
         error={authError}
-        onSubmit={(token: string) => void handleAuthSubmit(token)}
+        onSubmit={(tok) => {
+          void handleAuthSubmit(tok);
+        }}
       />
     </div>
   );

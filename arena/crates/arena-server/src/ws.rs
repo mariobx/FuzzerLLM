@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -160,6 +162,7 @@ pub fn spawn_telemetry_loop(state: Arc<AppState>) -> tokio::task::JoinHandle<()>
         let mut ticker = tokio::time::interval(Duration::from_millis(200));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut tick_count: u64 = 0;
+        let mut last_persisted_state: Option<CampaignState> = None;
 
         loop {
             ticker.tick().await;
@@ -205,6 +208,7 @@ pub fn spawn_telemetry_loop(state: Arc<AppState>) -> tokio::task::JoinHandle<()>
                 state.broadcast(WsServerMsg::LogBatch { lines });
             }
 
+            // 1s interval snapshotting (every 5 ticks)
             if tick_count.is_multiple_of(5)
                 && state.mode == ServerMode::Live
                 && camp_state == CampaignState::Running
@@ -215,6 +219,26 @@ pub fn spawn_telemetry_loop(state: Arc<AppState>) -> tokio::task::JoinHandle<()>
                         .lock()
                         .await
                         .append_snapshot(&cid, now_ms, elapsed_secs, &agg_telem, &workers);
+                }
+            }
+
+            // 10s interval or state-change persistence for campaign status
+            let state_changed = last_persisted_state != Some(camp_state);
+            if (tick_count.is_multiple_of(50) || state_changed)
+                && state.mode == ServerMode::Live
+            {
+                if let Some(cid) = state.campaign_id().await {
+                    let completion_ts = if matches!(camp_state, CampaignState::Completed) {
+                        Some(now_ms)
+                    } else {
+                        None
+                    };
+                    let _ = state
+                        .store
+                        .lock()
+                        .await
+                        .update_campaign_state(&cid, camp_state, completion_ts);
+                    last_persisted_state = Some(camp_state);
                 }
             }
         }

@@ -11,13 +11,14 @@ export interface ChartSeriesDef {
 }
 
 export interface SyncedTimeChartProps {
-  title: string;
+  title?: string;
   helpKey?: string;
   unit?: string;
   timestamps: number[];
   seriesData: number[][];
   series: ChartSeriesDef[];
   crashTimestamps?: number[];
+  markers?: number[];
   height?: number;
   syncKey?: string;
   formatValue?: (v: number) => string;
@@ -123,13 +124,14 @@ function formatAxisTick(value: number, unit?: string): string {
 }
 
 export function SyncedTimeChart({
-  title,
+  title = "",
   helpKey,
   unit,
   timestamps,
   seriesData,
   series,
   crashTimestamps,
+  markers,
   height = 180,
   syncKey = "arena-telemetry",
   formatValue,
@@ -140,7 +142,7 @@ export function SyncedTimeChart({
 
   const seriesCount = series.length;
   const isEmpty = timestamps.length === 0 || seriesCount === 0;
-  const crashes = crashTimestamps ?? EMPTY_VALUES;
+  const effectiveCrashTs = crashTimestamps ?? markers ?? EMPTY_VALUES;
   const formatter = formatValue ?? defaultFormatValue;
 
   const alignedData = useMemo<uPlot.AlignedData>(() => {
@@ -210,7 +212,7 @@ export function SyncedTimeChart({
 
   const dataRef = useRef<uPlot.AlignedData>(alignedData);
   const seriesRef = useRef<ChartSeriesDef[]>(series);
-  const crashesRef = useRef<number[]>(crashes);
+  const crashesRef = useRef<number[]>(effectiveCrashTs);
   const heightRef = useRef<number>(height);
 
   useEffect(() => {
@@ -222,8 +224,8 @@ export function SyncedTimeChart({
   }, [series]);
 
   useEffect(() => {
-    crashesRef.current = crashes;
-  }, [crashes]);
+    crashesRef.current = effectiveCrashTs;
+  }, [effectiveCrashTs]);
 
   useEffect(() => {
     heightRef.current = height;
@@ -452,96 +454,67 @@ export function SyncedTimeChart({
       return;
     }
     chart.redraw();
-  }, [crashTimestamps, isEmpty]);
+  }, [effectiveCrashTs, isEmpty]);
 
   return (
     <section
-      aria-label={title}
-      className="rounded-lg border border-[color:var(--border-subtle)] bg-[var(--bg-surface)] p-3"
+      aria-label={title || undefined}
+      className="glass-panel flex flex-col gap-3 rounded-xl p-4"
     >
-      <div className="mb-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
-        <div className="flex min-w-0 items-center gap-1.5">
-          <h3 className="truncate text-xs font-medium text-[var(--text-primary)]">
-            {title}
-          </h3>
-          {unit ? (
-            <span className="shrink-0 text-[10px] text-[var(--text-muted)]">
-              ({unit})
-            </span>
-          ) : null}
+      <header className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <h3 className="text-sm font-medium text-text-primary">{title}</h3>
           {helpKey ? (
-            <span
+            <button
+              type="button"
               data-help-key={helpKey}
               title={HELP_TEXT}
-              className="inline-flex shrink-0 cursor-help text-[var(--text-muted)]"
+              aria-label={`Help: ${title || helpKey}`}
+              className="text-text-muted hover:text-text-primary"
             >
-              <HelpCircle size={12} strokeWidth={1.75} aria-hidden="true" />
-            </span>
+              <HelpCircle className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
           ) : null}
         </div>
-
-        {seriesCount > 0 ? (
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-            {series.map((definition, index) => {
-              const summary = stats[index] ?? {
-                current: null,
-                average: null,
-                peak: null,
-              };
-
-              return (
-                <div
-                  key={`${definition.label}-${index}`}
-                  className="flex items-center gap-1.5 whitespace-nowrap"
-                >
-                  <span
-                    aria-hidden="true"
-                    className="h-1.5 w-1.5 shrink-0 rounded-full"
-                    style={{
-                      backgroundColor: `var(${definition.colorVar})`,
-                    }}
-                  />
-                  <span className="text-[11px] text-[var(--text-secondary)]">
-                    {definition.label}
-                  </span>
-                  <div
-                    title="Current / Avg / Peak"
-                    className="flex items-center gap-1 font-mono-num font-mono tabular-nums text-[11px]"
-                  >
-                    <span className="text-[var(--text-muted)]">Current</span>
-                    <span className="text-[var(--text-primary)]">
-                      {formatStatValue(summary.current, formatter)}
-                    </span>
-                    <span className="text-[var(--text-muted)]">/</span>
-                    <span className="text-[var(--text-muted)]">Avg</span>
-                    <span className="text-[var(--text-primary)]">
-                      {formatStatValue(summary.average, formatter)}
-                    </span>
-                    <span className="text-[var(--text-muted)]">/</span>
-                    <span className="text-[var(--text-muted)]">Peak</span>
-                    <span className="text-[var(--text-primary)]">
-                      {formatStatValue(summary.peak, formatter)}
-                    </span>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
+        {unit ? (
+          <span className="font-mono text-[11px] text-text-muted">{unit}</span>
         ) : null}
-      </div>
+      </header>
+
+      <dl className="grid grid-cols-3 gap-2 font-mono text-[11px]">
+        {series.map((definition, index) => {
+          const stat = stats[index] ?? { current: null, average: null, peak: null };
+          return (
+            <div key={`${definition.label}-${index}`} className="flex flex-col">
+              <dt className="text-text-muted">{definition.label}</dt>
+              <dd className="text-text-primary">
+                <span title="Current">
+                  {formatStatValue(stat.current, formatter)}
+                </span>
+                <span className="text-text-muted"> / avg </span>
+                <span>{formatStatValue(stat.average, formatter)}</span>
+                <span className="text-text-muted"> / peak </span>
+                <span>{formatStatValue(stat.peak, formatter)}</span>
+              </dd>
+            </div>
+          );
+        })}
+      </dl>
 
       {isEmpty ? (
         <div
-          style={{ height: Math.max(1, height) }}
-          className="flex items-center justify-center text-xs text-[var(--text-muted)]"
+          className="flex items-center justify-center rounded-lg text-xs text-text-muted"
+          style={{ height }}
         >
-          Waiting for live telemetry samples...
+          No data
         </div>
       ) : (
-        <div ref={containerRef} className="w-full overflow-hidden" />
+        <div
+          ref={containerRef}
+          className="w-full"
+          style={{ height, minHeight: height }}
+        />
       )}
     </section>
   );
 }
-
-export default SyncedTimeChart;

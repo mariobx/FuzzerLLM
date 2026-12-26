@@ -1,7 +1,6 @@
-import { useEffect, useRef, useState } from "react";
-import type { ReactNode } from "react";
+import { useEffect, useRef, useState, isValidElement } from "react";
+import type { ComponentType, ReactNode } from "react";
 import { Tooltip } from "@radix-ui/themes";
-import { LiquiGlass } from "@liqui-design/glass";
 import {
   Check,
   ChevronDown,
@@ -14,9 +13,24 @@ import type { TabId } from "../lib/glossary";
 
 const CONTEXT_STORAGE_KEY = "arena_hide_context_strips";
 
-type StatusTone = "ok" | "warn" | "err" | "info" | "idle";
+type StatusTone = "ok" | "warn" | "err" | "info" | "idle" | "success" | "warning" | "danger" | "neutral";
 type BadgeTone = StatusTone | "accent";
-type KpiTone = "default" | "ok" | "warn" | "err" | "info";
+type KpiTone = "default" | "ok" | "warn" | "err" | "info" | "neutral" | "success" | "warning" | "danger";
+
+function normalizeStatusTone(tone: StatusTone): StatusTone {
+  switch (tone) {
+    case "success":
+      return "ok";
+    case "warning":
+      return "warn";
+    case "danger":
+      return "err";
+    case "neutral":
+      return "idle";
+    default:
+      return tone;
+  }
+}
 
 const STATUS_COLORS: Record<StatusTone, string> = {
   ok: "var(--status-ok)",
@@ -24,6 +38,10 @@ const STATUS_COLORS: Record<StatusTone, string> = {
   err: "var(--status-err)",
   info: "var(--status-info)",
   idle: "var(--status-idle)",
+  success: "var(--status-ok)",
+  warning: "var(--status-warn)",
+  danger: "var(--status-err)",
+  neutral: "var(--status-idle)",
 };
 
 const BADGE_COLORS: Record<BadgeTone, string> = {
@@ -37,51 +55,37 @@ const KPI_COLORS: Record<KpiTone, string> = {
   warn: "var(--status-warn)",
   err: "var(--status-err)",
   info: "var(--status-info)",
+  neutral: "var(--status-idle)",
+  success: "var(--status-ok)",
+  warning: "var(--status-warn)",
+  danger: "var(--status-err)",
 };
+
+function resolveKpiColor(tone: KpiTone): string {
+  switch (tone) {
+    case "default":
+    case "neutral":
+      return "var(--text-primary)";
+    case "ok":
+    case "success":
+      return "var(--status-ok)";
+    case "warn":
+    case "warning":
+      return "var(--status-warn)";
+    case "err":
+    case "danger":
+      return "var(--status-err)";
+    case "info":
+      return "var(--status-info)";
+    default:
+      return "var(--text-primary)";
+  }
+}
 
 function joinClasses(
   ...classes: Array<string | false | null | undefined>
 ): string {
   return classes.filter(Boolean).join(" ");
-}
-
-function documentUsesGlass(): boolean {
-  return (
-    typeof document !== "undefined" &&
-    document.documentElement.getAttribute("data-surface") === "glass"
-  );
-}
-
-function useGlassSurface(): boolean {
-  const [usesGlass, setUsesGlass] = useState(documentUsesGlass);
-
-  useEffect(() => {
-    if (typeof document === "undefined") {
-      return;
-    }
-
-    const updateSurface = () => {
-      setUsesGlass(documentUsesGlass());
-    };
-
-    updateSurface();
-
-    if (typeof MutationObserver === "undefined") {
-      return;
-    }
-
-    const observer = new MutationObserver(updateSurface);
-    observer.observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: ["data-surface"],
-    });
-
-    return () => {
-      observer.disconnect();
-    };
-  }, []);
-
-  return usesGlass;
 }
 
 interface GlassCardProps {
@@ -105,7 +109,6 @@ export function GlassCard({
   className,
   children,
 }: GlassCardProps) {
-  const glassSurface = useGlassSurface();
   const hasHeader =
     title !== undefined ||
     subtitle !== undefined ||
@@ -118,6 +121,8 @@ export function GlassCard({
   } else {
     bodyPadding = hasHeader ? "px-4 pb-4 pt-3" : "p-4";
   }
+
+  const surfaceClass = refracted ? "arena-glass-thick" : "arena-glass";
 
   const content = (
     <>
@@ -154,32 +159,10 @@ export function GlassCard({
     </>
   );
 
-  if (refracted && glassSurface) {
-    return (
-      <LiquiGlass
-        material="frost"
-        finish="prism"
-        radius={10}
-        frost={0.62}
-        specular={0.32}
-        hairline={0.18}
-      >
-        <div
-          className={joinClasses(
-            "overflow-hidden rounded-[10px] border border-[var(--border-subtle)]",
-            className,
-          )}
-        >
-          {content}
-        </div>
-      </LiquiGlass>
-    );
-  }
-
   return (
     <div
       className={joinClasses(
-        "arena-surface overflow-hidden rounded-lg border border-[var(--border-subtle)]",
+        `${surfaceClass} rounded-[14px] overflow-hidden`,
         className,
       )}
     >
@@ -190,6 +173,7 @@ export function GlassCard({
 
 interface TooltipHintProps {
   content?: string;
+  label?: string;
   detail?: string;
   helpKey?: string;
   children?: ReactNode;
@@ -198,6 +182,7 @@ interface TooltipHintProps {
 
 export function TooltipHint({
   content,
+  label,
   detail,
   helpKey,
   children,
@@ -205,7 +190,7 @@ export function TooltipHint({
 }: TooltipHintProps) {
   const entry = helpKey ? getGlossaryEntry(helpKey) : undefined;
   const primary =
-    content ?? (entry ? `${entry.term}: ${entry.summary}` : undefined);
+    content ?? label ?? (entry ? `${entry.term}: ${entry.summary}` : undefined);
   const secondary = detail ?? entry?.detail;
   const hasTooltip = primary !== undefined || secondary !== undefined;
 
@@ -241,14 +226,14 @@ export function TooltipHint({
   }
 
   const tooltipContent = (
-    <span className="block max-w-72 text-left">
+    <span className="block max-w-[230px] text-[11px] leading-[1.35] text-left">
       {primary !== undefined ? (
         <span className="block">{primary}</span>
       ) : null}
       {secondary !== undefined ? (
         <span
           className={joinClasses(
-            "block text-[11px] leading-4 text-[var(--text-secondary)]",
+            "mt-1 block text-[10.5px] leading-4 text-[var(--text-muted)]",
             primary !== undefined && "mt-1",
           )}
         >
@@ -276,6 +261,7 @@ export function StatusDot({
   label,
   pulse = false,
 }: StatusDotProps) {
+  const normalized = normalizeStatusTone(tone);
   return (
     <span className="inline-flex items-center gap-1.5">
       <span
@@ -283,10 +269,10 @@ export function StatusDot({
         className={joinClasses(
           "h-[7px] w-[7px] shrink-0 rounded-full transition-opacity duration-300",
           pulse &&
-            tone === "ok" &&
+            normalized === "ok" &&
             "animate-pulse motion-reduce:animate-none",
         )}
-        style={{ backgroundColor: STATUS_COLORS[tone] }}
+        style={{ backgroundColor: STATUS_COLORS[normalized] }}
       />
       {label !== undefined ? (
         <span className="text-[11px] leading-4 text-[var(--text-secondary)]">
@@ -298,13 +284,13 @@ export function StatusDot({
 }
 
 interface StatusBadgeProps {
-  tone: BadgeTone;
+  tone?: BadgeTone;
   children: ReactNode;
   helpKey?: string;
 }
 
 export function StatusBadge({
-  tone,
+  tone = "idle",
   children,
   helpKey,
 }: StatusBadgeProps) {
@@ -334,6 +320,7 @@ interface KpiTileProps {
   value: string | number;
   sublabel?: string;
   tone?: KpiTone;
+  icon?: ReactNode;
   helpKey?: string;
   onClick?: () => void;
 }
@@ -343,9 +330,11 @@ export function KpiTile({
   value,
   sublabel,
   tone = "default",
+  icon,
   helpKey,
   onClick,
 }: KpiTileProps) {
+  const kpiColor = tone === "default" ? "var(--text-primary)" : resolveKpiColor(tone);
   const labelContent = helpKey ? (
     <TooltipHint helpKey={helpKey} showIcon>
       <span>{label}</span>
@@ -356,12 +345,15 @@ export function KpiTile({
 
   const content = (
     <>
-      <div className="flex min-h-4 items-center text-[11px] font-medium uppercase tracking-wide text-[var(--text-muted)]">
+      <div className="flex min-h-4 items-center gap-1.5 text-[11px] font-medium uppercase tracking-wide text-[var(--text-muted)]">
         {labelContent}
+        {icon !== undefined ? (
+          <span className="inline-flex shrink-0 items-center text-[var(--text-muted)]">{icon}</span>
+        ) : null}
       </div>
       <div
         className="font-mono-num mt-1 text-[22px] font-bold leading-7 tabular-nums"
-        style={{ color: KPI_COLORS[tone] }}
+        style={{ color: kpiColor }}
       >
         {value}
       </div>
@@ -374,7 +366,7 @@ export function KpiTile({
   );
 
   const tileClasses =
-    "arena-surface block w-full rounded-lg border border-[var(--border-subtle)] p-3 text-left";
+    "arena-glass rounded-[12px] p-3 text-left block w-full";
 
   if (onClick) {
     return (
@@ -383,7 +375,7 @@ export function KpiTile({
         onClick={onClick}
         className={joinClasses(
           tileClasses,
-          "cursor-pointer transition-colors hover:border-[var(--text-muted)] focus-visible:outline focus-visible:outline-1 focus-visible:outline-[var(--accent-primary)]",
+          "cursor-pointer transition-colors hover:border-[var(--border-subtle)] focus-visible:outline focus-visible:outline-1 focus-visible:outline-[var(--accent-primary)]",
         )}
       >
         {content}
@@ -408,18 +400,138 @@ function readContextStripHidden(): boolean {
 }
 
 interface ContextStripProps {
-  tabId: TabId;
+  tabId?: TabId;
   actions?: ReactNode;
+  items?: Array<{ label: string; value: string }>;
+  children?: ReactNode;
 }
 
-export function ContextStrip({ tabId, actions }: ContextStripProps) {
+export function ContextStrip({
+  tabId,
+  actions,
+  items,
+  children,
+}: ContextStripProps) {
   const [hidden, setHidden] = useState(readContextStripHidden);
-  const context = TAB_CONTEXT[tabId];
-  const connectedTab = Object.values(TAB_CONTEXT).find(
-    (candidate) => candidate.id === context.connectsTo,
+  const context = tabId ? TAB_CONTEXT[tabId] : undefined;
+
+  if (tabId !== undefined) {
+    const connectedTab = context
+      ? Object.values(TAB_CONTEXT).find(
+          (candidate) => candidate.id === context.connectsTo,
+        )
+      : undefined;
+    const connectedLabel = connectedTab?.label ?? context?.connectsTo;
+    const fullContext = `${context?.purpose ?? ""} Connects to ${connectedLabel ?? ""}.`;
+
+    const updateHidden = (nextHidden: boolean) => {
+      setHidden(nextHidden);
+
+      if (typeof window === "undefined") {
+        return;
+      }
+
+      try {
+        window.localStorage.setItem(
+          CONTEXT_STORAGE_KEY,
+          String(nextHidden),
+        );
+      } catch {
+        return;
+      }
+    };
+
+    if (hidden) {
+      return (
+        <div className="flex h-7 items-center justify-end border-b border-[var(--border-subtle)] px-3">
+          <button
+            type="button"
+            aria-expanded={false}
+            aria-label="Show tab context"
+            onClick={() => updateHidden(false)}
+            className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[11px] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] focus-visible:outline focus-visible:outline-1 focus-visible:outline-[var(--accent-primary)]"
+          >
+            <ChevronDown size={12} strokeWidth={1.8} aria-hidden="true" />
+            Show context
+          </button>
+        </div>
+      );
+    }
+
+    return (
+      <div className="flex min-h-8 items-center gap-2 border-b border-[var(--border-subtle)] bg-[rgba(10,10,15,0.42)] backdrop-blur-md px-3 py-1">
+        <p
+          className="min-w-0 flex-1 truncate text-[11px] leading-4 text-[var(--text-secondary)]"
+          title={fullContext}
+        >
+          {context?.purpose}{" "}
+          <span className="text-[var(--text-muted)]">
+            Connects to {connectedLabel ?? ""}.
+          </span>
+        </p>
+        {actions !== undefined ? (
+          <div className="flex shrink-0 items-center gap-1.5">{actions}</div>
+        ) : null}
+        <button
+          type="button"
+          aria-expanded={!hidden}
+          aria-label={hidden ? "Show tab context" : "Hide tab context"}
+          onClick={() => updateHidden(true)}
+          className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 text-[11px] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-elevated)] hover:text-[var(--text-secondary)] focus-visible:outline focus-visible:outline-1 focus-visible:outline-[var(--accent-primary)]"
+        >
+          <ChevronUp size={12} strokeWidth={1.8} aria-hidden="true" />
+          Hide
+        </button>
+      </div>
+    );
+  }
+
+  if (items && items.length > 0) {
+    return (
+      <div className="flex min-h-8 items-center gap-2 border-b border-[var(--border-subtle)] px-3 py-1">
+        {items.map((item) => (
+          <div
+            key={item.label}
+            className="flex min-w-0 items-center gap-1.5 text-[11px] leading-4"
+          >
+            <span className="text-[var(--text-muted)]">{item.label}</span>
+            <span className="truncate text-[var(--text-secondary)]">{item.value}</span>
+          </div>
+        ))}
+      </div>
+    );
+  }
+
+  return children ?? null;
+}
+
+interface ContextStripItemProps {
+  label: string;
+  value: string;
+}
+
+export function ContextStripItem({ label, value }: ContextStripItemProps) {
+  return (
+    <div className="flex min-w-0 items-center gap-1.5 text-[11px] leading-4">
+      <span className="text-[var(--text-muted)]">{label}</span>
+      <span className="truncate text-[var(--text-secondary)]">{value}</span>
+    </div>
   );
-  const connectedLabel = connectedTab?.label ?? context.connectsTo;
-  const fullContext = `${context.purpose} Connects to ${connectedLabel}.`;
+}
+
+interface ContextStripV2Props {
+  items?: Array<{ label: string; value: string }>;
+  children?: ReactNode;
+  hideable?: boolean;
+}
+
+export function ContextStripV2({
+  items,
+  children,
+  hideable = true,
+}: ContextStripV2Props) {
+  const initialHidden = useContextStripHidden();
+  const [hidden, setHidden] = useState<boolean>(initialHidden);
 
   const updateHidden = (nextHidden: boolean) => {
     setHidden(nextHidden);
@@ -438,13 +550,15 @@ export function ContextStrip({ tabId, actions }: ContextStripProps) {
     }
   };
 
-  if (hidden) {
+  const visibleItems = items ?? [];
+
+  if (hidden && hideable) {
     return (
       <div className="flex h-7 items-center justify-end border-b border-[var(--border-subtle)] px-3">
         <button
           type="button"
           aria-expanded={false}
-          aria-label="Show tab context"
+          aria-label="Show context"
           onClick={() => updateHidden(false)}
           className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[11px] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] focus-visible:outline focus-visible:outline-1 focus-visible:outline-[var(--accent-primary)]"
         >
@@ -456,38 +570,133 @@ export function ContextStrip({ tabId, actions }: ContextStripProps) {
   }
 
   return (
-    <div className="flex min-h-8 items-center gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1">
-      <p
-        className="min-w-0 flex-1 truncate text-[11px] leading-4 text-[var(--text-secondary)]"
-        title={fullContext}
-      >
-        {context.purpose}{" "}
-        <span className="text-[var(--text-muted)]">
-          Connects to {connectedLabel}.
-        </span>
-      </p>
-      {actions !== undefined ? (
-        <div className="flex shrink-0 items-center gap-1">{actions}</div>
+    <div className="flex min-h-8 items-center gap-2 border-b border-[var(--border-subtle)] bg-[rgba(10,10,15,0.42)] backdrop-blur-md px-3 py-1">
+      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+        {visibleItems.length > 0 ? (
+          visibleItems.map((item) => (
+            <ContextStripItem key={item.label} label={item.label} value={item.value} />
+          ))
+        ) : (
+          children
+        )}
+      </div>
+      {hideable ? (
+        <button
+          type="button"
+          aria-expanded={!hidden}
+          aria-label={hidden ? "Show context" : "Hide context"}
+          onClick={() => updateHidden(true)}
+          className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 text-[11px] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-elevated)] hover:text-[var(--text-secondary)] focus-visible:outline focus-visible:outline-1 focus-visible:outline-[var(--accent-primary)]"
+        >
+          <ChevronUp size={12} strokeWidth={1.8} aria-hidden="true" />
+          Hide
+        </button>
       ) : null}
-      <button
-        type="button"
-        aria-expanded={true}
-        aria-label="Hide tab context"
-        title="Hide context"
-        onClick={() => updateHidden(true)}
-        className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] focus-visible:outline focus-visible:outline-1 focus-visible:outline-[var(--accent-primary)]"
-      >
-        <ChevronUp size={12} strokeWidth={1.8} aria-hidden="true" />
-      </button>
     </div>
   );
 }
 
-interface EmptyStateProps {
-  icon?: ReactNode;
+function useContextStripHidden(): boolean {
+  return readContextStripHidden();
+}
+
+interface CopyableTextProps {
+  value: string;
+  children?: ReactNode;
+  className?: string;
+  showIcon?: boolean;
+  copyLabel?: string;
+}
+
+export function CopyableText({
+  value,
+  children,
+  className,
+  showIcon = true,
+  copyLabel,
+}: CopyableTextProps) {
+  const [copied, setCopied] = useState(false);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    if (copied) {
+      if (timer.current) {
+        clearTimeout(timer.current);
+      }
+      timer.current = setTimeout(() => {
+        setCopied(false);
+        timer.current = null;
+      }, 1200);
+    }
+    return () => {
+      if (timer.current) {
+        clearTimeout(timer.current);
+        timer.current = null;
+      }
+    };
+  }, [copied]);
+
+  const handleCopy = async () => {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(value);
+      } else {
+        return;
+      }
+      setCopied(true);
+    } catch {
+      return;
+    }
+  };
+
+  return (
+    <button
+      type="button"
+      onClick={handleCopy}
+      className={joinClasses(
+        "inline-flex items-center gap-1 font-mono text-[12px] leading-4 text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)] focus-visible:outline focus-visible:outline-1 focus-visible:outline-[var(--accent-primary)]",
+        className,
+      )}
+      title={copyLabel ?? "Copy"}
+    >
+      {children ?? value}
+      {showIcon ? (
+        <span className="inline-flex items-center text-[var(--text-muted)]">
+          {copied ? (
+            <Check size={12} strokeWidth={2} className="text-[var(--status-ok)]" />
+          ) : (
+            <Copy size={12} strokeWidth={1.8} />
+          )}
+        </span>
+      ) : null}
+    </button>
+  );
+}
+
+interface InlineCodeProps {
+  children: ReactNode;
+  className?: string;
+}
+
+export function InlineCode({ children, className }: InlineCodeProps) {
+  return (
+    <code
+      className={joinClasses(
+        "font-mono-num rounded-sm bg-[rgba(120,120,140,0.14)] px-1 py-0.5 text-[11px] leading-4 text-[var(--text-secondary)]",
+        className,
+      )}
+    >
+      {children}
+    </code>
+  );
+}
+
+export interface EmptyStateProps {
+  icon?: ReactNode | ComponentType<{ size?: number; strokeWidth?: number; className?: string }>;
   title: string;
-  description: string;
+  description?: string;
   action?: ReactNode;
+  className?: string;
 }
 
 export function EmptyState({
@@ -495,52 +704,37 @@ export function EmptyState({
   title,
   description,
   action,
+  className,
 }: EmptyStateProps) {
+  const renderedIcon = icon
+    ? isValidElement(icon)
+      ? icon
+      : (() => {
+          const IconComp = icon as ComponentType<{ size?: number; strokeWidth?: number; className?: string }>;
+          return <IconComp size={18} strokeWidth={1.6} className="" />;
+        })()
+    : null;
   return (
-    <div className="arena-surface flex flex-col items-center justify-center rounded-lg border border-dashed border-[var(--border-subtle)] p-4 text-center">
-      {icon !== undefined ? (
-        <div className="mb-3 text-[var(--text-muted)] [&_svg]:h-5 [&_svg]:w-5">
-          {icon}
-        </div>
+    <div
+      className={joinClasses(
+        "flex flex-col items-center justify-center gap-2 rounded-[14px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-6 py-8 text-center backdrop-blur-md",
+        className,
+      )}
+    >
+      {renderedIcon ? (
+        <span className="text-[var(--text-muted)]">
+          {renderedIcon}
+        </span>
       ) : null}
-      <h3 className="text-[13px] font-semibold leading-5 text-[var(--text-primary)]">
+      <p className="max-w-[260px] text-[12px] font-medium leading-4 text-[var(--text-primary)]">
         {title}
-      </h3>
-      <p className="mt-1 max-w-sm text-[12px] leading-5 text-[var(--text-secondary)]">
-        {description}
       </p>
-      {action !== undefined ? <div className="mt-3">{action}</div> : null}
-    </div>
-  );
-}
-
-interface KeyValueRowProps {
-  label: string;
-  value: ReactNode;
-  helpKey?: string;
-  mono?: boolean;
-}
-
-export function KeyValueRow({
-  label,
-  value,
-  helpKey,
-  mono = false,
-}: KeyValueRowProps) {
-  return (
-    <div className="flex min-h-7 items-start justify-between gap-3 py-1 text-[12px] leading-5">
-      <div className="flex min-w-0 items-center gap-1.5 text-[var(--text-muted)]">
-        <span>{label}</span>
-        {helpKey ? <TooltipHint helpKey={helpKey} /> : null}
-      </div>
-      <div
-        className={joinClasses(
-          "min-w-0 text-right text-[var(--text-primary)]",
-          mono && "font-mono-num tabular-nums",
-        )}
-      >
-        {value}
-      </div>
+      {description ? (
+        <p className="max-w-[280px] text-[11px] leading-4 text-[var(--text-muted)]">
+          {description}
+        </p>
+      ) : null}
+      {action ? <div className="mt-1">{action}</div> : null}
     </div>
   );
 }
@@ -548,81 +742,62 @@ export function KeyValueRow({
 interface CopyChipProps {
   value: string;
   label?: string;
-  displayValue?: string;
+  className?: string;
 }
 
-export function CopyChip({
-  value,
-  label,
-  displayValue,
-}: CopyChipProps) {
+export function CopyChip({ value, label, className }: CopyChipProps) {
   const [copied, setCopied] = useState(false);
-  const resetTimer = useRef<number | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
+    if (copied) {
+      if (timer.current) {
+        clearTimeout(timer.current);
+      }
+      timer.current = setTimeout(() => {
+        setCopied(false);
+        timer.current = null;
+      }, 1200);
+    }
     return () => {
-      if (resetTimer.current !== null) {
-        window.clearTimeout(resetTimer.current);
+      if (timer.current) {
+        clearTimeout(timer.current);
+        timer.current = null;
       }
     };
-  }, []);
+  }, [copied]);
 
-  const copyValue = async () => {
-    if (typeof navigator === "undefined" || !navigator.clipboard) {
+  const handleCopy = async () => {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(value);
+      } else {
+        return;
+      }
+      setCopied(true);
+    } catch {
       return;
     }
-
-    try {
-      await navigator.clipboard.writeText(value);
-      setCopied(true);
-
-      if (resetTimer.current !== null) {
-        window.clearTimeout(resetTimer.current);
-      }
-
-      resetTimer.current = window.setTimeout(() => {
-        setCopied(false);
-        resetTimer.current = null;
-      }, 1400);
-    } catch {
-      setCopied(false);
-    }
   };
-
-  const accessibleName = label ?? displayValue ?? value;
 
   return (
     <button
       type="button"
-      aria-label={copied ? `Copied ${accessibleName}` : `Copy ${accessibleName}`}
-      title={copied ? "Copied" : "Copy to clipboard"}
-      onClick={() => {
-        void copyValue();
-      }}
-      className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 font-mono text-[11px] leading-4 text-[var(--text-secondary)] transition-colors hover:border-[var(--text-muted)] hover:text-[var(--text-primary)] focus-visible:outline focus-visible:outline-1 focus-visible:outline-[var(--accent-primary)]"
+      onClick={handleCopy}
+      title={value}
+      aria-label={label ? `Copy ${label}` : "Copy value"}
+      className={joinClasses(
+        "inline-flex max-w-full items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[11px] leading-4 text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] focus-visible:outline focus-visible:outline-1 focus-visible:outline-[var(--accent-primary)]",
+        className,
+      )}
     >
-      {label !== undefined ? (
-        <span className="shrink-0 font-sans text-[var(--text-muted)]">
-          {label}
-        </span>
-      ) : null}
-      <span className="min-w-0 max-w-56 truncate tabular-nums">
-        {displayValue ?? value}
+      <span className="min-w-0 flex-1 truncate">
+        {(label ?? value)}
       </span>
       {copied ? (
-        <Check
-          size={12}
-          strokeWidth={1.8}
-          aria-hidden="true"
-          className="shrink-0 text-[var(--status-ok)]"
-        />
+        <Check size={11} strokeWidth={2} className="shrink-0 text-[var(--status-ok)]" />
       ) : (
-        <Copy
-          size={12}
-          strokeWidth={1.8}
-          aria-hidden="true"
-          className="shrink-0 text-[var(--text-muted)]"
-        />
+        <Copy size={11} strokeWidth={1.8} className="shrink-0 text-[var(--text-muted)]" />
       )}
     </button>
   );

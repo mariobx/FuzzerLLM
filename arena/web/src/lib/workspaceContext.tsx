@@ -8,20 +8,31 @@ import React, {
 } from "react";
 
 import type { TabId } from "./glossary";
-import type { SurfaceMode, AccentPreset } from "../components/TopHeader";
+import type { AccentPreset } from "../components/TopHeader";
+
+/**
+ * Surface mode is intentionally locked to "glass". The legacy Solid OLED and
+ * OLED White variants were dropped; any persisted legacy value is migrated to
+ * "glass" on read.
+ */
+export type SurfaceMode = "glass";
+
+export type LogsTab = "workers" | "diagnostics";
 
 export interface SynthesisJumpContext {
   targetId: string;
   file?: string;
-  line?: number;
-  blockerKind?: string;
-  functionName?: string;
+  line?: number | null;
+  blockerLine?: number | null;
+  blockerKind?: string | null;
+  functionName?: string | null;
 }
 
 export interface CoverageJumpContext {
-  targetId: string;
+  targetId?: string;
+  target_id?: string;
   file: string;
-  line?: number;
+  line?: number | null;
 }
 
 export interface CorpusJumpContext {
@@ -44,6 +55,9 @@ export interface WorkspaceContextValue {
   logsWorkerFilter: string;
   logsOpen: boolean;
   setLogsOpen: (open: boolean) => void;
+  logsTab: LogsTab;
+  setLogsTab: (tab: LogsTab) => void;
+  openDiagnosticsLogs: () => void;
   jumpToSynthesis: (ctx: SynthesisJumpContext) => void;
   jumpToCoverage: (ctx: CoverageJumpContext) => void;
   jumpToCorpus: (ctx: CorpusJumpContext) => void;
@@ -59,11 +73,19 @@ const ACCENT_STORAGE_KEY = "arena_accent";
 const DEFAULT_SURFACE: SurfaceMode = "glass";
 const DEFAULT_ACCENT: AccentPreset = "crimson";
 
+const ALLOWED_ACCENTS: readonly AccentPreset[] = ["crimson", "blue", "amber"];
+
+/**
+ * Surface mode is always "glass". Legacy persisted values ("oled", "solid")
+ * are rewritten to "glass" and the removal is persisted so the migration only
+ * happens once.
+ */
 function readStoredSurface(): SurfaceMode {
   try {
     const raw = window.localStorage.getItem(SURFACE_STORAGE_KEY);
-    if (raw === "glass" || raw === "oled" || raw === "solid") {
-      return raw as SurfaceMode;
+    if (raw !== null && raw !== DEFAULT_SURFACE) {
+      // Legacy "oled" / "solid" (or any other unknown value) -> migrate.
+      window.localStorage.setItem(SURFACE_STORAGE_KEY, DEFAULT_SURFACE);
     }
   } catch {
     // Storage unavailable, fall back to the default surface.
@@ -71,11 +93,22 @@ function readStoredSurface(): SurfaceMode {
   return DEFAULT_SURFACE;
 }
 
+/**
+ * Allowed accents: "crimson" | "blue" | "amber". Legacy "oled" (and any other
+ * unknown value) is migrated directly to "crimson".
+ */
 function readStoredAccent(): AccentPreset {
   try {
     const raw = window.localStorage.getItem(ACCENT_STORAGE_KEY);
-    if (raw && raw.length > 0) {
+    if (
+      raw !== null &&
+      ALLOWED_ACCENTS.includes(raw as AccentPreset)
+    ) {
       return raw as AccentPreset;
+    }
+    if (raw !== null) {
+      // Legacy "oled" or unknown value -> migrate to "crimson".
+      window.localStorage.setItem(ACCENT_STORAGE_KEY, DEFAULT_ACCENT);
     }
   } catch {
     // Storage unavailable, fall back to the default accent.
@@ -95,11 +128,12 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
   const [corpusJump, setCorpusJump] = useState<CorpusJumpContext | null>(null);
   const [logsWorkerFilter, setLogsWorkerFilter] = useState<string>("");
   const [logsOpen, setLogsOpen] = useState<boolean>(false);
+  const [logsTab, setLogsTab] = useState<LogsTab>("workers");
 
   useEffect(() => {
-    document.documentElement.dataset.surface = surface;
+    document.documentElement.dataset.surface = "glass";
     try {
-      window.localStorage.setItem(SURFACE_STORAGE_KEY, surface);
+      window.localStorage.setItem(SURFACE_STORAGE_KEY, "glass");
     } catch {
       // Storage unavailable, keep the in memory preference only.
     }
@@ -121,8 +155,9 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
   }, []);
 
   const jumpToCoverage = useCallback((ctx: CoverageJumpContext) => {
-    setSelectedTargetId(ctx.targetId);
-    setCoverageJump(ctx);
+    const tid = ctx.targetId ?? ctx.target_id ?? null;
+    setSelectedTargetId(tid);
+    setCoverageJump({ ...ctx, targetId: tid ?? "" });
     setActiveTab("coverage");
   }, []);
 
@@ -141,6 +176,12 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
 
   const jumpToLogs = useCallback((workerId: string) => {
     setLogsWorkerFilter(workerId);
+    setLogsTab("workers");
+    setLogsOpen(true);
+  }, []);
+
+  const openDiagnosticsLogs = useCallback(() => {
+    setLogsTab("diagnostics");
     setLogsOpen(true);
   }, []);
 
@@ -150,6 +191,20 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
     setCorpusJump(null);
   }, []);
 
+  const handleSetAccent = useCallback((next: AccentPreset) => {
+    // Only allow "crimson" | "blue" | "amber"; anything else migrates to crimson.
+    if (ALLOWED_ACCENTS.includes(next)) {
+      setAccent(next);
+    } else {
+      setAccent(DEFAULT_ACCENT);
+    }
+  }, []);
+
+  const handleSetSurface = useCallback((_next: SurfaceMode) => {
+    // Surface mode is locked to "glass".
+    setSurface("glass");
+  }, []);
+
   const value = useMemo<WorkspaceContextValue>(
     () => ({
       activeTab,
@@ -157,15 +212,18 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
       selectedTargetId,
       setSelectedTargetId,
       surface,
-      setSurface,
+      setSurface: handleSetSurface,
       accent,
-      setAccent,
+      setAccent: handleSetAccent,
       synthesisJump,
       coverageJump,
       corpusJump,
       logsWorkerFilter,
       logsOpen,
       setLogsOpen,
+      logsTab,
+      setLogsTab,
+      openDiagnosticsLogs,
       jumpToSynthesis,
       jumpToCoverage,
       jumpToCorpus,
@@ -183,6 +241,10 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
       corpusJump,
       logsWorkerFilter,
       logsOpen,
+      logsTab,
+      handleSetSurface,
+      handleSetAccent,
+      openDiagnosticsLogs,
       jumpToSynthesis,
       jumpToCoverage,
       jumpToCorpus,

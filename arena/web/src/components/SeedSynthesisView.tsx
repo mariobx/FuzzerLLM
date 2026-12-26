@@ -1,18 +1,29 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import type { ColumnDef } from "@tanstack/react-table";
 import {
+  AlertCircle,
   AlertTriangle,
+  ArrowLeft,
+  Check,
   CheckCircle2,
+  ChevronDown,
   Cpu,
   FileCode2,
   FlaskConical,
+  History,
   Loader2,
   Play,
   RefreshCw,
   Settings2,
   Sparkles,
   Target,
-  X,
+  Terminal,
 } from "lucide-react";
 
 import { DataTable } from "./DataTable";
@@ -25,13 +36,16 @@ import {
 } from "./primitives";
 import { ByokProvidersDialog } from "./ByokProvidersDialog";
 import {
+  fetchProviderModels,
   fetchProviders,
   fetchSynthesisHistory,
   fetchSynthesisRecommendation,
+  reportClientError,
   runSeedSynthesis,
 } from "../lib/api";
 import { useWorkspace } from "../lib/workspaceContext";
 import type {
+  ProviderModelListResponse,
   ProviderStatusEntry,
   SynthesisEngineId,
   SynthesisRecommendation,
@@ -58,7 +72,7 @@ const ENGINE_CARDS: EngineCardSpec[] = [
   {
     id: "branch_magic",
     name: "Branch Magic",
-    badge: "Offline · Deterministic",
+    badge: "Offline - Deterministic",
     helpKey: "branch_magic",
     description:
       "Scans memcmp, strncmp, length guards, and switch cases to synthesize direct prefix seeds.",
@@ -67,7 +81,7 @@ const ENGINE_CARDS: EngineCardSpec[] = [
   {
     id: "concolic_crc32",
     name: "Concolic CRC32",
-    badge: "Offline · Deterministic",
+    badge: "Offline - Deterministic",
     helpKey: "concolic_crc32",
     description:
       "Solves magic headers, arithmetic sums, and trailing IEEE 802.3 CRC32 checksum equations.",
@@ -76,7 +90,7 @@ const ENGINE_CARDS: EngineCardSpec[] = [
   {
     id: "grammar_infill",
     name: "Grammar Mining",
-    badge: "Offline · Deterministic",
+    badge: "Offline - Deterministic",
     helpKey: "grammar_infill",
     description:
       "Mines structural templates from existing corpus seeds and infills boundary integers and tokens.",
@@ -104,6 +118,7 @@ const STAGE_LABELS = [
 const MIN_SEEDS = 4;
 const MAX_SEEDS = 64;
 const DEFAULT_MAX_SEEDS = 24;
+const MODEL_MATCH_LIMIT = 80;
 
 function clampSeeds(value: number): number {
   if (!Number.isFinite(value)) {
@@ -134,7 +149,7 @@ function formatBytes(bytes: number): string {
 
 function formatTimestamp(ts: string | number | null | undefined): string {
   if (ts === null || ts === undefined) {
-    return "";
+    return "n/a";
   }
   const date = new Date(ts);
   if (Number.isNaN(date.getTime())) {
@@ -143,12 +158,15 @@ function formatTimestamp(ts: string | number | null | undefined): string {
   return date.toLocaleString();
 }
 
-function engineLabel(engine: SynthesisEngineId): string {
+function engineLabel(engine: string): string {
   const found = ENGINE_CARDS.find((card) => card.id === engine);
   return found ? found.name : engine;
 }
 
-function stageIndexFromProgress(stage: string | undefined, completed: boolean): number {
+function stageIndexFromProgress(
+  stage: string | undefined,
+  completed: boolean,
+): number {
   if (completed) {
     return STAGE_LABELS.length - 1;
   }
@@ -174,6 +192,46 @@ function stageIndexFromProgress(stage: string | undefined, completed: boolean): 
   return 0;
 }
 
+function seedFilename(seed: SynthesisSeedPreview | null | undefined): string {
+  if (!seed) {
+    return "seed";
+  }
+  return seed.filename ?? seed.file ?? "seed";
+}
+
+function seedShaShort(seed: SynthesisSeedPreview | null | undefined): string {
+  if (!seed) {
+    return "n/a";
+  }
+  const raw = seed.sha256 ?? "";
+  const sliced = raw.slice(0, 12);
+  return sliced || "n/a";
+}
+
+function seedSizeBytes(seed: SynthesisSeedPreview | null | undefined): number {
+  if (!seed) {
+    return 0;
+  }
+  const size = seed.size_bytes ?? seed.bytes ?? 0;
+  return Number.isFinite(size) ? size : 0;
+}
+
+function runIdOf(run: SynthesisRunRecord | null | undefined): string {
+  if (!run) {
+    return "";
+  }
+  return run.id ?? run.run_id ?? "";
+}
+
+function runSeedsOf(
+  run: SynthesisRunRecord | null | undefined,
+): SynthesisSeedPreview[] {
+  if (!run) {
+    return [];
+  }
+  return Array.isArray(run.seeds) ? run.seeds.filter(Boolean) : [];
+}
+
 interface SynthesisProgressEvent {
   target_id?: string;
   stage?: string;
@@ -184,6 +242,228 @@ interface SynthesisProgressEvent {
   corpus_after?: number;
 }
 
+interface ModelComboboxProps {
+  models: string[];
+  value: string;
+  onSelect: (next: string) => void;
+  loading: boolean;
+  disabled?: boolean;
+}
+
+function ModelCombobox({
+  models,
+  value,
+  onSelect,
+  loading,
+  disabled,
+}: ModelComboboxProps) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const [highlight, setHighlight] = useState(0);
+  const wrapperRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const onDocPointerDown = (event: MouseEvent) => {
+      if (!wrapperRef.current) {
+        return;
+      }
+      if (!wrapperRef.current.contains(event.target as Node)) {
+        setOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onDocPointerDown);
+    return () => {
+      document.removeEventListener("mousedown", onDocPointerDown);
+    };
+  }, []);
+
+  const trimmedQuery = query.trim().toLowerCase();
+  const matches = useMemo(() => {
+    if (!models.length) {
+      return [] as string[];
+    }
+    if (!trimmedQuery) {
+      return models;
+    }
+    return models.filter((entry) =>
+      entry.toLowerCase().includes(trimmedQuery),
+    );
+  }, [models, trimmedQuery]);
+
+  const visibleMatches = matches.slice(0, MODEL_MATCH_LIMIT);
+  const hasMoreMatches = matches.length > MODEL_MATCH_LIMIT;
+  const queryIsExact = useMemo(() => {
+    if (!trimmedQuery) {
+      return false;
+    }
+    return models.some((entry) => entry.toLowerCase() === trimmedQuery);
+  }, [models, trimmedQuery]);
+  const showCustomOption = Boolean(query.trim()) && !queryIsExact;
+
+  const optionCount = visibleMatches.length + (showCustomOption ? 1 : 0);
+
+  useEffect(() => {
+    setHighlight(0);
+  }, [trimmedQuery, models.length]);
+
+  const handlePick = useCallback(
+    (next: string) => {
+      onSelect(next);
+      setQuery("");
+      setOpen(false);
+    },
+    [onSelect],
+  );
+
+  const handleKeyDown = useCallback(
+    (event: React.KeyboardEvent<HTMLInputElement>) => {
+      if (event.key === "ArrowDown") {
+        event.preventDefault();
+        setOpen(true);
+        setHighlight((current) =>
+          optionCount === 0 ? 0 : (current + 1) % optionCount,
+        );
+        return;
+      }
+      if (event.key === "ArrowUp") {
+        event.preventDefault();
+        setOpen(true);
+        setHighlight((current) =>
+          optionCount === 0 ? 0 : (current - 1 + optionCount) % optionCount,
+        );
+        return;
+      }
+      if (event.key === "Enter") {
+        event.preventDefault();
+        if (!open) {
+          setOpen(true);
+          return;
+        }
+        if (showCustomOption && highlight === visibleMatches.length) {
+          const custom = query.trim();
+          if (custom) {
+            handlePick(custom);
+          }
+          return;
+        }
+        const picked = visibleMatches[highlight];
+        if (picked) {
+          handlePick(picked);
+        }
+        return;
+      }
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setOpen(false);
+      }
+    },
+    [handlePick, highlight, open, optionCount, query, showCustomOption, visibleMatches],
+  );
+
+  const placeholder = loading
+    ? "Fetching models..."
+    : "Search 400+ models or type custom model ID...";
+
+  return (
+    <div ref={wrapperRef} className="relative">
+      <div className="flex items-center gap-2">
+        <div className="relative flex-1">
+          <input
+            type="text"
+            value={open ? query : value}
+            onChange={(event) => {
+              setQuery(event.target.value);
+              setOpen(true);
+            }}
+            onFocus={() => {
+              setOpen(true);
+              setQuery("");
+            }}
+            onClick={() => {
+              setOpen(true);
+            }}
+            onKeyDown={handleKeyDown}
+            disabled={disabled}
+            placeholder={placeholder}
+            className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--surface-base)] px-2.5 py-1.5 pr-8 font-mono text-[11px] text-[var(--text-primary)] outline-none transition focus:border-[var(--accent-primary)] disabled:cursor-not-allowed disabled:opacity-50"
+            autoComplete="off"
+            spellCheck={false}
+          />
+          <button
+            type="button"
+            aria-label="Toggle model list"
+            disabled={disabled}
+            onClick={() => setOpen((prev) => !prev)}
+            className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-1 text-[var(--text-tertiary)] transition hover:text-[var(--text-primary)] disabled:opacity-40"
+          >
+            {loading ? (
+              <Loader2 className="h-3 w-3 animate-spin" />
+            ) : (
+              <ChevronDown className="h-3 w-3" />
+            )}
+          </button>
+        </div>
+      </div>
+
+      {open && !disabled ? (
+        <div className="absolute left-0 right-0 z-40 mt-1 max-h-[240px] overflow-y-auto rounded-md border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-1 shadow-xl backdrop-blur-md">
+          {!models.length ? (
+            <div className="px-2 py-1 text-[11px] text-[var(--text-tertiary)]">
+              {loading
+                ? "Fetching models..."
+                : "No models loaded. Type a custom model ID below."}
+            </div>
+          ) : null}
+          {visibleMatches.map((entry, index) => (
+            <button
+              key={entry}
+              type="button"
+              onMouseEnter={() => setHighlight(index)}
+              onClick={() => handlePick(entry)}
+              className={`flex w-full items-center justify-between rounded px-2 py-1 text-left font-mono text-[11px] transition ${
+                index === highlight
+                  ? "bg-[var(--surface-hover)] text-[var(--text-primary)]"
+                  : "text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <span className="truncate">{entry}</span>
+              {entry === value ? (
+                <Check className="h-3 w-3 shrink-0 text-[var(--accent-primary)]" />
+              ) : null}
+            </button>
+          ))}
+          {hasMoreMatches ? (
+            <div className="px-2 py-1 text-[10px] text-[var(--text-tertiary)]">
+              Showing {visibleMatches.length} of {matches.length} matches. Keep typing to narrow.
+            </div>
+          ) : null}
+          {showCustomOption ? (
+            <button
+              type="button"
+              onMouseEnter={() => setHighlight(visibleMatches.length)}
+              onClick={() => handlePick(query.trim())}
+              className={`mt-1 flex w-full items-center justify-between rounded border-t border-[var(--border-subtle)] px-2 py-1 text-left text-[11px] transition ${
+                highlight === visibleMatches.length
+                  ? "bg-[var(--surface-hover)] text-[var(--text-primary)]"
+                  : "text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <span className="truncate">
+                Use custom ID: <span className="font-mono">{query.trim()}</span>
+              </span>
+            </button>
+          ) : null}
+          {!matches.length && !showCustomOption && !loading ? (
+            <div className="px-2 py-1 text-[10px] italic text-[var(--text-tertiary)]">
+              No matching models.
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 export function SeedSynthesisView({ targets, isReplay }: SeedSynthesisViewProps) {
   const {
     selectedTargetId,
@@ -191,6 +471,7 @@ export function SeedSynthesisView({ targets, isReplay }: SeedSynthesisViewProps)
     synthesisJump,
     clearJumps,
     jumpToCorpus,
+    openDiagnosticsLogs,
   } = useWorkspace();
 
   const [engine, setEngine] = useState<SynthesisEngineId>("branch_magic");
@@ -200,9 +481,13 @@ export function SeedSynthesisView({ targets, isReplay }: SeedSynthesisViewProps)
   const [model, setModel] = useState<string>("");
   const [providersOpen, setProvidersOpen] = useState<boolean>(false);
 
+  const [models, setModels] = useState<string[]>([]);
+  const [modelsLoading, setModelsLoading] = useState<boolean>(false);
+  const [modelsError, setModelsError] = useState<string | null>(null);
+  const modelsRequestRef = useRef<number>(0);
+
   const [recommendation, setRecommendation] = useState<SynthesisRecommendation | null>(null);
   const [recommendationLoading, setRecommendationLoading] = useState<boolean>(false);
-  const [recommendationError, setRecommendationError] = useState<string | null>(null);
 
   const [running, setRunning] = useState<boolean>(false);
   const [runError, setRunError] = useState<string | null>(null);
@@ -216,18 +501,17 @@ export function SeedSynthesisView({ targets, isReplay }: SeedSynthesisViewProps)
   const [historyLoading, setHistoryLoading] = useState<boolean>(false);
   const [historyError, setHistoryError] = useState<string | null>(null);
 
-  const activeTargetId = selectedTargetId ?? targets[0]?.target_id ?? null;
-
+  const activeTargetId = selectedTargetId;
   const activeTarget = useMemo(
-    () => targets.find((target) => target.target_id === activeTargetId) ?? null,
-    [targets, activeTargetId],
+    () => (selectedTargetId ? targets.find((target) => target.target_id === selectedTargetId) ?? null : null),
+    [targets, selectedTargetId],
   );
 
   const blockerChip = useMemo(() => {
     if (!synthesisJump) {
       return null;
     }
-    if (synthesisJump.targetId !== activeTargetId) {
+    if (synthesisJump.targetId !== selectedTargetId) {
       return null;
     }
     if (!synthesisJump.file && synthesisJump.line === undefined) {
@@ -240,7 +524,7 @@ export function SeedSynthesisView({ targets, isReplay }: SeedSynthesisViewProps)
       : `line ${synthesisJump.line}`;
     const kind = synthesisJump.blockerKind ? ` (${synthesisJump.blockerKind})` : "";
     return `Focused Blocker: ${location}${kind}`;
-  }, [synthesisJump, activeTargetId]);
+  }, [synthesisJump, selectedTargetId]);
 
   const loadProviders = useCallback(async () => {
     try {
@@ -262,15 +546,76 @@ export function SeedSynthesisView({ targets, isReplay }: SeedSynthesisViewProps)
     void loadProviders();
   }, [loadProviders]);
 
+  const loadModels = useCallback(
+    async (pid: string, refresh: boolean) => {
+      const requestId = modelsRequestRef.current + 1;
+      modelsRequestRef.current = requestId;
+      setModelsLoading(true);
+      setModelsError(null);
+      try {
+        const response: ProviderModelListResponse = await fetchProviderModels(
+          pid,
+          refresh,
+        );
+        if (modelsRequestRef.current !== requestId) {
+          return;
+        }
+        const list = Array.isArray(response?.models) ? response.models : [];
+        setModels(list);
+        setModel((current) => {
+          if (current && list.some((entry) => entry === current)) {
+            return current;
+          }
+          const provider = providers.find((entry) => entry.id === pid);
+          if (provider?.default_model && list.includes(provider.default_model)) {
+            return provider.default_model;
+          }
+          if (list.length) {
+            return list[0];
+          }
+          return current;
+        });
+      } catch (err: unknown) {
+        if (modelsRequestRef.current !== requestId) {
+          return;
+        }
+        setModels([]);
+        setModelsError(
+          err instanceof Error
+            ? err.message
+            : "Could not fetch models from provider",
+        );
+      } finally {
+        if (modelsRequestRef.current === requestId) {
+          setModelsLoading(false);
+        }
+      }
+    },
+    [providers],
+  );
+
   useEffect(() => {
-    if (!providerId) {
+    if (engine !== "llm_g2fuzz" || !providerId) {
+      return;
+    }
+    void loadModels(providerId, false);
+  }, [engine, providerId, loadModels]);
+
+  useEffect(() => {
+    if (engine !== "llm_g2fuzz" || !providerId) {
       return;
     }
     const selected = providers.find((entry) => entry.id === providerId);
-    if (selected?.default_model && !model) {
+    if (!selected?.default_model) {
+      return;
+    }
+    if (models.length && !models.includes(selected.default_model)) {
+      return;
+    }
+    if (!model) {
       setModel(selected.default_model);
     }
-  }, [providerId, providers, model]);
+  }, [engine, providerId, providers, models, model]);
 
   useEffect(() => {
     if (!activeTargetId) {
@@ -279,7 +624,6 @@ export function SeedSynthesisView({ targets, isReplay }: SeedSynthesisViewProps)
     }
     let cancelled = false;
     setRecommendationLoading(true);
-    setRecommendationError(null);
     fetchSynthesisRecommendation(activeTargetId)
       .then((rec) => {
         if (cancelled) {
@@ -290,14 +634,11 @@ export function SeedSynthesisView({ targets, isReplay }: SeedSynthesisViewProps)
           setEngine(rec.recommended_engine);
         }
       })
-      .catch((err: unknown) => {
+      .catch(() => {
         if (cancelled) {
           return;
         }
         setRecommendation(null);
-        setRecommendationError(
-          err instanceof Error ? err.message : "Could not load recommendation",
-        );
       })
       .finally(() => {
         if (!cancelled) {
@@ -314,7 +655,7 @@ export function SeedSynthesisView({ targets, isReplay }: SeedSynthesisViewProps)
     setHistoryError(null);
     try {
       const runs = await fetchSynthesisHistory(targetId ?? undefined);
-      setHistory(runs);
+      setHistory(Array.isArray(runs) ? runs : []);
     } catch (err: unknown) {
       setHistory([]);
       setHistoryError(
@@ -329,18 +670,23 @@ export function SeedSynthesisView({ targets, isReplay }: SeedSynthesisViewProps)
     void loadHistory(activeTargetId);
   }, [activeTargetId, loadHistory]);
 
-  const progressListenerRef = useRef<((event: Event) => void) | null>(null);
-
   useEffect(() => {
     const handler = (event: Event) => {
       const detail = (event as CustomEvent<SynthesisProgressEvent>).detail;
       if (!detail) {
         return;
       }
-      if (detail.target_id && activeTargetId && detail.target_id !== activeTargetId) {
+      if (
+        detail.target_id &&
+        activeTargetId &&
+        detail.target_id !== activeTargetId
+      ) {
         return;
       }
-      const nextIndex = stageIndexFromProgress(detail.stage, Boolean(detail.completed));
+      const nextIndex = stageIndexFromProgress(
+        detail.stage,
+        Boolean(detail.completed),
+      );
       setStageIndex(nextIndex);
       if (detail.message) {
         setStageMessage(detail.message);
@@ -349,23 +695,11 @@ export function SeedSynthesisView({ targets, isReplay }: SeedSynthesisViewProps)
         setProgressCompleted(true);
       }
     };
-    progressListenerRef.current = handler;
-    window.addEventListener("synthesis_progress", handler);
+    document.addEventListener("synthesis_progress", handler);
     return () => {
-      window.removeEventListener("synthesis_progress", handler);
-      progressListenerRef.current = null;
+      document.removeEventListener("synthesis_progress", handler);
     };
   }, [activeTargetId]);
-
-  const handleSelectTarget = useCallback(
-    (nextId: string) => {
-      setSelectedTargetId(nextId);
-      if (synthesisJump && synthesisJump.targetId !== nextId) {
-        clearJumps();
-      }
-    },
-    [setSelectedTargetId, synthesisJump, clearJumps],
-  );
 
   const handleClearBlocker = useCallback(() => {
     clearJumps();
@@ -389,7 +723,7 @@ export function SeedSynthesisView({ targets, isReplay }: SeedSynthesisViewProps)
         ...(engine === "llm_g2fuzz" && providerId ? { provider_id: providerId } : {}),
         ...(engine === "llm_g2fuzz" && model ? { model } : {}),
         ...(synthesisJump?.file ? { blocker_file: synthesisJump.file } : {}),
-        ...(synthesisJump?.line !== undefined ? { blocker_line: synthesisJump.line } : {}),
+        ...(typeof synthesisJump?.blockerLine === "number" ? { blocker_line: synthesisJump.blockerLine } : {}),
         ...(synthesisJump?.blockerKind ? { blocker_kind: synthesisJump.blockerKind } : {}),
       });
       setActiveRun(record);
@@ -398,7 +732,15 @@ export function SeedSynthesisView({ targets, isReplay }: SeedSynthesisViewProps)
       setStageMessage("Synthesis complete");
       void loadHistory(activeTargetId);
     } catch (err: unknown) {
-      setRunError(err instanceof Error ? err.message : "Seed synthesis failed");
+      const message =
+        err instanceof Error ? err.message : "Seed synthesis failed";
+      setRunError(message);
+      reportClientError({
+        component: "synthesis",
+        action: "run_synthesis",
+        target_id: activeTargetId,
+        message,
+      });
     } finally {
       setRunning(false);
     }
@@ -418,541 +760,515 @@ export function SeedSynthesisView({ targets, isReplay }: SeedSynthesisViewProps)
     if (!activeTargetId || !activeRun) {
       return;
     }
-    const filenames = (activeRun.seeds ?? []).map((seed) => seed.filename);
+    const filenames = runSeedsOf(activeRun).map((seed) => seedFilename(seed));
     jumpToCorpus({ targetId: activeTargetId, highlightFilenames: filenames });
   }, [activeTargetId, activeRun, jumpToCorpus]);
+
+  const generatedSeeds = useMemo(() => runSeedsOf(activeRun), [activeRun]);
 
   const seedColumns = useMemo<ColumnDef<SynthesisSeedPreview, unknown>[]>(
     () => [
       {
-        accessorKey: "filename",
+        id: "filename",
         header: "Filename",
-        cell: (info) => (
-          <span className="font-mono text-[11px] text-[var(--text-primary)]">
-            {info.getValue() as string}
-          </span>
-        ),
-      },
-      {
-        accessorKey: "size_bytes",
-        header: "Size",
-        cell: (info) => (
-          <span className="font-mono tabular-nums text-[11px] text-[var(--text-secondary)]">
-            {formatBytes(info.getValue() as number)}
-          </span>
-        ),
-      },
-      {
-        accessorKey: "sha256",
-        header: "SHA-256",
         cell: (info) => {
-          const value = info.getValue() as string;
+          const seed = info.row.original;
           return (
-            <span
-              className="font-mono text-[11px] text-[var(--text-muted)]"
-              title={value}
-            >
-              {value.slice(0, 12)}
+            <span className="font-mono text-[11px] text-[var(--text-primary)]">
+              {seedFilename(seed)}
             </span>
           );
         },
       },
       {
-        accessorKey: "hex_preview",
-        header: "Hex Preview",
+        id: "size_bytes",
+        header: "Size",
         cell: (info) => (
-          <span className="font-mono text-[11px] text-[var(--text-secondary)]">
-            {(info.getValue() as string) || "n/a"}
+          <span className="font-mono tabular-nums text-[11px] text-[var(--text-secondary)]">
+            {formatBytes(seedSizeBytes(info.row.original))}
           </span>
         ),
       },
       {
-        accessorKey: "ascii_preview",
-        header: "ASCII Preview",
+        id: "sha256",
+        header: "SHA-256",
         cell: (info) => (
           <span className="font-mono text-[11px] text-[var(--text-secondary)]">
-            {(info.getValue() as string) || "n/a"}
+            {seedShaShort(info.row.original)}
           </span>
         ),
       },
       {
-        accessorKey: "rationale",
-        header: "Rationale",
-        cell: (info) => (
-          <span className="text-[11px] text-[var(--text-secondary)]">
-            {(info.getValue() as string) || "n/a"}
-          </span>
-        ),
+        id: "preview",
+        header: "Hex / ASCII Preview",
+        cell: (info) => {
+          const seed = info.row.original;
+          const hexPreview = seed.hex_preview ?? "";
+          const asciiPreview = seed.ascii_preview ?? "";
+          return (
+            <div className="flex flex-col gap-0.5">
+              <span className="truncate font-mono text-[10px] text-[var(--text-secondary)]">
+                {hexPreview || "n/a"}
+              </span>
+              <span className="truncate font-mono text-[10px] text-[var(--text-tertiary)]">
+                {asciiPreview || "n/a"}
+              </span>
+            </div>
+          );
+        },
       },
     ],
     [],
   );
 
-  const seeds = activeRun?.seeds ?? [];
-  const recommendedEngine = recommendation?.recommended_engine ?? null;
-  const runDisabled = isReplay || running || !activeTargetId;
+  const historyColumns = useMemo<ColumnDef<SynthesisRunRecord, unknown>[]>(
+    () => [
+      {
+        id: "run",
+        header: "Run",
+        cell: (info) => {
+          const run = info.row.original;
+          return (
+            <span className="font-mono text-[11px] text-[var(--text-primary)]">
+              {runIdOf(run) || "n/a"}
+            </span>
+          );
+        },
+      },
+      {
+        id: "engine",
+        header: "Engine",
+        cell: (info) => (
+          <StatusBadge>{engineLabel(info.row.original.engine)}</StatusBadge>
+        ),
+      },
+      {
+        id: "seeds",
+        header: "Seeds",
+        cell: (info) => (
+          <span className="tabular-nums text-[11px] text-[var(--text-secondary)]">
+            {runSeedsOf(info.row.original).length}
+          </span>
+        ),
+      },
+      {
+        id: "created",
+        header: "Timestamp",
+        cell: (info) => {
+          const run = info.row.original;
+          const ts =
+            run.created_at_ms ?? run.started_at_ms ?? run.created_at ?? undefined;
+          return (
+            <span className="font-mono text-[11px] text-[var(--text-tertiary)]">
+              {formatTimestamp(ts)}
+            </span>
+          );
+        },
+      },
+    ],
+    [],
+  );
+
+  const effectiveError =
+    runError ?? activeRun?.error ?? (modelsError ? null : null);
+
+  const selectedProvider = providers.find((entry) => entry.id === providerId);
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
-      <ContextStrip tabId="synthesis" />
+    <div className="flex flex-col gap-4">
+      <ContextStrip>
+        <div className="flex flex-wrap items-center gap-2">
+          <Target className="h-3.5 w-3.5 text-[var(--accent-primary)]" />
+          <span className="text-[11px] font-semibold uppercase tracking-wide text-[var(--text-tertiary)]">
+            Target Scope
+          </span>
+          {selectedTargetId ? (
+            <>
+              <StatusBadge>{activeTarget?.name ?? activeTarget?.target_id ?? selectedTargetId}</StatusBadge>
+              <button
+                type="button"
+                onClick={() => setSelectedTargetId(null)}
+                className="inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] px-2 py-0.5 text-[10px] text-[var(--text-secondary)] transition hover:text-[var(--text-primary)]"
+              >
+                <ArrowLeft className="h-2.5 w-2.5" />
+                Back to All
+              </button>
+            </>
+          ) : (
+            <span className="text-[11px] text-[var(--text-tertiary)]">
+              All Targets
+            </span>
+          )}
+          {blockerChip ? (
+            <button
+              type="button"
+              onClick={handleClearBlocker}
+              className="inline-flex items-center gap-1 rounded-full border border-[var(--accent-primary)] px-2 py-0.5 text-[10px] text-[var(--accent-primary)]"
+            >
+              <AlertTriangle className="h-2.5 w-2.5" />
+              {blockerChip}
+            </button>
+          ) : null}
+        </div>
+      </ContextStrip>
 
-      <div className="min-h-0 flex-1 overflow-auto p-4">
-        <div className="mx-auto flex max-w-6xl flex-col gap-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h1 className="text-[15px] font-semibold leading-6 text-[var(--text-primary)]">
-                Seed Synthesis
-              </h1>
-              <p className="text-[12px] leading-5 text-[var(--text-secondary)]">
-                Deterministic solvers and BYOK LLM synthesis craft structured inputs to get past
-                magic headers, checksums, and parser plateaus without stopping active fuzzers.
-              </p>
+      {selectedTargetId === null ? (
+        <GlassCard>
+          <div className="flex flex-col gap-3 p-3">
+            <div className="text-[12px] font-medium text-[var(--text-primary)]">
+              Select a target on the left rail or pick one below to synthesize seeds:
             </div>
-            {isReplay ? (
-              <StatusBadge tone="warn">Replay mode</StatusBadge>
-            ) : null}
+            {targets.length ? (
+              <div className="flex flex-wrap gap-2">
+                {targets.map((target) => (
+                  <button
+                    key={target.target_id}
+                    type="button"
+                    onClick={() => setSelectedTargetId(target.target_id)}
+                    className="rounded-full border border-[var(--border-subtle)] bg-[var(--surface-base)] px-2.5 py-1 text-[11px] text-[var(--text-secondary)] transition hover:border-[var(--accent-primary)] hover:text-[var(--text-primary)]"
+                  >
+                    {target.name ?? target.target_id}
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <EmptyState
+                icon={Target}
+                title="No targets available"
+                description="Register a target before synthesizing seeds."
+              />
+            )}
+          </div>
+        </GlassCard>
+      ) : (
+        <>
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-4">
+            {ENGINE_CARDS.map((card) => {
+              const Icon = card.icon;
+              const active = engine === card.id;
+              return (
+                <button
+                  key={card.id}
+                  type="button"
+                  onClick={() => setEngine(card.id)}
+                  className={`flex flex-col gap-1.5 rounded-lg border p-3 text-left transition ${
+                    active
+                      ? "border-[var(--accent-primary)] bg-[var(--surface-elevated)]"
+                      : "border-[var(--border-subtle)] bg-[var(--surface-base)] hover:border-[var(--border-strong)]"
+                  }`}
+                >
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <Icon className="h-4 w-4 text-[var(--accent-primary)]" />
+                      <span className="text-[12px] font-semibold text-[var(--text-primary)]">
+                        {card.name}
+                      </span>
+                    </div>
+                    {active ? (
+                      <CheckCircle2 className="h-3.5 w-3.5 text-[var(--accent-primary)]" />
+                    ) : null}
+                  </div>
+                  <TooltipHint helpKey={card.helpKey}>
+                    <span className="text-[10px] uppercase tracking-wide text-[var(--text-tertiary)]">
+                      {card.badge}
+                    </span>
+                  </TooltipHint>
+                  <span className="text-[11px] text-[var(--text-secondary)]">
+                    {card.description}
+                  </span>
+                </button>
+              );
+            })}
           </div>
 
-          <GlassCard
-            title="Step 1: Target and Optional Blocker Context"
-            subtitle="Pick the target to synthesize seeds for. Jumping from Coverage pre-fills the blocker."
-            helpKey="branch_magic"
-          >
-            <div className="flex flex-col gap-3">
-              <div className="flex flex-wrap items-end gap-3">
-                <label className="flex min-w-56 flex-1 flex-col gap-1">
-                  <span className="text-[11px] font-medium uppercase tracking-wide text-[var(--text-muted)]">
-                    Target
-                  </span>
-                  <select
-                    value={activeTargetId ?? ""}
-                    onChange={(event) => handleSelectTarget(event.target.value)}
-                    className="h-8 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-[12px] text-[var(--text-primary)] focus-visible:outline focus-visible:outline-1 focus-visible:outline-[var(--accent-primary)]"
-                  >
-                    {targets.length === 0 ? (
-                      <option value="">No targets available</option>
-                    ) : null}
-                    {targets.map((target) => (
-                      <option key={target.target_id} value={target.target_id}>
-                        {target.name ?? target.target_id}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                {activeTarget ? (
-                  <div className="flex items-center gap-2 text-[11px] text-[var(--text-muted)]">
-                    <Target size={13} strokeWidth={1.7} aria-hidden="true" />
-                    <span className="font-mono tabular-nums">{activeTarget.target_id}</span>
-                  </div>
-                ) : null}
-              </div>
-
-              {blockerChip ? (
-                <div className="flex items-center justify-between gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1.5">
-                  <div className="flex min-w-0 items-center gap-2">
-                    <AlertTriangle
-                      size={13}
-                      strokeWidth={1.7}
-                      aria-hidden="true"
-                      className="shrink-0 text-[var(--status-warn)]"
-                    />
-                    <span className="truncate font-mono text-[11px] text-[var(--text-primary)]">
-                      {blockerChip}
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={handleClearBlocker}
-                    className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[11px] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] focus-visible:outline focus-visible:outline-1 focus-visible:outline-[var(--accent-primary)]"
-                  >
-                    <X size={12} strokeWidth={1.8} aria-hidden="true" />
-                    Clear
-                  </button>
-                </div>
-              ) : null}
-
-              <div className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2">
-                <div className="flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-wide text-[var(--text-muted)]">
-                  <span>Server Recommendation</span>
-                  <TooltipHint
-                    content="The server inspects the target and suggests the engine most likely to break the current plateau."
-                    detail="Use the recommended engine unless you have a specific reason to pick another."
-                  />
-                </div>
-                {recommendationLoading ? (
-                  <div className="mt-1 flex items-center gap-1.5 text-[12px] text-[var(--text-secondary)]">
-                    <Loader2
-                      size={13}
-                      strokeWidth={1.8}
-                      aria-hidden="true"
-                      className="animate-spin"
-                    />
-                    Loading recommendation
-                  </div>
-                ) : recommendationError ? (
-                  <p className="mt-1 text-[12px] text-[var(--status-err)]">
-                    {recommendationError}
-                  </p>
-                ) : recommendation ? (
-                  <div className="mt-1 flex flex-col gap-1">
-                    <div className="flex items-center gap-2">
-                      <StatusBadge tone="info">
-                        {engineLabel(recommendation.recommended_engine)}
-                      </StatusBadge>
-                      {recommendation.reason ? (
-                        <span className="text-[12px] text-[var(--text-secondary)]">
-                          {recommendation.reason}
-                        </span>
-                      ) : null}
-                    </div>
-                  </div>
-                ) : (
-                  <p className="mt-1 text-[12px] text-[var(--text-muted)]">
-                    No recommendation available for this target.
-                  </p>
-                )}
-              </div>
-            </div>
-          </GlassCard>
-
-          <GlassCard
-            title="Step 2: Engine Selector"
-            subtitle="Choose one of the four synthesis engines. The recommended engine is marked."
-          >
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-4">
-              {ENGINE_CARDS.map((card) => {
-                const Icon = card.icon;
-                const selected = engine === card.id;
-                const recommended = recommendedEngine === card.id;
-                return (
-                  <button
-                    key={card.id}
-                    type="button"
-                    onClick={() => setEngine(card.id)}
-                    aria-pressed={selected}
-                    className={[
-                      "flex h-full flex-col gap-2 rounded-lg border p-3 text-left transition-colors focus-visible:outline focus-visible:outline-1 focus-visible:outline-[var(--accent-primary)]",
-                      selected
-                        ? "border-[var(--accent-primary)] bg-[var(--accent-primary-subtle)]"
-                        : "border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--text-muted)]",
-                    ].join(" ")}
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        <Icon
-                          size={15}
-                          strokeWidth={1.7}
-                          aria-hidden="true"
-                          className="shrink-0 text-[var(--text-secondary)]"
-                        />
-                        <span className="text-[13px] font-semibold leading-5 text-[var(--text-primary)]">
-                          {card.name}
-                        </span>
-                      </div>
-                      {recommended ? (
-                        <StatusBadge tone="info">Recommended</StatusBadge>
-                      ) : null}
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      <span className="font-mono text-[10px] uppercase tracking-wide text-[var(--text-muted)]">
-                        {card.badge}
-                      </span>
-                      <TooltipHint helpKey={card.helpKey} />
-                    </div>
-                    <p className="text-[11px] leading-4 text-[var(--text-secondary)]">
-                      {card.description}
-                    </p>
-                  </button>
-                );
-              })}
-            </div>
-          </GlassCard>
-
-          <GlassCard
-            title="Step 3: Engine Parameters"
-            subtitle="Tune seed count and, for LLM G2FUZZ, pick a BYOK provider and model."
-            helpKey="byok_providers"
-          >
-            <div className="flex flex-col gap-3">
-              <div className="flex flex-wrap items-end gap-3">
-                <label className="flex w-40 flex-col gap-1">
-                  <span className="text-[11px] font-medium uppercase tracking-wide text-[var(--text-muted)]">
-                    Max Seeds
-                  </span>
+          <GlassCard>
+            <div className="flex flex-col gap-4 p-3">
+              <div className="flex flex-wrap items-center gap-4">
+                <label className="flex items-center gap-2 text-[11px] text-[var(--text-secondary)]">
+                  <span>Max Seeds</span>
                   <input
                     type="number"
                     min={MIN_SEEDS}
                     max={MAX_SEEDS}
                     value={maxSeeds}
-                    onChange={(event) => {
-                      const parsed = Number(event.target.value);
-                      setMaxSeeds(clampSeeds(parsed));
-                    }}
-                    className="h-8 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 font-mono tabular-nums text-[12px] text-[var(--text-primary)] focus-visible:outline focus-visible:outline-1 focus-visible:outline-[var(--accent-primary)]"
+                    onChange={(event) =>
+                      setMaxSeeds(clampSeeds(Number(event.target.value)))
+                    }
+                    className="w-20 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-base)] px-2 py-1 font-mono text-[11px] text-[var(--text-primary)] outline-none"
                   />
-                  <span className="text-[10px] text-[var(--text-muted)]">
-                    Range {MIN_SEEDS} to {MAX_SEEDS}
-                  </span>
                 </label>
+                {recommendationLoading ? (
+                  <span className="inline-flex items-center gap-1 text-[11px] text-[var(--text-tertiary)]">
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                    Loading recommendation...
+                  </span>
+                ) : recommendation?.recommended_engine ? (
+                  <span className="text-[11px] text-[var(--text-tertiary)]">
+                    Recommended: {engineLabel(recommendation.recommended_engine)}
+                  </span>
+                ) : null}
               </div>
 
               {engine === "llm_g2fuzz" ? (
-                <div className="flex flex-col gap-3 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3">
-                  <div className="flex flex-wrap items-end gap-3">
-                    <label className="flex min-w-48 flex-1 flex-col gap-1">
-                      <span className="text-[11px] font-medium uppercase tracking-wide text-[var(--text-muted)]">
-                        BYOK Provider
-                      </span>
-                      <select
-                        value={providerId}
-                        onChange={(event) => setProviderId(event.target.value)}
-                        className="h-8 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 text-[12px] text-[var(--text-primary)] focus-visible:outline focus-visible:outline-1 focus-visible:outline-[var(--accent-primary)]"
-                      >
-                        {providers.length === 0 ? (
-                          <option value="">No providers configured</option>
-                        ) : null}
-                        {providers.map((provider) => (
-                          <option key={provider.id} value={provider.id}>
-                            {provider.label ?? provider.id}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    <label className="flex min-w-48 flex-1 flex-col gap-1">
-                      <span className="text-[11px] font-medium uppercase tracking-wide text-[var(--text-muted)]">
-                        Model ID
-                      </span>
-                      <input
-                        type="text"
-                        value={model}
-                        onChange={(event) => setModel(event.target.value)}
-                        placeholder="model-id"
-                        className="h-8 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 font-mono text-[12px] text-[var(--text-primary)] focus-visible:outline focus-visible:outline-1 focus-visible:outline-[var(--accent-primary)]"
-                      />
-                    </label>
+                <div className="flex flex-col gap-3 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-base)] p-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-[11px] font-medium text-[var(--text-secondary)]">
+                      BYOK Provider
+                    </span>
+                    <select
+                      value={providerId}
+                      onChange={(event) => setProviderId(event.target.value)}
+                      className="rounded-md border border-[var(--border-subtle)] bg-[var(--surface-base)] px-2 py-1 text-[11px] text-[var(--text-primary)] outline-none"
+                    >
+                      {providers.length === 0 ? (
+                        <option value="">No providers configured</option>
+                      ) : null}
+                      {providers.map((entry) => (
+                        <option key={entry.id} value={entry.id}>
+                          {entry.label ?? entry.id}
+                        </option>
+                      ))}
+                    </select>
                     <button
                       type="button"
                       onClick={() => setProvidersOpen(true)}
-                      className="inline-flex h-8 items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 text-[12px] text-[var(--text-secondary)] transition-colors hover:border-[var(--text-muted)] hover:text-[var(--text-primary)] focus-visible:outline focus-visible:outline-1 focus-visible:outline-[var(--accent-primary)]"
+                      className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] px-2 py-1 text-[11px] text-[var(--text-secondary)] transition hover:text-[var(--text-primary)]"
                     >
-                      <Settings2 size={13} strokeWidth={1.7} aria-hidden="true" />
-                      Manage BYOK Providers
+                      <Settings2 className="h-3 w-3" />
+                      Configure
                     </button>
                   </div>
+
+                  {providerId ? (
+                    <div className="flex flex-col gap-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-medium text-[var(--text-secondary)]">
+                          Model
+                        </span>
+                        <div className="flex items-center gap-2">
+                          {modelsLoading ? (
+                            <span className="text-[10px] text-[var(--text-tertiary)]">
+                              Fetching models...
+                            </span>
+                          ) : (
+                            <span className="rounded-full bg-[var(--surface-elevated)] px-2 py-0.5 text-[10px] tabular-nums text-[var(--text-tertiary)]">
+                              {models.length} models
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            aria-label="Refresh models"
+                            onClick={() => void loadModels(providerId, true)}
+                            disabled={modelsLoading}
+                            className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] px-1.5 py-1 text-[10px] text-[var(--text-secondary)] transition hover:text-[var(--text-primary)] disabled:opacity-40"
+                          >
+                            <RefreshCw
+                              className={`h-3 w-3 ${modelsLoading ? "animate-spin" : ""}`}
+                            />
+                          </button>
+                        </div>
+                      </div>
+
+                      <ModelCombobox
+                        models={models}
+                        value={model}
+                        onSelect={setModel}
+                        loading={modelsLoading}
+                        disabled={!providerId}
+                      />
+
+                      {modelsError ? (
+                        <div className="flex items-start gap-1.5 rounded-md border border-[var(--warning-border)] bg-[var(--warning-bg)] px-2 py-1.5 text-[10px] text-[var(--warning-text)]">
+                          <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />
+                          <span className="break-words">
+                            Provider unreachable: {modelsError}. You can still type a custom model ID.
+                          </span>
+                        </div>
+                      ) : null}
+
+                      {selectedProvider && !selectedProvider.configured ? (
+                        <div className="text-[10px] text-[var(--warning-text)]">
+                          Provider is not configured yet. Add credentials via Configure.
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : (
+                    <div className="text-[11px] text-[var(--text-tertiary)]">
+                      Configure a BYOK provider to use LLM G2FUZZ.
+                    </div>
+                  )}
                 </div>
               ) : null}
 
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => {
-                    void handleRun();
-                  }}
-                  disabled={runDisabled}
-                  className="inline-flex h-8 items-center gap-1.5 rounded-md bg-[var(--accent-primary)] px-3 text-[12px] font-medium text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline focus-visible:outline-1 focus-visible:outline-[var(--accent-primary)]"
+                  onClick={() => void handleRun()}
+                  disabled={running || isReplay || !activeTargetId}
+                  className="inline-flex items-center gap-1.5 rounded-md bg-[var(--accent-primary)] px-3 py-1.5 text-[12px] font-medium text-[var(--accent-contrast)] transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   {running ? (
-                    <Loader2
-                      size={13}
-                      strokeWidth={1.8}
-                      aria-hidden="true"
-                      className="animate-spin"
-                    />
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
                   ) : (
-                    <Play size={13} strokeWidth={1.8} aria-hidden="true" />
+                    <Play className="h-3.5 w-3.5" />
                   )}
-                  Run Seed Synthesis
+                  {running ? "Synthesizing..." : "Run Synthesis"}
                 </button>
                 {isReplay ? (
-                  <span className="text-[11px] text-[var(--text-muted)]">
-                    Synthesis is disabled in replay mode.
+                  <span className="text-[11px] text-[var(--text-tertiary)]">
+                    Replay mode: synthesis disabled.
                   </span>
-                ) : null}
-                {runError ? (
-                  <span className="text-[11px] text-[var(--status-err)]">{runError}</span>
                 ) : null}
               </div>
             </div>
           </GlassCard>
 
-          <GlassCard
-            title="Step 4: Progress, Seeds, and History"
-            subtitle="Live stage progress, generated seed preview, and recent synthesis jobs."
-          >
-            <div className="flex flex-col gap-4">
-              <div className="flex flex-col gap-2">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[11px] font-medium uppercase tracking-wide text-[var(--text-muted)]">
-                    Synthesis Progress
-                  </span>
-                  {stageMessage ? (
-                    <span className="truncate text-[11px] text-[var(--text-secondary)]">
-                      {stageMessage}
-                    </span>
-                  ) : null}
+          {effectiveError ? (
+            <div className="flex flex-col gap-2 rounded-md border border-[var(--error-border)] bg-[var(--error-bg)] p-3 text-[11px] text-[var(--error-text)]">
+              <div className="flex items-start gap-2">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                <div className="flex-1 break-words">
+                  <div className="font-semibold">Synthesis error</div>
+                  <div className="font-mono text-[10px] opacity-90">
+                    {effectiveError}
+                  </div>
                 </div>
-                <ol className="flex flex-wrap items-center gap-2">
-                  {STAGE_LABELS.map((label, index) => {
-                    const done = progressCompleted || index < stageIndex;
-                    const active = !progressCompleted && index === stageIndex;
-                    return (
-                      <li
-                        key={label}
-                        className="flex items-center gap-1.5"
-                        aria-current={active ? "step" : undefined}
-                      >
-                        <span
-                          className={[
-                            "inline-flex h-5 w-5 items-center justify-center rounded-full border text-[10px] font-mono tabular-nums",
-                            done
-                              ? "border-[var(--status-ok)] text-[var(--status-ok)]"
-                              : active
-                                ? "border-[var(--accent-primary)] text-[var(--accent-primary)]"
-                                : "border-[var(--border-subtle)] text-[var(--text-muted)]",
-                          ].join(" ")}
-                        >
-                          {done ? (
-                            <CheckCircle2 size={12} strokeWidth={1.8} aria-hidden="true" />
-                          ) : (
-                            index + 1
-                          )}
-                        </span>
-                        <span
-                          className={[
-                            "text-[11px]",
-                            done || active
-                              ? "text-[var(--text-primary)]"
-                              : "text-[var(--text-muted)]",
-                          ].join(" ")}
-                        >
-                          {label}
-                        </span>
-                        {index < STAGE_LABELS.length - 1 ? (
-                          <span
-                            aria-hidden="true"
-                            className="h-px w-4 bg-[var(--border-subtle)]"
-                          />
-                        ) : null}
-                      </li>
-                    );
-                  })}
-                </ol>
+                <button
+                  type="button"
+                  onClick={() => openDiagnosticsLogs()}
+                  className="inline-flex items-center gap-1 rounded-md border border-[var(--error-border)] px-2 py-1 text-[10px] font-medium text-[var(--error-text)] transition hover:opacity-80"
+                >
+                  <Terminal className="h-3 w-3" />
+                  Open Diagnostics Logs
+                </button>
               </div>
+            </div>
+          ) : null}
 
-              {activeRun ? (
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2">
-                  <div className="flex flex-wrap items-center gap-2 text-[12px] text-[var(--text-primary)]">
-                    <CheckCircle2
-                      size={14}
-                      strokeWidth={1.8}
-                      aria-hidden="true"
-                      className="text-[var(--status-ok)]"
-                    />
-                    <span className="font-mono tabular-nums">
-                      Corpus: {activeRun.corpus_before} to {activeRun.corpus_after} (+
-                      {activeRun.seeds_added} seeds)
+          <GlassCard>
+            <div className="flex flex-col gap-3 p-3">
+              <div className="text-[11px] font-semibold uppercase tracking-wide text-[var(--text-tertiary)]">
+                Synthesis Pipeline
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {STAGE_LABELS.map((label, index) => {
+                  const done = progressCompleted
+                    ? true
+                    : index < stageIndex;
+                  const current = !progressCompleted && index === stageIndex;
+                  return (
+                    <div
+                      key={label}
+                      className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] ${
+                        done
+                          ? "border-[var(--success-border)] text-[var(--success-text)]"
+                          : current
+                            ? "border-[var(--accent-primary)] text-[var(--accent-primary)]"
+                            : "border-[var(--border-subtle)] text-[var(--text-tertiary)]"
+                      }`}
+                    >
+                      {done ? (
+                        <Check className="h-2.5 w-2.5" />
+                      ) : current && running ? (
+                        <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                      ) : null}
+                      {label}
+                    </div>
+                  );
+                })}
+              </div>
+              {stageMessage ? (
+                <div className="text-[11px] text-[var(--text-secondary)]">
+                  {stageMessage}
+                </div>
+              ) : null}
+            </div>
+          </GlassCard>
+
+          {activeRun ? (
+            <GlassCard>
+              <div className="flex flex-col gap-3 p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Sparkles className="h-4 w-4 text-[var(--accent-primary)]" />
+                    <span className="text-[12px] font-semibold text-[var(--text-primary)]">
+                      Generated Seeds ({generatedSeeds.length})
                     </span>
                   </div>
                   <button
                     type="button"
                     onClick={handleInspectCorpus}
-                    className="inline-flex h-7 items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-[12px] text-[var(--text-primary)] transition-colors hover:border-[var(--text-muted)] focus-visible:outline focus-visible:outline-1 focus-visible:outline-[var(--accent-primary)]"
+                    className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] px-2 py-1 text-[11px] text-[var(--text-secondary)] transition hover:text-[var(--text-primary)]"
                   >
                     Inspect in Corpus
                   </button>
                 </div>
-              ) : null}
-
-              <div className="flex flex-col gap-2">
-                <span className="text-[11px] font-medium uppercase tracking-wide text-[var(--text-muted)]">
-                  Generated Seeds
-                </span>
-                {seeds.length === 0 ? (
-                  <EmptyState
-                    icon={<FileCode2 size={18} strokeWidth={1.7} aria-hidden="true" />}
-                    title="No seeds generated yet"
-                    description="Run a synthesis job to preview generated seeds here."
-                  />
-                ) : (
+                {generatedSeeds.length ? (
                   <DataTable
-                    data={seeds}
+                    data={generatedSeeds}
                     columns={seedColumns}
-                    getRowId={(row) => row.filename}
-                    maxHeight="320px"
+                  />
+                ) : (
+                  <EmptyState
+                    icon={FileCode2}
+                    title="No seeds generated"
+                    description="This run produced no seed previews."
                   />
                 )}
               </div>
+            </GlassCard>
+          ) : null}
 
-              <div className="flex flex-col gap-2">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[11px] font-medium uppercase tracking-wide text-[var(--text-muted)]">
-                    Recent Synthesis Jobs
+          <GlassCard>
+            <div className="flex flex-col gap-3 p-3">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <History className="h-4 w-4 text-[var(--accent-primary)]" />
+                  <span className="text-[12px] font-semibold text-[var(--text-primary)]">
+                    Synthesis History
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void loadHistory(activeTargetId);
-                    }}
-                    className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[11px] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] focus-visible:outline focus-visible:outline-1 focus-visible:outline-[var(--accent-primary)]"
-                  >
-                    <RefreshCw size={12} strokeWidth={1.8} aria-hidden="true" />
-                    Refresh
-                  </button>
                 </div>
-                {historyLoading ? (
-                  <div className="flex items-center gap-1.5 text-[12px] text-[var(--text-secondary)]">
-                    <Loader2
-                      size={13}
-                      strokeWidth={1.8}
-                      aria-hidden="true"
-                      className="animate-spin"
-                    />
-                    Loading history
-                  </div>
-                ) : historyError ? (
-                  <p className="text-[12px] text-[var(--status-err)]">{historyError}</p>
-                ) : history.length === 0 ? (
-                  <p className="text-[12px] text-[var(--text-muted)]">
-                    No synthesis jobs recorded for this target.
-                  </p>
-                ) : (
-                  <ul className="flex flex-col gap-1.5">
-                    {history.map((run) => (
-                      <li
-                        key={run.id}
-                        className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2"
-                      >
-                        <div className="flex flex-wrap items-center gap-2">
-                          <StatusBadge tone="info">
-                            {engineLabel(run.engine as SynthesisEngineId)}
-                          </StatusBadge>
-                          <span className="font-mono tabular-nums text-[11px] text-[var(--text-secondary)]">
-                            +{run.seeds_added} seeds
-                          </span>
-                          <span className="font-mono tabular-nums text-[11px] text-[var(--text-muted)]">
-                            {run.corpus_before} to {run.corpus_after}
-                          </span>
-                        </div>
-                        <span className="font-mono tabular-nums text-[11px] text-[var(--text-muted)]">
-                          {formatTimestamp(run.created_at_ms)}
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
-                )}
+                <button
+                  type="button"
+                  onClick={() => void loadHistory(activeTargetId)}
+                  disabled={historyLoading}
+                  className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] px-2 py-1 text-[11px] text-[var(--text-secondary)] transition hover:text-[var(--text-primary)] disabled:opacity-40"
+                >
+                  <RefreshCw
+                    className={`h-3 w-3 ${historyLoading ? "animate-spin" : ""}`}
+                  />
+                  Refresh
+                </button>
               </div>
+              {historyError ? (
+                <div className="text-[11px] text-[var(--error-text)]">
+                  {historyError}
+                </div>
+              ) : null}
+              {historyLoading && !history.length ? (
+                <div className="flex items-center gap-2 text-[11px] text-[var(--text-tertiary)]">
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                  Loading history...
+                </div>
+              ) : history.length ? (
+                <DataTable data={history} columns={historyColumns} />
+              ) : (
+                <EmptyState
+                  icon={History}
+                  title="No synthesis runs yet"
+                  description="Run synthesis to populate history for this target."
+                />
+              )}
             </div>
           </GlassCard>
-        </div>
-      </div>
+        </>
+      )}
 
       <ByokProvidersDialog
         open={providersOpen}
-        onOpenChange={(open) => {
-          setProvidersOpen(open);
-          if (!open) {
-            void loadProviders();
-          }
+        onOpenChange={(next) => {
+          setProvidersOpen(next);
+          if (!next) void loadProviders();
         }}
         providers={providers}
         onProvidersUpdated={loadProviders}

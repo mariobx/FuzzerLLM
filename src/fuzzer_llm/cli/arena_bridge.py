@@ -632,8 +632,8 @@ def _call_llm_for_seeds(
 ) -> list[bytes]:
     if not api_key:
         api_key = os.environ.get("ARENA_BYOK_API_KEY", "")
-    if not api_key:
-        return []
+    if not api_key and provider_protocol.lower() == "anthropic":
+        raise RuntimeError("Anthropic provider requires an API key")
 
     prompt = (
         "Propose up to 8 short hex or ASCII seed inputs that reach the described "
@@ -646,7 +646,7 @@ def _call_llm_for_seeds(
     protocol = provider_protocol.lower()
 
     if protocol == "anthropic":
-        url = f"{base}/v1/messages"
+        url = f"{base}/messages" if base.endswith("/v1") else f"{base}/v1/messages"
         body = {
             "model": provider_model,
             "max_tokens": 512,
@@ -658,24 +658,27 @@ def _call_llm_for_seeds(
             "anthropic-version": "2023-06-01",
         }
     else:
-        url = f"{base}/chat/completions"
+        url = (
+            f"{base}/chat/completions"
+            if base.endswith("/v1")
+            else f"{base}/v1/chat/completions"
+        )
         body = {
             "model": provider_model,
             "messages": [{"role": "user", "content": prompt}],
             "max_tokens": 512,
         }
-        headers = {
-            "content-type": "application/json",
-            "authorization": f"Bearer {api_key}",
-        }
+        headers = {"content-type": "application/json"}
+        if api_key:
+            headers["authorization"] = f"Bearer {api_key}"
 
     data = json.dumps(body).encode("utf-8")
     request = urllib.request.Request(url, data=data, headers=headers, method="POST")
     try:
         with urllib.request.urlopen(request, timeout=_LLM_TIMEOUT_SECS) as resp:
             raw = resp.read().decode("utf-8", errors="replace")
-    except (urllib.error.URLError, TimeoutError, OSError, ValueError):
-        return []
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+        raise RuntimeError(f"LLM endpoint error ({url}): {exc}") from exc
 
     try:
         parsed = json.loads(raw)
@@ -708,6 +711,14 @@ def _seed_synthesis(
     source_files = _collect_source_files(req.get("source_files"))
     corpus_dir = Path(str(req.get("corpus_dir", "")))
     blocker = req.get("blocker")
+    if blocker is None and (
+        req.get("blocker_file") or req.get("blocker_line") is not None or req.get("blocker_kind")
+    ):
+        blocker = {
+            "file": req.get("blocker_file"),
+            "line": req.get("blocker_line"),
+            "kind": req.get("blocker_kind"),
+        }
     max_seeds = max(1, min(64, int(req.get("max_seeds", 24))))
     dangerously = bool(
         req.get("dangerously_execute_created_code") or req.get("dangerously_execute")
@@ -824,8 +835,18 @@ def _seed_synthesis(
             or ""
         )
 
-        llm_seeds: list[bytes] = []
-        if provider_base_url and provider_model:
+        if not provider_base_url or not provider_model:
+            return {
+                "ok": False,
+                "error": "llm_g2fuzz requires a configured provider base URL and model",
+                "target_id": target_id,
+                "engine": engine,
+                "corpus_before": before_count,
+                "corpus_after": before_count,
+                "seeds_added": 0,
+                "seeds": [],
+            }
+        try:
             llm_seeds = _call_llm_for_seeds(
                 provider_base_url=provider_base_url,
                 provider_model=provider_model,
@@ -834,6 +855,17 @@ def _seed_synthesis(
                 blocker=blocker,
                 api_key=provider_api_key,
             )
+        except Exception as exc:
+            return {
+                "ok": False,
+                "error": str(exc),
+                "target_id": target_id,
+                "engine": engine,
+                "corpus_before": before_count,
+                "corpus_after": before_count,
+                "seeds_added": 0,
+                "seeds": [],
+            }
 
         if llm_seeds:
             for idx, payload in enumerate(llm_seeds[:_LLM_MAX_SEEDS]):
@@ -856,11 +888,16 @@ def _seed_synthesis(
                     max_seeds=max_seeds,
                 )
                 for seed in res.seeds:
+                    raw_payload = getattr(seed, "payload", None)
+                    if raw_payload is None and getattr(seed, "path", None):
+                        raw_payload = Path(seed.path).read_bytes()
+                    if raw_payload is None:
+                        continue
                     seed_records.append(
                         _write_seed(
                             corpus_dir,
                             "g2fuzz",
-                            seed.payload,
+                            raw_payload,
                             f"g2fuzz: {seed.filename}",
                         )
                     )

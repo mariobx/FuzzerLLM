@@ -7,109 +7,281 @@
   color-scheme: dark;
 
   /* Canvas and surfaces */
-  --bg-canvas: #000000;
-  --bg-void: #000000;
-  --bg-surface: #121214;
-  --bg-elevated: #18181b;
-  --bg-active: #242428;
-  --bg-code: #070709;
-  --glass-bg: rgba(18, 18, 22, 0.68);
-  --glass-elevated: rgba(24, 24, 29, 0.78);
-  --glass-specular: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  --bg-canvas: #040406;
+  --bg-void: #020203;
+  --bg-surface: rgba(11, 11, 15, 0.56);
+  --bg-elevated: rgba(16, 16, 22, 0.72);
+  --bg-active: rgba(255, 255, 255, 0.11);
+  --bg-code: rgba(5, 5, 8, 0.82);
 
-  /* Borders and text */
-  --border-subtle: rgba(255, 255, 255, 0.09);
-  --border-default: rgba(255, 255, 255, 0.14);
-  --border-strong: rgba(255, 255, 255, 0.24);
-  --text-primary: #f5f5f7;
-  --text-secondary: #a1a1aa;
-  --text-muted: #71717a;
+  /* rust-glass smoked glass surfaces */
+  --glass-bg: rgba(10, 10, 14, 0.44);
+  --glass-card-bg: rgba(12, 12, 17, 0.52);
+  --glass-elevated: rgba(15, 15, 21, 0.76);
+  --glass-pill: rgba(255, 255, 255, 0.08);
+  --glass-blur: 26px;
+  --glass-saturate: 175%;
+  --glass-specular: inset 0 1px 0 rgba(255, 255, 255, 0.22), inset 0 -1px 0 rgba(255, 255, 255, 0.05);
+  --glass-shadow: 0 14px 36px rgba(0, 0, 0, 0.62), 0 0 0 1px rgba(0, 0, 0, 0.74);
 
-  /* Primary accent */
-  --accent-primary: #e11d48;
-  --accent-primary-hover: #f43f5e;
-  --accent-primary-subtle: rgba(225, 29, 72, 0.14);
-  --border-accent: rgba(225, 29, 72, 0.42);
+  /* Backdrop ambient depth tokens (refracted light behind frosted cards) */
+  --backdrop-glow-primary: radial-gradient(62% 52% at 14% 18%, rgba(190, 18, 60, 0.22) 0%, rgba(120, 12, 42, 0.07) 48%, transparent 100%);
+  --backdrop-glow-secondary: radial-gradient(58% 48% at 86% 80%, rgba(159, 18, 57, 0.16) 0%, rgba(45, 55, 85, 0.08) 52%, transparent 100%);
+  --backdrop-ribbon-a: rgba(185, 28, 68, 0.16);
+  --backdrop-ribbon-b: rgba(148, 163, 184, 0.09);
+  --backdrop-ribbon-specular: rgba(255, 255, 255, 0.13);
 
-  /* Status and data visualization */
-  --status-ok: #30d158;
-  --status-warn: #ff9f0a;
-  --status-err: #ff453a;
-  --status-info: #38bdf8;
-  --status-idle: #52525b;
-  --chart-cov: #30d158;
-  --chart-execs: #38bdf8;
-  --chart-corpus: #818cf8;
-  --chart-feat: #818cf8;
-  --chart-warn: #ff9f0a;
-  --chart-crash: #ff453a;
-  --chart-grid: rgba(255, 255, 255, 0.06);
+  /* Borders and crisp text */
+  --border-subtle: rgba(255, 255, 255, 0.10);
+  --border-default: rgba(255, 255, 255, 0.16);
+  --border-strong: rgba(255, 255, 255, 0.28);
+  --text-primary: rgba(245, 245, 248, 0.96);
+  --text-secondary: rgba(186, 186, 198, 0.78);
+  --text-muted: rgba(140, 140, 156, 0.62);
+
+  /* Primary crimson accent */
+  --accent-primary: #dc2646;
+  --accent-primary-hover: #e11d48;
+  --accent-primary-subtle: rgba(220, 38, 70, 0.18);
+  --border-accent: rgba(225, 29, 72, 0.44);
+
+  /* Status and data visualization (calmer, desaturated) */
+  --status-ok: #34d399;
+  --status-warn: #eab308;
+  --status-err: #f87171;
+  --status-info: #60a5fa;
+  --status-idle: #64748b;
+  --chart-cov: #34d399;
+  --chart-execs: #60a5fa;
+  --chart-corpus: #a78bfa;
+  --chart-feat: #a78bfa;
+  --chart-warn: #eab308;
+  --chart-crash: #f87171;
+  --chart-grid: rgba(255, 255, 255, 0.055);
 }
 
-[data-surface="glass"] {
-  --glass-bg: rgba(18, 18, 22, 0.68);
-  --glass-elevated: rgba(24, 24, 29, 0.78);
-  --glass-specular: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+/* Calmer glass tokens (no OLED solid mode) */
+[data-surface="glass"], :root {
+  --surface-base: var(--bg-canvas);
+  --surface-elevated: rgba(14, 14, 22, 0.92);
+  --surface-hover: var(--bg-active);
+  --surface-border: var(--border-default);
+  --bg-surface-elevated: rgba(16, 16, 26, 0.88);
+  --bg-surface-hover: var(--bg-active);
+  --accent: var(--accent-primary);
+  --accent-soft: var(--accent-primary-subtle);
+  --status-danger: var(--status-err);
+  --error-bg: rgba(239, 68, 68, 0.14);
+  --error-border: rgba(239, 68, 68, 0.36);
+  --error-text: var(--status-err);
+  --warning-bg: rgba(245, 158, 11, 0.14);
+  --warning-border: rgba(245, 158, 11, 0.36);
+  --warning-text: var(--status-warn);
+
+  /* glass specific overrides if in glass mode */
+  --glass-bg: rgba(10, 10, 14, 0.44);
+  --glass-elevated: rgba(15, 15, 21, 0.76);
+  --glass-specular: inset 0 1px 0 rgba(255, 255, 255, 0.22), inset 0 -1px 0 rgba(255, 255, 255, 0.05);
+  --glass-shadow: 0 14px 36px rgba(0, 0, 0, 0.62), 0 0 0 1px rgba(0, 0, 0, 0.74);
 }
 
-[data-surface="oled"] {
-  --glass-bg: #121214;
-  --glass-elevated: #18181b;
-  --glass-specular: none;
+/* Core application shell layout & floating glass classes */
+.arena-app {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  width: 100vw;
+  overflow: hidden;
+  background: transparent;
+  color: var(--text-primary);
 }
+
+.arena-body {
+  display: flex;
+  flex: 1 1 0%;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.arena-main {
+  flex: 1 1 0%;
+  min-height: 0;
+  min-width: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 16px;
+}
+
+.arena-glass-floating {
+  background: rgba(11, 11, 17, 0.78);
+  backdrop-filter: blur(22px) saturate(1.45);
+  -webkit-backdrop-filter: blur(22px) saturate(1.45);
+  border: 1px solid rgba(255, 255, 255, 0.085);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.07),
+    0 12px 36px rgba(0, 0, 0, 0.62);
+}
+
+.arena-glass-thick {
+  background: rgba(13, 13, 21, 0.84);
+  backdrop-filter: blur(26px) saturate(1.5);
+  -webkit-backdrop-filter: blur(26px) saturate(1.5);
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.09),
+    0 16px 44px rgba(0, 0, 0, 0.68);
+}
+
+/* --- Accent presets (crimson default, blue, amber) --- */
 
 [data-accent="crimson"] {
-  --accent-primary: #e11d48;
-  --accent-primary-hover: #f43f5e;
-  --accent-primary-subtle: rgba(225, 29, 72, 0.14);
-  --border-accent: rgba(225, 29, 72, 0.42);
-}
-
-[data-accent="oled"] {
-  --accent-primary: #f5f5f7;
-  --accent-primary-hover: #ffffff;
-  --accent-primary-subtle: rgba(255, 255, 255, 0.10);
-  --border-accent: rgba(255, 255, 255, 0.28);
+  --accent-primary: #dc2646;
+  --accent-primary-hover: #e11d48;
+  --accent-primary-subtle: rgba(220, 38, 70, 0.18);
+  --border-accent: rgba(225, 29, 72, 0.44);
 }
 
 [data-accent="blue"] {
-  --accent-primary: #0a84ff;
-  --accent-primary-hover: #409cff;
-  --accent-primary-subtle: rgba(10, 132, 255, 0.15);
-  --border-accent: rgba(10, 132, 255, 0.42);
+  --accent-primary: #3b82f6;
+  --accent-primary-hover: #60a5fa;
+  --accent-primary-subtle: rgba(59, 130, 246, 0.18);
+  --border-accent: rgba(96, 165, 250, 0.44);
 }
 
 [data-accent="amber"] {
-  --accent-primary: #ff9f0a;
-  --accent-primary-hover: #ffb340;
-  --accent-primary-subtle: rgba(255, 159, 10, 0.15);
-  --border-accent: rgba(255, 159, 10, 0.42);
+  --accent-primary: #d97706;
+  --accent-primary-hover: #f59e0b;
+  --accent-primary-subtle: rgba(217, 119, 6, 0.18);
+  --border-accent: rgba(245, 158, 11, 0.44);
 }
 
-/* Align Radix Themes with the Pure OLED canvas. */
+/* Radix Themes transparent so LiquidGlassBackdrop shines behind frosted cards */
 .radix-themes {
-  --color-background: var(--bg-canvas);
-  background: var(--bg-canvas);
+  --color-background: transparent;
+  background: transparent;
+  background-color: transparent;
+}
+
+html,
+body {
   background-color: var(--bg-canvas);
 }
 
-/* Shared glass and solid surfaces */
-.arena-surface {
+/* --- Authentic rust-glass frosted classes --- */
+
+.arena-surface,
+.arena-glass {
+  position: relative;
+  background: var(--glass-card-bg);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  border: 1px solid var(--border-subtle);
+  box-shadow: var(--glass-specular), var(--glass-shadow);
+}
+
+.arena-surface::before,
+.arena-glass::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1px;
+  background: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.30) 0%,
+    rgba(255, 255, 255, 0.08) 28%,
+    rgba(255, 255, 255, 0.02) 66%,
+    rgba(255, 255, 255, 0.14) 100%
+  );
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  pointer-events: none;
+}
+
+/* Floating bar / capsule: more translucent with stronger blur & specular rim */
+.arena-surface-floating {
+  position: relative;
   background: var(--glass-bg);
+  -webkit-backdrop-filter: blur(30px) saturate(185%);
+  backdrop-filter: blur(30px) saturate(185%);
+  border: 1px solid var(--border-subtle);
+  box-shadow: var(--glass-specular), var(--glass-shadow);
+}
+
+.arena-surface-floating::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1px;
+  background: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.30) 0%,
+    rgba(255, 255, 255, 0.08) 28%,
+    rgba(255, 255, 255, 0.02) 66%,
+    rgba(255, 255, 255, 0.14) 100%
+  );
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  pointer-events: none;
+}
+
+/* Elevated surfaces (modals, dialogs, popovers, dropdowns): ultra-readable crisp rim */
+.arena-surface-elevated {
+  position: relative;
+  background: var(--glass-elevated);
+  -webkit-backdrop-filter: blur(32px) saturate(180%);
+  backdrop-filter: blur(32px) saturate(180%);
+  border: 1px solid var(--border-default);
+  box-shadow: var(--glass-specular), var(--glass-shadow);
+}
+
+.arena-surface-elevated::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1px;
+  background: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.30) 0%,
+    rgba(255, 255, 255, 0.08) 28%,
+    rgba(255, 255, 255, 0.02) 66%,
+    rgba(255, 255, 255, 0.14) 100%
+  );
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  pointer-events: none;
+}
+
+/* Frosted pill */
+.arena-glass-pill {
+  background: var(--glass-pill);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
   border: 1px solid var(--border-subtle);
   box-shadow: var(--glass-specular);
 }
 
-[data-surface="glass"] .arena-surface,
-.arena-surface[data-surface="glass"] {
-  -webkit-backdrop-filter: blur(18px) saturate(145%);
-  backdrop-filter: blur(18px) saturate(145%);
-}
-
-.arena-surface-elevated {
-  background: var(--glass-elevated);
-  border: 1px solid var(--border-default);
-  box-shadow: var(--glass-specular);
+/* Compact smoked-glass Radix tooltip (fixes oversized black hover boxes) */
+.rt-TooltipContent {
+  max-width: 230px !important;
+  padding: 6px 10px !important;
+  font-size: 11px !important;
+  line-height: 1.38 !important;
+  background: rgba(12, 12, 18, 0.84) !important;
+  -webkit-backdrop-filter: blur(20px) saturate(165%) !important;
+  backdrop-filter: blur(20px) saturate(165%) !important;
+  border: 1px solid rgba(255, 255, 255, 0.16) !important;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.18) !important;
+  color: var(--text-primary) !important;
+  border-radius: 10px !important;
 }
 
 .font-mono-num {

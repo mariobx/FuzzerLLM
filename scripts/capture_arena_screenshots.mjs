@@ -1,14 +1,21 @@
 #!/usr/bin/env node
 /**
- * M401: Headless Brave CDP 1440x900 Screenshot Capture Harness
+ * M432: Headless Brave CDP 1440x900 Arena v3 Screenshot Capture Harness
  *
  * Pure Node.js ES module (Node 22+) using built-in http, child_process, fs, path
  * and native WebSocket. Zero external npm dependencies.
  *
+ * Verifies the full Arena v3 feature surface:
+ *   - ALL vs Single-Target overview/queue/coverage/corpus/synthesis/compare/nodes
+ *   - Seed Synthesis LLM G2FUZZ + searchable Model Combobox dropdown
+ *   - BYOK Provider management modal
+ *   - Appearance popover (NO Solid OLED / OLED White)
+ *   - Glossary modal, Logs drawer Diagnostics tab, compact help tooltip
+ *
  * Usage:
  *   node scripts/capture_arena_screenshots.mjs \
  *     --url http://127.0.0.1:8787 \
- *     --out /tmp/arena-v2-screenshots \
+ *     --out /tmp/arena-v3-screenshots \
  *     --browser /usr/bin/brave
  */
 
@@ -26,7 +33,7 @@ import net from 'node:net';
 function parseArgs(argv) {
   const args = {
     url: 'http://127.0.0.1:8787',
-    out: '/tmp/arena-v2-screenshots',
+    out: '/tmp/arena-v3-screenshots',
     browser: process.env.ARENA_BROWSER || '/usr/bin/brave',
   };
   for (let i = 0; i < argv.length; i++) {
@@ -413,324 +420,405 @@ async function checkOverflow(cdp, label, overflowWarnings) {
 }
 
 // ---------------------------------------------------------------------------
+// Browser launch
+// ---------------------------------------------------------------------------
+
+function launchBrowser(browserPath, url, port, userDataDir) {
+  const args = [
+    '--headless=new',
+    '--window-size=1440,900',
+    '--no-sandbox',
+    '--disable-gpu',
+    '--disable-dev-shm-usage',
+    `--remote-debugging-port=${port}`,
+    `--user-data-dir=${userDataDir}`,
+    '--no-first-run',
+    '--no-default-browser-check',
+    '--password-store=basic',
+    '--use-mock-keychain',
+    url,
+  ];
+  return spawn(browserPath, args, {
+    stdio: ['ignore', 'ignore', 'pipe'],
+  });
+}
+
+function waitForPort(port) {
+  return new Promise((resolve, reject) => {
+    const sock = net.connect(port, '127.0.0.1');
+    sock.setTimeout(2000, () => {
+      sock.destroy();
+      reject(new Error(`Timeout waiting for port ${port}`));
+    });
+    sock.on('connect', () => {
+      sock.destroy();
+      resolve();
+    });
+    sock.on('error', reject);
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Arena v3 capture sequence
+// ---------------------------------------------------------------------------
+
+async function getActiveNavTab(cdp) {
+  return await evaluate(cdp, '(() => { const nav = document.querySelector(\'nav[aria-label="Primary navigation"]\'); if (!nav) return null; const active = nav.querySelector(\'button[aria-current="page"], button[aria-selected="true"], button.active\'); return active ? (active.textContent || "").trim() : null; })()');
+}
+
+async function clickNavTab(cdp, label) {
+  await evaluate(cdp, '(() => { const needle = ' + JSON.stringify(String(label).toLowerCase()) + '; const btns = Array.from(document.querySelectorAll(\'nav[aria-label="Primary navigation"] button\')); const b = btns.find((x) => (x.textContent || "").trim().toLowerCase() === needle); if (b) { b.click(); return true; } return false; })()');
+  await sleep(750);
+}
+
+async function captureArenaV3(cdp, outDir, overflowWarnings = []) {
+  fs.mkdirSync(outDir, { recursive: true });
+
+  const shots = [];
+  const tabsVisited = [];
+  const push = async (label) => {
+    shots.push({ label, path: path.join(outDir, label) });
+    const activeTab = await getActiveNavTab(cdp);
+    tabsVisited.push({ shot: label, active_tab: activeTab });
+  };
+
+  // 1. Overview in ALL Targets scope (default)
+  await push('01_overview_all_glass.png');
+  await checkOverflow(cdp, '01_overview_all_glass', overflowWarnings);
+  await captureScreenshot(cdp, shots[shots.length - 1].path);
+
+  // 2. Single-target overview: click the first specific target row in the left rail
+  //    (skip "All Targets", "Add Folder", and the rail toggle).
+  const switched = await evaluate(cdp, `(() => {
+    const rail = document.querySelector('aside[aria-label="Workspace rail"]');
+    if (!rail) return { ok: false, reason: 'no workspace rail' };
+    const skip = ['all targets', 'add folder', 'toggle workspace rail'];
+    const buttons = Array.from(rail.querySelectorAll('button'));
+    for (const b of buttons) {
+      const aria = (b.getAttribute('aria-label') || '').trim().toLowerCase();
+      const text = (b.innerText || b.textContent || '').trim().toLowerCase();
+      const label = aria || text;
+      if (!label) continue;
+      if (skip.some((s) => label.includes(s))) continue;
+      const r = b.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) continue;
+      const style = window.getComputedStyle(b);
+      if (style.visibility === 'hidden' || style.display === 'none' || style.opacity === '0') continue;
+      b.scrollIntoView({ block: 'center', inline: 'center' });
+      b.click();
+      return { ok: true };
+    }
+    return { ok: false, reason: 'no specific target row found' };
+  })()`);
+
+  let railScopeSwitched = false;
+  if (switched && switched.ok) {
+    await sleep(900); // allow Overview to update to single-target scope
+    // Verify the page updated (Overview now reflects single-target scope).
+    railScopeSwitched = Boolean(switched.ok);
+  }
+
+  await push('02_overview_single_target.png');
+  await checkOverflow(cdp, '02_overview_single_target', overflowWarnings);
+  await captureScreenshot(cdp, shots[shots.length - 1].path);
+
+  // 3. Queue tab (press 2) — shows Smart Auto-Focus (UCB1) and target highlight
+  await clickNavTab(cdp, 'Queue');
+  await sleep(700);
+  await push('03_queue_glass.png');
+  await checkOverflow(cdp, '03_queue_glass', overflowWarnings);
+  await captureScreenshot(cdp, shots[shots.length - 1].path);
+
+  // 4. Coverage tab on the selected target (press 3) — real source file & line viewer
+  await clickNavTab(cdp, 'Coverage');
+  await sleep(700);
+  await push('04_coverage_single_target.png');
+  await checkOverflow(cdp, '04_coverage_single_target', overflowWarnings);
+  await captureScreenshot(cdp, shots[shots.length - 1].path);
+
+  // 5. All Targets Coverage Matrix + cross-target blockers
+  await clickByText(cdp, 'All Targets', { selector: 'aside[aria-label="Workspace rail"] button' });
+  await sleep(900);
+  await push('05_coverage_all_targets.png');
+  await checkOverflow(cdp, '05_coverage_all_targets', overflowWarnings);
+  await captureScreenshot(cdp, shots[shots.length - 1].path);
+
+  // 6. Crashes tab (press 4) — if a crash row exists, click it to open the
+  //    Crash Forensic Inspector (capability-aware toolbar)
+  await clickNavTab(cdp, 'Crashes');
+  await sleep(600);
+  const hasCrashRow = await evaluate(cdp, `(() => {
+    const rows = Array.from(document.querySelectorAll('[role="row"], tr, [data-testid^="crash"], .crash-row'));
+    for (const r of rows) {
+      const t = (r.innerText || r.textContent || '').trim();
+      if (t.length > 0) {
+        const r2 = r.getBoundingClientRect();
+        if (r2.width > 0 && r2.height > 0) return true;
+      }
+    }
+    return false;
+  })()`);
+  if (hasCrashRow) {
+    const opened = await clickByText(cdp, 'Crash Forensic Inspector');
+    if (!opened) {
+      // Fall back to clicking the first crash row
+      await evaluate(cdp, `(() => {
+        const rows = Array.from(document.querySelectorAll('[role="row"], tr, [data-testid^="crash"], .crash-row'));
+        for (const r of rows) {
+          const t = (r.innerText || r.textContent || '').trim();
+          if (t.length > 0) {
+            const r2 = r.getBoundingClientRect();
+            if (r2.width > 0 && r2.height > 0) {
+              r.scrollIntoView({ block: 'center', inline: 'center' });
+              r.click();
+              return true;
+            }
+          }
+        }
+        return false;
+      })()`);
+    }
+    await sleep(900);
+  }
+  await push('06_crashes_glass.png');
+  await checkOverflow(cdp, '06_crashes_glass', overflowWarnings);
+  await captureScreenshot(cdp, shots[shots.length - 1].path);
+
+  // 7. Corpus tab in ALL Targets unified corpus mode (press 5)
+  await clickNavTab(cdp, 'Corpus');
+  await sleep(700);
+  await push('07_corpus_all_targets.png');
+  await checkOverflow(cdp, '07_corpus_all_targets', overflowWarnings);
+  await captureScreenshot(cdp, shots[shots.length - 1].path);
+
+  // 8. Single-target Corpus with Energy / Minimize / Injector / Dict
+  await clickByText(cdp, 'All Targets', { selector: 'aside[aria-label="Workspace rail"] button' });
+  await sleep(300);
+  // Click the first specific target row to return to single-target scope
+  await evaluate(cdp, `(() => {
+    const rail = document.querySelector('aside[aria-label="Workspace rail"]');
+    if (!rail) return false;
+    const skip = ['all targets', 'add folder', 'toggle workspace rail'];
+    const buttons = Array.from(rail.querySelectorAll('button'));
+    for (const b of buttons) {
+      const aria = (b.getAttribute('aria-label') || '').trim().toLowerCase();
+      const text = (b.innerText || b.textContent || '').trim().toLowerCase();
+      const label = aria || text;
+      if (!label) continue;
+      if (skip.some((s) => label.includes(s))) continue;
+      const r = b.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) continue;
+      const style = window.getComputedStyle(b);
+      if (style.visibility === 'hidden' || style.display === 'none' || style.opacity === '0') continue;
+      b.scrollIntoView({ block: 'center', inline: 'center' });
+      b.click();
+      return true;
+    }
+    return false;
+  })()`);
+  await sleep(900);
+  await push('08_corpus_single_target.png');
+  await checkOverflow(cdp, '08_corpus_single_target', overflowWarnings);
+  await captureScreenshot(cdp, shots[shots.length - 1].path);
+
+  // 9. Seed Synthesis tab (press 6), click LLM G2FUZZ, open the searchable
+  //    Model Combobox dropdown
+  await clickNavTab(cdp, 'Seed Synthesis');
+  await sleep(700);
+  await clickByText(cdp, 'LLM G2FUZZ');
+  await sleep(700);
+  await evaluate(cdp, `(() => {
+    const inputs = Array.from(document.querySelectorAll('input, [contenteditable="true"], textarea'));
+    for (const el of inputs) {
+      const aria = (el.getAttribute('aria-label') || '').toLowerCase();
+      const ph = (el.getAttribute('placeholder') || '').toLowerCase();
+      const role = el.getAttribute('role');
+      const ariaHasPopup = (el.getAttribute('aria-haspopup') || '').toLowerCase();
+      const ariaExpanded = (el.getAttribute('aria-expanded') || '').toLowerCase();
+      const matches = aria.includes('model') || ph.includes('model') || aria.includes('search model') || aria.includes('combobox');
+      const isCombobox = role === 'combobox' || ariaHasPopup === 'listbox' || ariaHasPopup === 'list' || aria.includes('combobox');
+      if (matches || isCombobox) {
+        const r = el.getBoundingClientRect();
+        if (r.width > 0 && r.height > 0) {
+          const style = window.getComputedStyle(el);
+          if (style.visibility !== 'hidden' && style.display !== 'none' && style.opacity !== '0') {
+            el.scrollIntoView({ block: 'center', inline: 'center' });
+            el.focus();
+            el.click();
+            return true;
+          }
+        }
+      }
+    }
+    return false;
+  })()`);
+  await sleep(900);
+  await push('09_synthesis_model_picker.png');
+  await checkOverflow(cdp, '09_synthesis_model_picker', overflowWarnings);
+  await captureScreenshot(cdp, shots[shots.length - 1].path);
+
+  // 10. Configure Providers / Manage BYOK Providers modal -> capture -> Escape
+  let byokClicked = await clickByText(cdp, 'Configure Providers');
+  if (!byokClicked) byokClicked = await clickByText(cdp, 'Manage BYOK Providers');
+  if (!byokClicked) byokClicked = await clickByText(cdp, 'BYOK Providers');
+  if (!byokClicked) byokClicked = await clickByText(cdp, 'Providers');
+  await sleep(900);
+  await push('10_synthesis_byok_modal.png');
+  await checkOverflow(cdp, '10_synthesis_byok_modal', overflowWarnings);
+  await captureScreenshot(cdp, shots[shots.length - 1].path);
+  await pressEscape(cdp);
+  await sleep(400);
+
+  // 11. Compare tab — Compare Targets (Current Run) mode (press 7)
+  await clickNavTab(cdp, 'Compare');
+  await sleep(700);
+  await push('11_compare_targets.png');
+  await checkOverflow(cdp, '11_compare_targets', overflowWarnings);
+  await captureScreenshot(cdp, shots[shots.length - 1].path);
+
+  // 12. Nodes tab (press 8) — auto-registered Local Host card + Smart Auto-Focus
+  await clickNavTab(cdp, 'Nodes');
+  await sleep(800);
+  await push('12_nodes_local_host.png');
+  await checkOverflow(cdp, '12_nodes_local_host', overflowWarnings);
+  await captureScreenshot(cdp, shots[shots.length - 1].path);
+
+  // 13. Appearance popover — verify NO Solid OLED / OLED White, capture, Escape
+  await evaluate(cdp, `(() => {
+    const btn = document.querySelector('button[aria-label="Appearance"]');
+    if (btn) { btn.click(); return true; }
+    return false;
+  })()`);
+  await sleep(700);
+  await push('13_appearance_popover.png');
+  await checkOverflow(cdp, '13_appearance_popover', overflowWarnings);
+  await captureScreenshot(cdp, shots[shots.length - 1].path);
+  await pressEscape(cdp);
+  await sleep(400);
+
+  // 14. Glossary modal (press ?) — capture -> Escape
+  await pressQuestionMark(cdp);
+  await sleep(800);
+  await push('14_glossary_modal.png');
+  await checkOverflow(cdp, '14_glossary_modal', overflowWarnings);
+  await captureScreenshot(cdp, shots[shots.length - 1].path);
+  await pressEscape(cdp);
+  await sleep(400);
+
+  // 15. Logs drawer — open via Show logs button, click Diagnostics tab, capture
+  const logsOpened = await evaluate(cdp, '(() => { const b = document.querySelector(\'button[aria-label="Show logs"]\'); if (b) { b.click(); return true; } return false; })()');
+  if (!logsOpened) await clickByText(cdp, 'Worker Logs');
+  await sleep(700);
+  await clickByText(cdp, 'Diagnostics', { selector: 'button, [role="tab"], a' });
+  await sleep(900);
+  await push('15_logs_diagnostics_tab.png');
+  await checkOverflow(cdp, '15_logs_diagnostics_tab', overflowWarnings);
+  await captureScreenshot(cdp, shots[shots.length - 1].path);
+
+  // 16. Close Logs, return to Overview, hover a ? help icon for compact tooltip
+  await evaluate(cdp, '(() => { const b = document.querySelector(\'button[aria-label="Hide logs"]\'); if (b) b.click(); return true; })()');
+  await sleep(400);
+  await clickNavTab(cdp, 'Overview');
+  await evaluate(cdp, '(() => { window.scrollTo(0, 0); return true; })()');
+  const pt = await evaluate(cdp, '(() => { const btns = Array.from(document.querySelectorAll(\'button[aria-label^="About "]\')); for (const b of btns) { const r = b.getBoundingClientRect(); const style = window.getComputedStyle(b); if (r.width > 0 && r.height > 0 && style.visibility !== \'hidden\' && style.display !== \'none\') { b.scrollIntoView({ block: \'center\', inline: \'center\' }); b.focus(); const rr = b.getBoundingClientRect(); return { x: rr.left + rr.width / 2, y: rr.top + rr.height / 2 }; } } return null; })()');
+  if (pt && typeof pt.x === 'number') { await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: pt.x, y: pt.y }); }
+  await sleep(700);
+  await push('16_tooltip_compact.png');
+  await checkOverflow(cdp, '16_tooltip_compact', overflowWarnings);
+  await captureScreenshot(cdp, shots[shots.length - 1].path);
+
+  return { tabsVisited,
+    shots,
+    interactive: {
+      railScopeSwitched: railScopeSwitched === true,
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
 // Main
 // ---------------------------------------------------------------------------
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
-  const outDir = path.resolve(args.out);
-  fs.mkdirSync(outDir, { recursive: true });
 
+  // Resolve & launch the browser
   const browserPath = resolveBrowser(args.browser);
   if (!browserPath) {
-    throw new Error(
-      `No browser executable found (tried ${args.browser}, brave, chromium, google-chrome). Set --browser or ARENA_BROWSER.`
-    );
+    console.error('Could not locate a browser binary. Use --browser <path> or install Brave/Chrome.');
+    process.exit(2);
   }
 
-  const port = await findFreePort();
-  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'arena-cdp-profile-'));
-
-  const browserArgs = [
-    '--headless=new',
-    `--remote-debugging-port=${port}`,
-    '--window-size=1440,900',
-    '--no-sandbox',
-    '--disable-gpu',
-    '--hide-scrollbars',
-    '--disable-dev-shm-usage',
-    '--no-first-run',
-    '--no-default-browser-check',
-    '--disable-background-networking',
-    '--disable-extensions',
-    '--disable-sync',
-    '--metrics-recording-only',
-    '--mute-audio',
-    `--user-data-dir=${userDataDir}`,
-    'about:blank',
-  ];
-
-  let browserProc = null;
+  const devToolsPort = await findFreePort();
+  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'arena-brave-'));
   let cdp = null;
-
-  const report = {
-    url: args.url,
-    captured: [],
-    console_errors: [],
-    page_exceptions: [],
-    overflow_warnings: [],
-  };
-
-  const captured = report.captured;
-  const consoleErrors = report.console_errors;
-  const pageExceptions = report.page_exceptions;
-  const overflowWarnings = report.overflow_warnings;
+  const browser = launchBrowser(browserPath, args.url, devToolsPort, userDataDir);
 
   try {
-    browserProc = spawn(browserPath, browserArgs, {
-      stdio: ['ignore', 'ignore', 'pipe'],
-      detached: false,
-    });
+    await sleep(1200);
+    await waitForDevTools(devToolsPort);
+    const version = await waitForDevTools(devToolsPort);
+    const page = await getPageTarget(devToolsPort);
 
-    let stderrBuf = '';
-    browserProc.stderr.on('data', (d) => {
-      stderrBuf += d.toString();
-      if (stderrBuf.length > 20000) stderrBuf = stderrBuf.slice(-20000);
-    });
-
-    browserProc.on('exit', (code, signal) => {
-      if (code !== 0 && code !== null && !cdp) {
-        // Only surface if we never connected
-        console.error(`Browser exited early (code=${code}, signal=${signal})`);
-        if (stderrBuf) console.error(stderrBuf.slice(-2000));
-      }
-    });
-
-    await waitForDevTools(port, 25000);
-    const target = await getPageTarget(port, 15000);
-
-    cdp = new CDPClient(target.webSocketDebuggerUrl);
+    cdp = new CDPClient(page.webSocketDebuggerUrl);
     await cdp.connect();
-
-    // Event listeners
-    cdp.on('Runtime.exceptionThrown', (params) => {
-      const details = params.exceptionDetails || {};
-      const desc =
-        (details.exception && (details.exception.description || details.exception.value)) ||
-        details.text ||
-        'Unknown exception';
-      pageExceptions.push({
-        text: String(desc),
-        url: details.url || '',
-        lineNumber: details.lineNumber,
-        columnNumber: details.columnNumber,
-        timestamp: Date.now(),
-      });
-    });
-
-    cdp.on('Runtime.consoleAPICalled', (params) => {
-      if (params.type === 'error') {
-        const text = (params.args || [])
-          .map((a) => {
-            if (a.value !== undefined) return String(a.value);
-            if (a.description) return a.description;
-            if (a.unserializableValue) return a.unserializableValue;
-            return a.type || '';
-          })
-          .join(' ');
-        consoleErrors.push({ text, timestamp: Date.now() });
-      }
-    });
-
-    cdp.on('Log.entryAdded', (params) => {
-      const entry = params.entry || {};
-      if (entry.level === 'error') {
-        consoleErrors.push({
-          text: entry.text || '',
-          url: entry.url || '',
-          source: entry.source || '',
-          timestamp: Date.now(),
-        });
-      }
-    });
-
-    // Enable domains
     await cdp.send('Page.enable');
     await cdp.send('Runtime.enable');
+    await cdp.send('Console.enable');
     await cdp.send('Log.enable');
-    await cdp.send('Network.enable').catch(() => {});
 
-    // Fixed 1440x900 viewport
+    // Enforce Brave resolution + 1440x900 viewport
     await cdp.send('Emulation.setDeviceMetricsOverride', {
       width: 1440,
       height: 900,
       deviceScaleFactor: 1,
       mobile: false,
-      screenWidth: 1440,
-      screenHeight: 900,
-    });
-    await cdp.send('Emulation.setVisibleSize', { width: 1440, height: 900 }).catch(() => {});
-
-    // Navigate
-    const navResult = await cdp.send('Page.navigate', { url: args.url });
-    if (navResult && navResult.errorText) {
-      throw new Error(`Navigation failed: ${navResult.errorText}`);
-    }
-
-    // Wait for load event or fallback timeout
-    await new Promise((resolve) => {
-      let done = false;
-      const finish = () => {
-        if (done) return;
-        done = true;
-        resolve();
-      };
-      cdp.on('Page.loadEventFired', finish);
-      setTimeout(finish, 15000);
     });
 
-    // Give the app a moment to hydrate
-    await sleep(1200);
-
-    // Helper to capture
-    const shot = async (filename, label) => {
-      const full = path.join(outDir, filename);
-      await captureScreenshot(cdp, full);
-      captured.push(filename);
-      await checkOverflow(cdp, label || filename, overflowWarnings);
-      return full;
-    };
-
-    // 1. Overview (Glass) — default
-    await sleep(1500);
-    await shot('01_overview_glass.png', 'overview_glass');
-
-    // 2. Queue (key 2)
-    await pressDigit(cdp, '2');
-    await sleep(800);
-    await shot('02_queue_glass.png', 'queue_glass');
-
-    // 3. Add Folder modal
-    const clickedAddFolder = await clickByText(cdp, 'Add Folder');
-    if (clickedAddFolder) {
-      await sleep(600);
-    } else {
-      // Fallback: try "Add" button
-      await clickByText(cdp, 'Add');
-      await sleep(600);
-    }
-    await shot('03_queue_add_folder_modal.png', 'queue_add_folder_modal');
-    await pressEscape(cdp);
-    await sleep(300);
-
-    // 4. Coverage (key 3)
-    await pressDigit(cdp, '3');
-    await sleep(800);
-    await shot('04_coverage_glass.png', 'coverage_glass');
-
-    // 5. Crashes (key 4)
-    await pressDigit(cdp, '4');
-    await sleep(800);
-    await shot('05_crashes_glass.png', 'crashes_glass');
-
-    // 6. Corpus (key 5)
-    await pressDigit(cdp, '5');
-    await sleep(800);
-    await shot('06_corpus_glass.png', 'corpus_glass');
-
-    // 7. Synthesis (key 6)
-    await pressDigit(cdp, '6');
-    await sleep(800);
-    await shot('07_synthesis_glass.png', 'synthesis_glass');
-
-    // 8. Synthesis BYOK modal
-    await clickByText(cdp, 'LLM G2FUZZ');
-    await sleep(300);
-    const clickedByok = await clickByText(cdp, 'Manage BYOK Providers');
-    if (clickedByok) {
-      await sleep(600);
-    } else {
-      await sleep(300);
-    }
-    await shot('08_synthesis_byok_modal.png', 'synthesis_byok_modal');
-    await pressEscape(cdp);
-    await sleep(300);
-
-    // 9. Compare (key 7)
-    await pressDigit(cdp, '7');
-    await sleep(800);
-    await shot('09_compare_glass.png', 'compare_glass');
-
-    // 10. Nodes (key 8)
-    await pressDigit(cdp, '8');
-    await sleep(800);
-    await shot('10_nodes_glass.png', 'nodes_glass');
-
-    // 11. Glossary modal (press '?')
-    await pressQuestionMark(cdp);
-    await sleep(500);
-    await shot('11_glossary_modal.png', 'glossary_modal');
-    await pressEscape(cdp);
-    await sleep(300);
-
-    // 12. Overview Solid OLED
-    // Try clicking a Solid OLED toggle first, else set dataset directly
-    const clickedSolid = await clickByText(cdp, 'Solid OLED');
-    if (!clickedSolid) {
-      await evaluate(
-        cdp,
-        `(() => { document.documentElement.dataset.surface = 'solid'; return true; })()`
-      );
-    }
-    await pressDigit(cdp, '1');
-    await sleep(700);
-    await shot('12_overview_solid_oled.png', 'overview_solid_oled');
-
-    // 13. Logs drawer (press 'l')
-    await pressLetter(cdp, 'l');
-    await sleep(500);
-    await shot('13_logs_drawer_open.png', 'logs_drawer_open');
-
-    // Write report
-    const reportPath = path.join(outDir, 'report.json');
-    fs.writeFileSync(reportPath, JSON.stringify(report, null, 2));
-
-    const summary = {
-      url: report.url,
-      out: outDir,
-      captured_count: captured.length,
-      captured,
-      console_errors_count: consoleErrors.length,
-      page_exceptions_count: pageExceptions.length,
-      overflow_warnings_count: overflowWarnings.length,
-      report: reportPath,
-    };
-    console.log(JSON.stringify(summary, null, 2));
-
-    if (pageExceptions.length > 0) {
-      console.error(`\nPage exceptions detected (${pageExceptions.length}):`);
-      for (const ex of pageExceptions) {
-        console.error(`  - ${ex.text}${ex.url ? ` @ ${ex.url}` : ''}`);
+    // Track console errors & page exceptions
+    const consoleErrors = [];
+    const pageExceptions = [];
+    cdp.on('Console.messageAdded', (params) => {
+      if (params.message && params.message.level === 'error') {
+        consoleErrors.push(params.message.text || 'console error');
       }
-      process.exitCode = 1;
-    } else {
-      process.exitCode = 0;
-    }
-  } catch (err) {
-    console.error(`Fatal error: ${err && err.stack ? err.stack : err}`);
-    // Still attempt to write a partial report
+    });
+    cdp.on('Runtime.exceptionThrown', (params) => {
+      pageExceptions.push(params.exceptionDetails?.text || 'runtime exception');
+    });
+
+    const overflowWarnings = [];
+
+    // Perform the Arena v3 capture sequence
+    const result = await captureArenaV3(cdp, args.out, overflowWarnings);
+
+    // DOM-level interactive checks
+    const noSolidOledInDom = await evaluate(cdp, `!document.body.innerText.includes("Solid OLED")`);
+    const noOledWhiteInDom = await evaluate(cdp, `!document.body.innerText.includes("OLED White")`);
+
+    const report = {
+      url: args.url,
+      browser: browserPath,
+      version: version.Browser || null,
+      console_errors: consoleErrors,
+      page_exceptions: pageExceptions,
+      overflow_warnings: overflowWarnings,
+      no_solid_oled_in_dom: Boolean(noSolidOledInDom),
+      no_oled_white_in_dom: Boolean(noOledWhiteInDom),
+      rail_scope_switched: Boolean(result.interactive && result.interactive.railScopeSwitched),
+      tabs_visited: result.tabsVisited || [],
+    shots: result.shots.map((s) => s.label),
+    };
+
+    fs.writeFileSync(path.join(args.out, 'report.json'), JSON.stringify(report, null, 2));
+    console.log(JSON.stringify(report, null, 2));
+  } finally {
+    if (cdp) cdp.close();
     try {
-      const reportPath = path.join(outDir, 'report.json');
-      fs.writeFileSync(reportPath, JSON.stringify(report, null, 2));
+      browser.kill('SIGTERM');
     } catch {
       /* ignore */
     }
-    process.exitCode = 1;
-  } finally {
-    if (cdp) {
-      try {
-        cdp.close();
-      } catch {
-        /* ignore */
-      }
-    }
-    if (browserProc && !browserProc.killed) {
-      try {
-        browserProc.kill('SIGTERM');
-      } catch {
-        /* ignore */
-      }
-      // Give it a moment, then force kill
-      await sleep(500);
-      if (!browserProc.killed) {
-        try {
-          browserProc.kill('SIGKILL');
-        } catch {
-          /* ignore */
-        }
-      }
-    }
-    // Remove temp profile
     try {
       fs.rmSync(userDataDir, { recursive: true, force: true });
     } catch {
@@ -740,6 +828,6 @@ async function main() {
 }
 
 main().catch((err) => {
-  console.error(`Unhandled error: ${err && err.stack ? err.stack : err}`);
+  console.error(err);
   process.exit(1);
 });

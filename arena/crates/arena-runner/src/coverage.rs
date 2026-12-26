@@ -532,43 +532,87 @@ pub async fn collect_target_coverage_in_bwrap(
     corpus_dir: &Path,
     limits: &SandboxLimits,
 ) -> Result<TargetCoverageReport, RunnerError> {
-    let empty_report = TargetCoverageReport {
-        target_id: target.id.clone(),
-        static_reachable_functions: target
-            .static_reachability
-            .as_ref()
-            .map(|sr| sr.reachable_functions)
-            .unwrap_or(0),
-        dynamically_hit_functions: 0,
-        total_covered_lines: 0,
-        total_executable_lines: 0,
-        line_coverage_pct: 0.0,
-        files: Vec::new(),
-        blockers: Vec::new(),
+    let static_blockers: Vec<StaticBlockerInput> = target
+        .static_blockers
+        .iter()
+        .map(|sb| StaticBlockerInput {
+            file: sb.file.clone(),
+            line: sb.line,
+            function_name: sb.function.clone(),
+            blocker_kind: sb.kind.clone(),
+            uncovered_descendants: sb.complexity,
+        })
+        .collect();
+    let static_reachable_fns = target
+        .static_reachability
+        .as_ref()
+        .map(|sr| sr.reachable_functions)
+        .unwrap_or(0);
+
+    let build_static_fallback = || -> TargetCoverageReport {
+        let raw_paths: Vec<PathBuf> = if !target.source_files.is_empty() {
+            target.source_files.clone()
+        } else if !target.harness_path.as_os_str().is_empty() {
+            vec![target.harness_path.clone()]
+        } else {
+            Vec::new()
+        };
+        let mut files: Vec<FileCoverageOverlay> = raw_paths
+            .into_iter()
+            .map(|f| FileCoverageOverlay {
+                file: f.to_string_lossy().to_string(),
+                covered_lines: 0,
+                executable_lines: 0,
+                coverage_pct: 0.0,
+                blocker_count: 0,
+                lines: Vec::new(),
+            })
+            .collect();
+        attach_source_lines(&mut files, source_root);
+        compute_blocker_overlay(&target.id, files, static_reachable_fns, &static_blockers)
     };
 
-    // Determine which coverage tool to use based on language
+    if target.language == Language::Python {
+        let mut py_files = crate::python_coverage::collect_python_coverage_in_bwrap(
+            target,
+            source_root,
+            corpus_dir,
+            limits,
+        )
+        .await;
+        if !py_files.is_empty() {
+            attach_source_lines(&mut py_files, source_root);
+            return Ok(compute_blocker_overlay(
+                &target.id,
+                py_files,
+                static_reachable_fns,
+                &static_blockers,
+            ));
+        }
+    }
+
     let (tool_name, is_llvm) = match target.language {
         Language::C | Language::Cpp | Language::Rust => ("llvm-cov", true),
         Language::Go => ("go", false),
         Language::Python => ("coverage", false),
-        _ => return Ok(empty_report),
+        _ => return Ok(build_static_fallback()),
     };
 
     // Check tool availability
     let _tool_path = match find_binary(tool_name) {
         Some(p) => p,
-        None => return Ok(empty_report),
+        None => return Ok(build_static_fallback()),
     };
 
     // For LLVM-based languages, also need llvm-profdata
     if is_llvm && find_binary("llvm-profdata").is_none() {
-        return Ok(empty_report);
+        return Ok(build_static_fallback());
     }
 
     // Build bwrap config
-    let work_dir = source_root.join(".arena_work");
-    let crash_dir = source_root.join(".arena_crashes");
+    let _cov_tmp = tempfile::tempdir()?;
+    let work_dir = _cov_tmp.path().join("work");
+    let crash_dir = _cov_tmp.path().join("crashes");
     let _ = std::fs::create_dir_all(&work_dir);
     let _ = std::fs::create_dir_all(&crash_dir);
 
@@ -608,22 +652,22 @@ pub async fn collect_target_coverage_in_bwrap(
                 "coverage json -o /work/coverage.json 2>/dev/null || true".to_string(),
             ]
         }
-        _ => return Ok(empty_report),
+        _ => return Ok(build_static_fallback()),
     };
 
     let bwrap_path = match crate::sandbox::check_bwrap_available() {
         Ok(p) => p,
-        Err(_) => return Ok(empty_report),
+        Err(_) => return Ok(build_static_fallback()),
     };
 
     let argv = match crate::sandbox::build_bwrap_argv(&cfg, &inner_argv) {
         Ok(a) => a,
-        Err(_) => return Ok(empty_report),
+        Err(_) => return Ok(build_static_fallback()),
     };
 
     let output = match Command::new(&bwrap_path).args(&argv).output() {
         Ok(o) => o,
-        Err(_) => return Ok(empty_report),
+        Err(_) => return Ok(build_static_fallback()),
     };
 
     let stdout = String::from_utf8_lossy(&output.stdout).to_string();

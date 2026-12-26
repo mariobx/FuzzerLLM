@@ -15,6 +15,7 @@ import {
   Search,
   ShieldAlert,
   Shrink,
+  Terminal,
   X,
 } from "lucide-react";
 
@@ -24,13 +25,17 @@ import {
   bisectCrash,
   crashDownloadUrl,
   fetchCrashAdvisory,
+  fetchCrashDetail,
+  fetchCrashHex,
   fetchCrashRootCause,
   fetchCrashSarif,
   fetchCrashes,
   minimizeCrash,
   replayCrash,
+  reportClientError,
   triageCrash,
 } from "../lib/api";
+import type { CrashCapabilities } from "../types/protocol";
 import { useWorkspace } from "../lib/workspaceContext";
 
 export interface CrashesViewProps {
@@ -109,7 +114,7 @@ const SOURCE_FRAME_RE =
   /([A-Za-z0-9_./-]+\.(?:c|cc|cpp|cxx|h|hh|hpp|py|rs|go|java|m|mm)):(\d{1,7})/;
 
 function normalizeCrashRecord(raw: unknown): CrashRecord {
-  const r = (raw ?? {}) as Record<string, unknown>;
+  const r = (raw ?? {}) as unknown as Record<string, unknown>;
   const culpritRaw = r.culprit ?? r.culprit_commit ?? null;
   const stackRaw = r.stack ?? r.stack_trace ?? null;
   const hexRaw = r.hex_bytes ?? r.payload_hex_preview ?? null;
@@ -170,7 +175,14 @@ function formatError(err: unknown): string {
   if (err instanceof Error) {
     return err.message;
   }
-  return String(err);
+  if (typeof err === "string") {
+    return err;
+  }
+  try {
+    return JSON.stringify(err);
+  } catch {
+    return String(err);
+  }
 }
 
 function downloadBlob(blob: Blob, filename: string): void {
@@ -196,6 +208,7 @@ interface ToolButtonProps {
   onClick: () => void;
   disabled: boolean;
   busy: boolean;
+  title?: string;
 }
 
 function ToolButton({
@@ -205,6 +218,7 @@ function ToolButton({
   onClick,
   disabled,
   busy,
+  title,
 }: ToolButtonProps) {
   return (
     <TooltipHint helpKey={helpKey}>
@@ -212,6 +226,7 @@ function ToolButton({
         type="button"
         onClick={onClick}
         disabled={disabled || busy}
+        title={title}
         className="flex items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent-primary)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:border-[var(--border-subtle)] disabled:hover:text-[var(--text-secondary)]"
       >
         {busy ? (
@@ -392,784 +407,963 @@ function StackTrace({ frames, targetId, onJump }: StackTraceProps) {
 }
 
 export function CrashesView({ isReplay }: CrashesViewProps) {
-  const { selectedTargetId, setSelectedTargetId, jumpToCoverage } = useWorkspace();
+  const {
+    selectedTargetId,
+    setSelectedTargetId,
+    jumpToCoverage,
+    openDiagnosticsLogs,
+  } = useWorkspace();
 
   const [crashes, setCrashes] = useState<CrashRecord[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [loadError, setLoadError] = useState<string | null>(null);
-
   const [severityFilter, setSeverityFilter] = useState<SeverityFilter>("ALL");
-  const [securityOnly, setSecurityOnly] = useState<boolean>(false);
   const [search, setSearch] = useState<string>("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
 
-  const [pendingAction, setPendingAction] = useState<string | null>(null);
+  const [detail, setDetail] = useState<CrashRecord | null>(null);
+  const [detailLoading, setDetailLoading] = useState<boolean>(false);
+  const [detailError, setDetailError] = useState<string | null>(null);
+  const [capabilities, setCapabilities] = useState<CrashCapabilities | null>(null);
+  const [detailBytes, setDetailBytes] = useState<number[]>([]);
+
   const [actionError, setActionError] = useState<string | null>(null);
+  const [isReplaying, setIsReplaying] = useState<boolean>(false);
   const [replayResult, setReplayResult] = useState<ReplayResult | null>(null);
+  const [isMinimizing, setIsMinimizing] = useState<boolean>(false);
   const [minimizeResult, setMinimizeResult] = useState<MinimizeResult | null>(null);
-  const [bisectState, setBisectState] = useState<BisectState>({
+  const [isTriaging, setIsTriaging] = useState<boolean>(false);
+  const [triageResult, setTriageResult] = useState<string | null>(null);
+  const [isRootCausing, setIsRootCausing] = useState<boolean>(false);
+  const [rootCause, setRootCause] = useState<RootCauseResult | null>(null);
+  const [isAdvisoryLoading, setIsAdvisoryLoading] = useState<boolean>(false);
+  const [advisory, setAdvisory] = useState<AdvisoryResult | null>(null);
+  const [bisect, setBisect] = useState<BisectState>({
     status: "idle",
     messages: [],
     culprit: null,
   });
-  const [rootCause, setRootCause] = useState<RootCauseResult | null>(null);
-  const [advisory, setAdvisory] = useState<AdvisoryResult | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
-  const bisectSocketRef = useRef<WebSocket | null>(null);
+  const detailRequestRef = useRef<number>(0);
+  const copyTimerRef = useRef<number | null>(null);
+
+  const isBusy = isReplaying || isMinimizing || isTriaging || isRootCausing;
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
   const loadCrashes = useCallback(async () => {
     setLoading(true);
+    setLoadError(null);
     try {
-      const rows = (await fetchCrashes()) as unknown;
-      const list = Array.isArray(rows) ? rows : [];
-      setCrashes(list.map((item) => normalizeCrashRecord(item)));
-      setLoadError(null);
+      const raw = await fetchCrashes();
+      const list = Array.isArray(raw) ? raw : [];
+      setCrashes(list.map(normalizeCrashRecord));
     } catch (err) {
-      setLoadError(formatError(err));
+      const message = formatError(err);
+      setLoadError(message);
+      try {
+        reportClientError("crashes_view_load", message);
+      } catch {
+        /* ignore reporting failures */
+      }
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [selectedTargetId]);
 
   useEffect(() => {
     void loadCrashes();
   }, [loadCrashes]);
 
+  const fetchCrashDetailForSelected = useCallback(
+    async (id: string) => {
+      const requestToken = detailRequestRef.current + 1;
+      detailRequestRef.current = requestToken;
+
+      setDetailLoading(true);
+      setDetailError(null);
+      setDetail(null);
+      setCapabilities(null);
+      setDetailBytes([]);
+      setReplayResult(null);
+      setMinimizeResult(null);
+      setTriageResult(null);
+      setRootCause(null);
+      setAdvisory(null);
+      setBisect({ status: "idle", messages: [], culprit: null });
+      setActionError(null);
+
+      try {
+        const rawDetail = await fetchCrashDetail(id);
+        if (detailRequestRef.current !== requestToken) {
+          return;
+        }
+        const normalized = normalizeCrashRecord(rawDetail);
+        setDetail(normalized);
+
+        const capsRaw = (rawDetail as { capabilities?: CrashCapabilities | null } | null)
+          ?.capabilities;
+        setCapabilities(capsRaw ?? null);
+
+        let bytes =
+          toByteArray(normalized.bytes) ?? [];
+        if (bytes.length === 0) {
+          bytes = toByteArray(normalized.hex_bytes);
+        }
+        if (bytes.length === 0) {
+          try {
+            const hexResponse = await fetchCrashHex(id);
+            if (detailRequestRef.current === requestToken) {
+              const hexRows =
+                (hexResponse as { hex_rows?: Array<{ bytes?: number[] }> })?.hex_rows ??
+                [];
+              const assembled: number[] = [];
+              for (const row of hexRows) {
+                if (Array.isArray(row?.bytes)) {
+                  for (const b of row.bytes) {
+                    if (typeof b === "number" && b >= 0 && b <= 255) {
+                      assembled.push(b);
+                    }
+                  }
+                }
+              }
+              bytes = assembled;
+            }
+          } catch (hexErr) {
+            // Non-fatal: the hex viewer will just render its empty state.
+            try {
+              reportClientError("crashes_view_hex", formatError(hexErr));
+            } catch {
+              /* ignore */
+            }
+          }
+        }
+        if (detailRequestRef.current === requestToken) {
+          setDetailBytes(bytes);
+        }
+      } catch (err) {
+        if (detailRequestRef.current !== requestToken) {
+          return;
+        }
+        const message = formatError(err);
+        setDetailError(message);
+        try {
+          reportClientError("crashes_view_detail", message);
+        } catch {
+          /* ignore */
+        }
+      } finally {
+        if (detailRequestRef.current === requestToken) {
+          setDetailLoading(false);
+        }
+      }
+    },
+    [],
+  );
+
   useEffect(() => {
-    return () => {
-      bisectSocketRef.current?.close();
-      bisectSocketRef.current = null;
-    };
-  }, []);
-
-  const deduped = useMemo(() => {
-    const bySignature = new Map<string, CrashRecord>();
-    for (const crash of crashes) {
-      const key = crash.signature || crash.id;
-      const existing = bySignature.get(key);
-      if (!existing || crash.count > existing.count) {
-        bySignature.set(key, crash);
-      }
+    if (selectedId) {
+      void fetchCrashDetailForSelected(selectedId);
+    } else {
+      detailRequestRef.current += 1;
+      setDetail(null);
+      setCapabilities(null);
+      setDetailBytes([]);
+      setDetailError(null);
+      setDetailLoading(false);
+      setReplayResult(null);
+      setMinimizeResult(null);
+      setTriageResult(null);
+      setRootCause(null);
+      setAdvisory(null);
+      setBisect({ status: "idle", messages: [], culprit: null });
+      setActionError(null);
     }
-    return Array.from(bySignature.values());
-  }, [crashes]);
+  }, [selectedId, fetchCrashDetailForSelected]);
 
-  const filtered = useMemo(() => {
-    const query = search.trim().toLowerCase();
-    return deduped.filter((crash) => {
-      if (
-        severityFilter !== "ALL" &&
-        (crash.severity ?? "unknown").toUpperCase() !== severityFilter
-      ) {
-        return false;
-      }
-      if (securityOnly && !crash.security_impact) {
+  const filteredCrashes = useMemo(() => {
+    const term = search.trim().toLowerCase();
+    return crashes.filter((crash) => {
+      if (severityFilter !== "ALL" && crash.severity.toUpperCase() !== severityFilter) {
         return false;
       }
       if (selectedTargetId && crash.target_id !== selectedTargetId) {
         return false;
       }
-      if (query.length > 0) {
-        const haystack = [
-          crash.signature,
-          crash.error_kind ?? "unknown",
-          crash.top_frame ?? "unknown",
-          crash.target_id,
-          crash.id,
-        ]
-          .join("\n")
-          .toLowerCase();
-        if (!haystack.includes(query)) {
+      if (term.length > 0) {
+        const hay = `${crash.signature} ${crash.id} ${crash.top_frame} ${crash.error_kind} ${crash.target_id}`.toLowerCase();
+        if (!hay.includes(term)) {
           return false;
         }
       }
       return true;
     });
-  }, [deduped, severityFilter, securityOnly, selectedTargetId, search]);
+  }, [crashes, severityFilter, search, selectedTargetId]);
 
-  useEffect(() => {
-    if (filtered.length === 0) {
-      if (selectedId !== null) {
-        setSelectedId(null);
+  const handleCopy = useCallback((key: string, text: string) => {
+    try {
+      void navigator.clipboard.writeText(text);
+      setCopiedKey(key);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
       }
-      return;
+      copyTimerRef.current = window.setTimeout(() => setCopiedKey(null), 1500);
+    } catch (err) {
+      setActionError(`Copy failed: ${formatError(err)}`);
     }
-    if (!filtered.some((crash) => crash.id === selectedId)) {
-      setSelectedId(filtered[0].id);
-    }
-  }, [filtered, selectedId]);
-
-  const selected = useMemo(
-    () => filtered.find((crash) => crash.id === selectedId) ?? null,
-    [filtered, selectedId],
-  );
-
-  useEffect(() => {
-    setActionError(null);
-    setReplayResult(null);
-    setMinimizeResult(null);
-    setBisectState({ status: "idle", messages: [], culprit: null });
-    setRootCause(null);
-    setAdvisory(null);
-  }, [selectedId]);
-
-  const copyText = useCallback((key: string, text: string) => {
-    void navigator.clipboard
-      .writeText(text)
-      .then(() => {
-        setCopiedKey(key);
-        window.setTimeout(() => {
-          setCopiedKey((current) => (current === key ? null : current));
-        }, 1600);
-      })
-      .catch(() => {
-        setCopiedKey(null);
-      });
   }, []);
 
-  const runAction = useCallback(
-    async (key: string, fn: () => Promise<void>) => {
-      if (!selected || pendingAction !== null) {
-        return;
-      }
-      setPendingAction(key);
-      setActionError(null);
+  const handleReplay = useCallback(async () => {
+    if (!selectedId || isBusy) return;
+    setIsReplaying(true);
+    setActionError(null);
+    setReplayResult(null);
+    try {
+      const raw = await replayCrash(selectedId);
+      const r = (raw ?? {}) as unknown as Record<string, unknown>;
+      setReplayResult({
+        reproduced: Number(r.reproduced ?? 0),
+        runs: Number(r.runs ?? r.total ?? 0),
+        reliability_pct: Number(
+          r.reliability_pct ?? r.reproducibility_pct ?? 0,
+        ),
+      });
+    } catch (err) {
+      setActionError(formatError(err));
       try {
-        await fn();
-      } catch (err) {
-        setActionError(formatError(err));
-      } finally {
-        setPendingAction(null);
+        reportClientError("crashes_view_replay", formatError(err));
+      } catch {
+        /* ignore */
       }
-    },
-    [selected, pendingAction],
-  );
-
-  const handleReplay = useCallback(() => {
-    if (!selected) {
-      return;
+    } finally {
+      setIsReplaying(false);
     }
-    void runAction("replay", async () => {
-      const result = (await replayCrash(selected.id, 5)) as unknown as ReplayResult;
-      setReplayResult(result);
-    });
-  }, [selected, runAction]);
+  }, [selectedId, isBusy]);
 
-  const handleMinimize = useCallback(() => {
-    if (!selected) {
-      return;
-    }
-    void runAction("minimize", async () => {
-      const result = (await minimizeCrash(selected.id)) as unknown as MinimizeResult;
-      setMinimizeResult(result);
-      await loadCrashes();
-    });
-  }, [selected, runAction, loadCrashes]);
-
-  const handleBisect = useCallback(() => {
-    if (!selected) {
-      return;
-    }
-    void runAction("bisect", async () => {
-      bisectSocketRef.current?.close();
-      bisectSocketRef.current = null;
-      setBisectState({ status: "running", messages: ["Bisect started"], culprit: null });
-
-      const initial = (await bisectCrash(selected.id)) as unknown as BisectResponse;
-      if (
-        initial &&
-        (initial.status === "done" ||
-          initial.status === "complete" ||
-          typeof initial.culprit_commit === "string")
-      ) {
-        setBisectState({
-          status: "done",
-          culprit: initial.culprit_commit ?? null,
-          messages: initial.summary
-            ? [initial.summary]
-            : ["Bisect finished synchronously"],
-        });
-        return;
+  const handleMinimize = useCallback(async () => {
+    if (!selectedId || isBusy) return;
+    setIsMinimizing(true);
+    setActionError(null);
+    setMinimizeResult(null);
+    try {
+      const raw = await minimizeCrash(selectedId);
+      const r = (raw ?? {}) as unknown as Record<string, unknown>;
+      setMinimizeResult({
+        before_bytes: Number(r.original_bytes ?? r.before_bytes ?? 0),
+        after_bytes: Number(r.minimized_bytes ?? r.after_bytes ?? 0),
+      });
+    } catch (err) {
+      setActionError(formatError(err));
+      try {
+        reportClientError("crashes_view_minimize", formatError(err));
+      } catch {
+        /* ignore */
       }
+    } finally {
+      setIsMinimizing(false);
+    }
+  }, [selectedId, isBusy]);
 
-      await new Promise<void>((resolve) => {
-        const socket = new WebSocket(bisectSocketUrl(selected.id));
-        bisectSocketRef.current = socket;
+  const handleTriage = useCallback(async () => {
+    if (!selectedId || isBusy) return;
+    setIsTriaging(true);
+    setActionError(null);
+    setTriageResult(null);
+    try {
+      const raw = await triageCrash(selectedId);
+      const r = (raw ?? {}) as unknown as Record<string, unknown>;
+      setTriageResult(String(r.verdict ?? r.triage ?? r.status ?? r.result ?? "triaged"));
+    } catch (err) {
+      setActionError(formatError(err));
+      try {
+        reportClientError("crashes_view_triage", formatError(err));
+      } catch {
+        /* ignore */
+      }
+    } finally {
+      setIsTriaging(false);
+    }
+  }, [selectedId, isBusy]);
 
-        socket.onmessage = (event: MessageEvent<string>) => {
-          let parsed: {
-            type?: string;
-            message?: string;
-            culprit_commit?: string | null;
-          } | null = null;
-          try {
-            parsed = JSON.parse(event.data) as typeof parsed;
-          } catch {
-            parsed = { type: "progress", message: event.data };
-          }
-          if (!parsed) {
-            return;
-          }
-          if (parsed.type === "done" || parsed.type === "complete") {
-            setBisectState((prev) => ({
-              status: "done",
-              culprit: parsed?.culprit_commit ?? prev.culprit,
-              messages: parsed?.message
-                ? [...prev.messages, parsed.message]
-                : prev.messages,
-            }));
-            socket.close();
-            resolve();
-            return;
-          }
-          if (parsed.type === "error") {
-            setBisectState((prev) => ({
-              status: "error",
-              culprit: prev.culprit,
-              messages: parsed?.message
-                ? [...prev.messages, parsed.message]
-                : [...prev.messages, "Bisect failed"],
-            }));
-            socket.close();
-            resolve();
-            return;
-          }
-          if (parsed.message) {
-            setBisectState((prev) => ({
-              ...prev,
-              messages: [...prev.messages, parsed.message as string].slice(-12),
-            }));
-          }
-        };
+  const handleRootCause = useCallback(async () => {
+    if (!selectedId || isBusy) return;
+    setIsRootCausing(true);
+    setActionError(null);
+    setRootCause(null);
+    try {
+      const raw = await fetchCrashRootCause(selectedId);
+      const r = (raw ?? {}) as unknown as Record<string, unknown>;
+      setRootCause({
+        classification: String(r.category ?? r.classification ?? "unknown"),
+        remediation: String(r.explanation ?? r.suggested_guard ?? r.remediation ?? ""),
+        diff_hint: ((r.unified_diff_hint ?? r.diff_hint) as string | null | undefined) ?? null,
+      });
+    } catch (err) {
+      setActionError(formatError(err));
+      try {
+        reportClientError("crashes_view_root_cause", formatError(err));
+      } catch {
+        /* ignore */
+      }
+    } finally {
+      setIsRootCausing(false);
+    }
+  }, [selectedId, isBusy]);
 
-        socket.onerror = () => {
-          setBisectState((prev) => ({
-            status: prev.status === "done" ? "done" : "error",
-            culprit: prev.culprit,
-            messages: [...prev.messages, "Bisect progress stream disconnected"],
-          }));
-          resolve();
-        };
+  const handleAdvisory = useCallback(async () => {
+    if (!selectedId) return;
+    setIsAdvisoryLoading(true);
+    setActionError(null);
+    setAdvisory(null);
+    try {
+      const raw = await fetchCrashAdvisory(selectedId);
+      const r = (raw ?? {}) as unknown as Record<string, unknown>;
+      setAdvisory({
+        cvss_score: ((r.cvss_estimate ?? r.cvss_score) as number | null | undefined) ?? null,
+        cvss_vector: (r.cvss_vector as string | null | undefined) ?? null,
+        cwe: ((r.cwe_id ?? r.cwe) as string | null | undefined) ?? null,
+        markdown: String(r.advisory_markdown ?? r.markdown ?? r.advisory ?? ""),
+      });
+    } catch (err) {
+      setActionError(formatError(err));
+      try {
+        reportClientError("crashes_view_advisory", formatError(err));
+      } catch {
+        /* ignore */
+      }
+    } finally {
+      setIsAdvisoryLoading(false);
+    }
+  }, [selectedId]);
 
-        socket.onclose = () => {
-          setBisectState((prev) => {
+  const handleBisect = useCallback(async () => {
+    if (!selectedId || isBusy) return;
+    if (capabilities && capabilities.can_bisect === false) {
+      return;
+    }
+    setActionError(null);
+    setBisect({
+      status: "running",
+      messages: [`Starting git bisect for ${selectedId}...`],
+      culprit: null,
+    });
+
+    const appendMessage = (msg: string) => {
+      setBisect((prev) => ({
+        ...prev,
+        messages: [...prev.messages, msg],
+      }));
+    };
+
+    let socket: WebSocket | null = null;
+    let settled = false;
+
+    try {
+      socket = new WebSocket(bisectSocketUrl(selectedId));
+      socket.onopen = () => {
+        try {
+          socket?.send(JSON.stringify({ crash_id: selectedId }));
+        } catch {
+          /* ignore */
+        }
+      };
+      socket.onmessage = (event) => {
+        let payload: BisectResponse | null = null;
+        try {
+          payload = JSON.parse(String(event.data)) as BisectResponse;
+        } catch {
+          appendMessage(String(event.data));
+          return;
+        }
+        if (payload?.summary) {
+          appendMessage(payload.summary);
+        } else if (payload?.status) {
+          appendMessage(payload.status);
+        }
+        if (payload?.culprit_commit) {
+          setBisect((prev) => ({ ...prev, culprit: payload?.culprit_commit ?? null }));
+        }
+        if (payload?.status === "done" || payload?.status === "complete") {
+          settled = true;
+          setBisect((prev) => ({ ...prev, status: "done" }));
+          socket?.close();
+        } else if (payload?.status === "error" || payload?.status === "failed") {
+          settled = true;
+          const message =
+            payload.summary ?? "Git bisect failed";
+          setBisect((prev) => ({ ...prev, status: "error" }));
+          setActionError(message);
+          socket?.close();
+        }
+      };
+      socket.onerror = () => {
+        settled = true;
+        setBisect((prev) => ({ ...prev, status: "error" }));
+        setActionError("Git bisect connection error");
+      };
+      socket.onclose = () => {
+        if (!settled) {
+          setBisect((prev) => {
             if (prev.status === "running") {
-              return { ...prev, status: "done" };
+              return { ...prev, status: "error" };
             }
             return prev;
           });
-          resolve();
-        };
-      });
-    });
-  }, [selected, runAction]);
-
-  const handleTriage = useCallback(() => {
-    if (!selected) {
-      return;
-    }
-    void runAction("triage", async () => {
-      const result = (await triageCrash(selected.id)) as unknown as {
-        triage?: string;
-      } | null;
-      const nextTriage = result?.triage ?? "false_crash";
-      setCrashes((prev) =>
-        prev.map((crash) =>
-          crash.id === selected.id ? { ...crash, triage: nextTriage } : crash,
-        ),
-      );
-    });
-  }, [selected, runAction]);
-
-  const handleRootCause = useCallback(() => {
-    if (!selected) {
-      return;
-    }
-    void runAction("root-cause", async () => {
-      const result = (await fetchCrashRootCause(
-        selected.id,
-      )) as unknown as RootCauseResult;
-      setRootCause(result);
-    });
-  }, [selected, runAction]);
-
-  const handleAdvisory = useCallback(() => {
-    if (!selected) {
-      return;
-    }
-    void runAction("advisory", async () => {
-      const result = (await fetchCrashAdvisory(
-        selected.id,
-      )) as unknown as AdvisoryResult;
-      setAdvisory(result);
-    });
-  }, [selected, runAction]);
-
-  const handleExportSarif = useCallback(() => {
-    if (!selected) {
-      return;
-    }
-    void runAction("sarif", async () => {
-      const sarif = await fetchCrashSarif(selected.id);
-      const blob = new Blob([JSON.stringify(sarif, null, 2)], {
-        type: "application/json",
-      });
-      downloadBlob(blob, `${selected.id}.sarif`);
-    });
-  }, [selected, runAction]);
-
-  const handleDownloadRaw = useCallback(() => {
-    if (!selected) {
-      return;
-    }
-    const anchor = document.createElement("a");
-    anchor.href = crashDownloadUrl(selected.id);
-    anchor.download = `${selected.id}.bin`;
-    document.body.appendChild(anchor);
-    anchor.click();
-    anchor.remove();
-  }, [selected]);
-
-  const handleFrameJump = useCallback(
-    (file: string, line: number) => {
-      if (!selected) {
-        return;
+        }
+      };
+    } catch (wsErr) {
+      try {
+        const raw = await bisectCrash(selectedId);
+        const r = (raw ?? {}) as unknown as Record<string, unknown>;
+        setBisect({
+          status: "done",
+          messages: [String(r.summary ?? r.culprit_commit_msg ?? "Bisect complete")],
+          culprit: (r.culprit_commit as string | null | undefined) ?? null,
+        });
+      } catch (err) {
+        const message = formatError(err);
+        setBisect({ status: "error", messages: [message], culprit: null });
+        setActionError(message);
+        try {
+          reportClientError(
+            "crashes_view_bisect",
+            formatError(wsErr) + " / " + message,
+          );
+        } catch {
+          /* ignore */
+        }
       }
-      jumpToCoverage({ targetId: selected.target_id, file, line });
-    },
-    [selected, jumpToCoverage],
-  );
+    }
+  }, [selectedId, isBusy, capabilities]);
+
+  const handleSarifExport = useCallback(async () => {
+    if (!selectedId) return;
+    setActionError(null);
+    try {
+      const raw = await fetchCrashSarif(selectedId);
+      const json = JSON.stringify(raw, null, 2);
+      downloadBlob(
+        new Blob([json], { type: "application/json" }),
+        `crash-${selectedId}.sarif.json`,
+      );
+    } catch (err) {
+      const message = formatError(err);
+      setActionError(message);
+      try {
+        reportClientError("crashes_view_sarif", message);
+      } catch {
+        /* ignore */
+      }
+    }
+  }, [selectedId]);
+
+  const handleDownload = useCallback(() => {
+    if (!selectedId) return;
+    try {
+      const url = crashDownloadUrl(selectedId);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = `crash-${selectedId}.bin`;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+    } catch (err) {
+      setActionError(formatError(err));
+    }
+  }, [selectedId]);
 
   const columns = useMemo<ColumnDef<CrashRecord, unknown>[]>(
     () => [
       {
-        id: "signature",
-        accessorKey: "signature",
-        header: "Signature",
+        id: "severity",
+        header: "Severity",
+        accessorKey: "severity",
         cell: ({ row }) => (
-          <span
-            className="block max-w-[160px] truncate font-mono text-[11px] tabular-nums"
-            title={row.original.signature}
+          <StatusBadge
+            tone={
+              row.original.severity.toUpperCase() === "CRITICAL"
+                ? "danger"
+                : row.original.severity.toUpperCase() === "HIGH"
+                  ? "warning"
+                  : "neutral"
+            }
           >
-            {row.original.signature.slice(0, 12)}
-          </span>
+            {row.original.severity}
+          </StatusBadge>
+        ),
+      },
+      {
+        id: "signature",
+        header: "Signature",
+        accessorKey: "signature",
+        cell: ({ row }) => (
+          <div className="flex flex-col">
+            <span className="font-mono text-[11px] text-[var(--text-primary)]">
+              {row.original.signature}
+            </span>
+            <span className="text-[11px] text-[var(--text-muted)]">
+              {row.original.top_frame}
+            </span>
+          </div>
         ),
       },
       {
         id: "target",
-        accessorKey: "target_id",
         header: "Target",
-        cell: ({ row }) => (
-          <span className="font-mono text-[11px] tabular-nums">
-            {row.original.target_id ?? "unknown"}
-          </span>
-        ),
-      },
-      {
-        id: "severity",
-        accessorKey: "severity",
-        header: "Severity",
-        cell: ({ row }) => {
-          const severity = row.original.severity ?? "unknown";
-          const lower = severity.toLowerCase();
-          return (
-            <StatusBadge tone={lower === "critical" || lower === "high" ? "err" : "warn"}>
-              {severity}
-            </StatusBadge>
-          );
-        },
-      },
-      {
-        id: "error_kind",
-        accessorKey: "error_kind",
-        header: "Error",
-        cell: ({ row }) => (
-          <span className="max-w-[160px] truncate font-mono text-[11px]">
-            {row.original.error_kind ?? "unknown"}
-          </span>
-        ),
+        accessorKey: "target_id",
       },
       {
         id: "count",
-        accessorKey: "count",
         header: "Count",
-        cell: ({ row }) => (
-          <span className="font-mono text-[11px] tabular-nums">
-            {Number(row.original.count ?? 0)}
-          </span>
-        ),
+        accessorKey: "count",
+      },
+      {
+        id: "repro",
+        header: "Repro %",
+        accessorKey: "repro_pct",
+        cell: ({ row }) => `${row.original.repro_pct}%`,
       },
     ],
     [],
   );
 
-  const actionsDisabled = isReplay || pendingAction !== null || !selected;
-  const selectedBytes = selected
-    ? toByteArray(selected.hex_bytes ?? selected.bytes)
-    : [];
-  const selectedFrames = selected ? normalizeStack(selected.stack) : [];
+  const stackFrames = useMemo(() => normalizeStack(detail?.stack), [detail]);
+  const hexPreview = useMemo(() => {
+    if (detailBytes.length > 0) return detailBytes;
+    return toByteArray(detail?.hex_bytes);
+  }, [detailBytes, detail]);
+
+  const canReplay = capabilities?.can_replay !== false;
+  const canMinimize = capabilities?.can_minimize !== false;
+  const canBisect = capabilities?.can_bisect !== false;
+  const replayReason = capabilities?.replay_unavailable_reason ?? undefined;
+  const minimizeReason = capabilities?.minimize_unavailable_reason ?? undefined;
+  const bisectReason = capabilities?.bisect_unavailable_reason ?? undefined;
+
+  const unavailableHints: string[] = [];
+  if (!canReplay && replayReason) {
+    unavailableHints.push(`Replay unavailable: ${replayReason}`);
+  }
+  if (!canMinimize && minimizeReason) {
+    unavailableHints.push(`Minimize unavailable: ${minimizeReason}`);
+  }
+  if (!canBisect && bisectReason) {
+    unavailableHints.push(`Git Bisect unavailable: ${bisectReason}`);
+  }
+
+  const handleJumpToCoverage = useCallback(
+    (file: string, line: number) => {
+      try {
+        jumpToCoverage({
+          file,
+          line,
+          target_id: detail?.target_id ?? selectedId ?? "",
+        });
+      } catch (err) {
+        setActionError(formatError(err));
+        try {
+          reportClientError("crashes_view_jump_coverage", formatError(err));
+        } catch {
+          /* ignore */
+        }
+      }
+    },
+    [jumpToCoverage, detail, selectedId],
+  );
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
-      <ContextStrip tabId="crashes" />
-
-      <div className="flex flex-wrap items-center gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2">
-        <div className="flex flex-wrap items-center gap-1.5">
-          {SEVERITY_FILTERS.map((filter) => {
-            const active = severityFilter === filter.id;
-            return (
+    <div className="flex h-full flex-col gap-3 p-3">
+      <ContextStrip>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-1">
+            {SEVERITY_FILTERS.map((filter) => (
               <button
                 key={filter.id}
                 type="button"
-                aria-pressed={active}
                 onClick={() => setSeverityFilter(filter.id)}
-                className={`rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
-                  active
-                    ? "border-[var(--accent-primary)] bg-[var(--accent-primary-subtle)] text-[var(--text-primary)]"
-                    : "border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                className={`rounded-md px-2 py-1 text-[11px] font-medium transition-colors ${
+                  severityFilter === filter.id
+                    ? "bg-[var(--accent-primary-subtle)] text-[var(--accent-primary)]"
+                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                 }`}
               >
                 {filter.label}
               </button>
-            );
-          })}
-        </div>
-
-        <button
-          type="button"
-          role="switch"
-          aria-checked={securityOnly}
-          onClick={() => setSecurityOnly((prev) => !prev)}
-          className="flex items-center gap-2 rounded-md px-2 py-1 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)]"
-        >
-          <span
-            className={`relative inline-flex h-4 w-7 items-center rounded-full border transition-colors ${
-              securityOnly
-                ? "border-[var(--accent-primary)] bg-[var(--accent-primary)]"
-                : "border-[var(--border-subtle)] bg-[var(--bg-elevated)]"
-            }`}
-          >
-            <span
-              className={`inline-block h-3 w-3 rounded-full bg-[var(--text-primary)] transition-transform ${
-                securityOnly ? "translate-x-3.5" : "translate-x-0.5"
-              }`}
+            ))}
+          </div>
+          {selectedTargetId ? (
+            <div className="flex items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-1 text-[11px]">
+              <span className="text-[var(--text-secondary)]">
+                Scope: <span className="font-mono">{selectedTargetId}</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setSelectedTargetId(null)}
+                className="text-[var(--accent-primary)] hover:underline"
+              >
+                Back to All Targets
+              </button>
+            </div>
+          ) : null}
+          <div className="relative ml-auto">
+            <Search
+              size={13}
+              className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-[var(--text-muted)]"
+              aria-hidden="true"
             />
-          </span>
-          <span>Security Impact Only</span>
-        </button>
-
-        <div className="relative min-w-[220px] flex-1 sm:max-w-xs">
-          <Search
-            size={13}
-            aria-hidden="true"
-            className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)]"
-          />
-          <input
-            type="search"
-            value={search}
-            onChange={(event) => setSearch(event.target.value)}
-            placeholder="Search signature, error kind, frame, target, id"
-            aria-label="Search crashes"
-            className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] py-1.5 pl-8 pr-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-primary)] focus:outline-none"
-          />
+            <input
+              type="text"
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+              placeholder="Search crashes…"
+              className="w-56 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] py-1 pl-7 pr-2 text-[11px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-primary)] focus:outline-none"
+            />
+          </div>
         </div>
+      </ContextStrip>
 
-        {selectedTargetId ? (
-          <span className="flex items-center gap-1.5 rounded-full border border-[var(--accent-primary)] bg-[var(--accent-primary-subtle)] px-2.5 py-1 text-xs text-[var(--text-primary)]">
-            <span className="text-[var(--text-muted)]">Target:</span>
-            <span className="font-mono text-[11px] tabular-nums">
-              {selectedTargetId}
-            </span>
+      {loadError ? (
+        <div className="arena-glass rounded-md border border-[var(--status-err)] p-3 text-xs text-[var(--text-primary)]">
+          <div className="flex items-start justify-between gap-2">
+            <span className="break-all">{loadError}</span>
             <button
               type="button"
-              aria-label="Show all targets"
-              title="Show all targets"
-              onClick={() => setSelectedTargetId(null)}
-              className="flex h-4 w-4 items-center justify-center rounded-full text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)]"
+              onClick={() => setLoadError(null)}
+              className="text-[var(--text-muted)] hover:text-[var(--text-primary)]"
             >
-              <X size={12} aria-hidden="true" />
+              <X size={14} aria-hidden="true" />
             </button>
-          </span>
-        ) : null}
-      </div>
-
-      <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-y-auto p-3 lg:grid-cols-12">
-        <div className="min-w-0 lg:col-span-6">
-          {loadError ? (
-            <GlassCard title="Crashes" compact>
-              <p className="text-xs text-[var(--status-err)]">
-                {`Failed to load crashes: ${loadError}`}
-              </p>
-            </GlassCard>
-          ) : loading ? (
-            <GlassCard title="Crashes" compact>
-              <div className="flex items-center gap-2 text-xs text-[var(--text-muted)]">
-                <Loader2 size={13} className="animate-spin" aria-hidden="true" />
-                <span>Loading crashes</span>
-              </div>
-            </GlassCard>
-          ) : (
-            <div className="overflow-x-auto">
-              <DataTable<CrashRecord>
-                data={filtered}
-                columns={columns}
-                getRowId={(row) => row.id}
-                selectedRowId={selectedId}
-                onRowClick={(row) => setSelectedId(row.id)}
-                maxHeight="560px"
-                emptyTitle="No crashes match these filters"
-                emptyDescription="Adjust the severity chips, search text, or target filter to widen the results."
-              />
-            </div>
-          )}
-        </div>
-
-        <div className="flex min-w-0 flex-col gap-3 lg:col-span-6">
-          <GlassCard
-            title="Crash Forensic Inspector"
-            compact
-            className="min-h-0"
+          </div>
+          <button
+            type="button"
+            onClick={openDiagnosticsLogs}
+            className="mt-2 flex items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-1 text-[11px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent-primary)] hover:text-[var(--text-primary)]"
           >
-            {!selected ? (
-              <p className="text-xs text-[var(--text-muted)]">
-                Select a crash in the table to inspect it.
-              </p>
+            <Terminal size={12} aria-hidden="true" />
+            <span>Open Diagnostics Logs</span>
+          </button>
+        </div>
+      ) : null}
+
+      <div className="grid flex-1 grid-cols-1 gap-3 lg:grid-cols-[minmax(320px,1fr)_2fr]">
+        <GlassCard className="flex min-h-0 flex-col overflow-hidden">
+          <div className="flex items-center justify-between px-3 py-2">
+            <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+              Crashes
+            </h2>
+            <span className="text-[11px] text-[var(--text-muted)]">
+              {filteredCrashes.length} shown
+            </span>
+          </div>
+          <div className="min-h-0 flex-1 overflow-auto">
+            {loading ? (
+              <div className="flex items-center justify-center p-6 text-xs text-[var(--text-muted)]">
+                <Loader2 size={16} className="mr-2 animate-spin" aria-hidden="true" />
+                Loading crashes…
+              </div>
             ) : (
-              <div className="flex flex-col gap-3">
-                <div className="flex flex-wrap items-center gap-2">
-                  <StatusBadge
-                    tone={
-                      (selected.severity ?? "unknown").toLowerCase() === "critical" ||
-                      (selected.severity ?? "unknown").toLowerCase() === "high"
-                        ? "err"
-                        : "warn"
-                    }
+              <DataTable
+                data={filteredCrashes}
+                columns={columns}
+                onRowClick={(row) => setSelectedId(row.id)}
+              />
+            )}
+          </div>
+        </GlassCard>
+
+        <GlassCard className="flex min-h-0 flex-col overflow-hidden">
+          {!selectedId ? (
+            <div className="flex flex-1 items-center justify-center p-8 text-xs text-[var(--text-muted)]">
+              Select a crash to inspect its stack trace, payload, and forensic
+              actions.
+            </div>
+          ) : (
+            <div className="flex min-h-0 flex-1 flex-col">
+              <div className="border-b border-[var(--border-subtle)] px-3 py-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Microscope
+                      size={14}
+                      className="text-[var(--accent-primary)]"
+                      aria-hidden="true"
+                    />
+                    <span className="font-mono text-xs text-[var(--text-primary)]">
+                      {detail?.signature ?? selectedId}
+                    </span>
+                    {detail?.security_impact ? (
+                      <StatusBadge tone="danger">
+                        <ShieldAlert size={11} className="mr-1" aria-hidden="true" />
+                        Security
+                      </StatusBadge>
+                    ) : null}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedId(null)}
+                    className="text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                    title="Close detail"
                   >
-                    {selected.severity ?? "unknown"}
-                  </StatusBadge>
-                  <span
-                    className="min-w-0 flex-1 truncate font-mono text-xs text-[var(--text-primary)] tabular-nums"
-                    title={selected.signature}
-                  >
-                    {selected.signature || selected.id}
-                  </span>
-                  <span className="font-mono text-[11px] text-[var(--text-muted)] tabular-nums">
-                    {selected.id}
-                  </span>
+                    <X size={14} aria-hidden="true" />
+                  </button>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-[11px] text-[var(--text-secondary)] tabular-nums">
-                  <span>{`Triage: ${(selected.triage ?? "untriaged").replace(/_/g, " ")}`}</span>
-                  <span>{`Error: ${selected.error_kind ?? "unknown"}`}</span>
-                  <span>{`Repro: ${Math.round(Number(selected.repro_pct ?? 0))}%`}</span>
-                  <span>{`Count: ${Number(selected.count ?? 0)}`}</span>
-                </div>
-
-                {isReplay ? (
-                  <p className="text-[11px] text-[var(--text-muted)]">
-                    Actions are disabled while replay mode is active.
-                  </p>
-                ) : null}
-
-                <div className="flex flex-wrap items-center gap-1.5">
+                <div className="mt-2 flex flex-wrap items-center gap-1.5">
                   <ToolButton
-                    helpKey="replay_5x"
+                    helpKey="crash_replay"
                     label="Replay 5x"
                     icon={<Play size={13} aria-hidden="true" />}
-                    onClick={handleReplay}
-                    disabled={actionsDisabled}
-                    busy={pendingAction === "replay"}
+                    onClick={() => void handleReplay()}
+                    disabled={isBusy || !canReplay}
+                    busy={isReplaying}
+                    title={
+                      !canReplay
+                        ? replayReason ?? "Replay unavailable"
+                        : "Replay this crash 5 times"
+                    }
                   />
                   <ToolButton
-                    helpKey="minimize_crash"
-                    label="Minimize"
+                    helpKey="crash_minimize"
+                    label="Minimize Crash"
                     icon={<Shrink size={13} aria-hidden="true" />}
-                    onClick={handleMinimize}
-                    disabled={actionsDisabled}
-                    busy={pendingAction === "minimize"}
+                    onClick={() => void handleMinimize()}
+                    disabled={isBusy || !canMinimize}
+                    busy={isMinimizing}
+                    title={
+                      !canMinimize
+                        ? minimizeReason ?? "Minimize unavailable"
+                        : "Minimize the crashing input"
+                    }
                   />
                   <ToolButton
-                    helpKey="git_bisect"
+                    helpKey="crash_bisect"
                     label="Git Bisect"
                     icon={<GitBranch size={13} aria-hidden="true" />}
-                    onClick={handleBisect}
-                    disabled={actionsDisabled}
-                    busy={pendingAction === "bisect"}
+                    onClick={() => void handleBisect()}
+                    disabled={isBusy || !canBisect || bisect.status === "running"}
+                    busy={bisect.status === "running"}
+                    title={
+                      !canBisect
+                        ? bisectReason ?? "Git bisect unavailable"
+                        : "Bisect this crash to find the culprit commit"
+                    }
                   />
                   <ToolButton
-                    helpKey="false_crash_risk"
-                    label="False Crash Triage"
+                    helpKey="crash_triage"
+                    label="Triage"
                     icon={<Flag size={13} aria-hidden="true" />}
-                    onClick={handleTriage}
-                    disabled={actionsDisabled}
-                    busy={pendingAction === "triage"}
+                    onClick={() => void handleTriage()}
+                    disabled={isBusy}
+                    busy={isTriaging}
                   />
                   <ToolButton
-                    helpKey="root_cause"
+                    helpKey="crash_root_cause"
                     label="Root Cause"
                     icon={<Microscope size={13} aria-hidden="true" />}
-                    onClick={handleRootCause}
-                    disabled={actionsDisabled}
-                    busy={pendingAction === "root-cause"}
+                    onClick={() => void handleRootCause()}
+                    disabled={isBusy}
+                    busy={isRootCausing}
                   />
                   <ToolButton
-                    helpKey="security_advisory"
+                    helpKey="crash_advisory"
                     label="Security Advisory"
                     icon={<ShieldAlert size={13} aria-hidden="true" />}
-                    onClick={handleAdvisory}
-                    disabled={actionsDisabled}
-                    busy={pendingAction === "advisory"}
+                    onClick={() => void handleAdvisory()}
+                    disabled={isAdvisoryLoading}
+                    busy={isAdvisoryLoading}
                   />
                   <ToolButton
-                    helpKey="sarif_export"
-                    label="Export SARIF"
+                    helpKey="crash_sarif"
+                    label="SARIF Export"
                     icon={<FileJson size={13} aria-hidden="true" />}
-                    onClick={handleExportSarif}
-                    disabled={actionsDisabled}
-                    busy={pendingAction === "sarif"}
+                    onClick={() => void handleSarifExport()}
+                    disabled={isBusy}
+                    busy={false}
                   />
                   <ToolButton
-                    helpKey="download_raw"
-                    label="Download Raw"
+                    helpKey="crash_download"
+                    label="Download"
                     icon={<Download size={13} aria-hidden="true" />}
-                    onClick={handleDownloadRaw}
-                    disabled={actionsDisabled}
+                    onClick={handleDownload}
+                    disabled={isBusy}
                     busy={false}
                   />
                 </div>
 
-                {actionError ? (
-                  <p className="text-xs text-[var(--status-err)]">
-                    {`Action failed: ${actionError}`}
+                {unavailableHints.length > 0 ? (
+                  <p className="mt-1.5 text-[11px] text-[var(--text-muted)]">
+                    {unavailableHints.join(" · ")}
                   </p>
                 ) : null}
+              </div>
 
-                {replayResult ? (
-                  <div className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2">
-                    <p className="text-[11px] font-medium uppercase tracking-wide text-[var(--text-muted)]">
-                      Replay result
-                    </p>
-                    <p className="mt-1 font-mono text-xs text-[var(--text-primary)] tabular-nums">
-                      {`${replayResult.reproduced} / ${replayResult.runs} runs reproduced (${replayResult.reliability_pct.toFixed(1)}%)`}
-                    </p>
+              {actionError ? (
+                <div className="mx-3 mt-3 arena-glass rounded-md border border-[var(--status-err)] p-3 text-xs text-[var(--text-primary)]">
+                  <div className="flex items-start justify-between gap-2">
+                    <span className="break-all">{actionError}</span>
+                    <button
+                      type="button"
+                      onClick={() => setActionError(null)}
+                      className="shrink-0 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-1 text-[11px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent-primary)] hover:text-[var(--text-primary)]"
+                    >
+                      Dismiss
+                    </button>
                   </div>
-                ) : null}
+                  <button
+                    type="button"
+                    onClick={openDiagnosticsLogs}
+                    className="mt-2 flex items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-1 text-[11px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent-primary)] hover:text-[var(--text-primary)]"
+                  >
+                    <Terminal size={12} aria-hidden="true" />
+                    <span>Open Diagnostics Logs</span>
+                  </button>
+                </div>
+              ) : null}
 
-                {minimizeResult ? (
-                  <div className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2">
-                    <p className="text-[11px] font-medium uppercase tracking-wide text-[var(--text-muted)]">
-                      Minimize result
-                    </p>
-                    <p className="mt-1 font-mono text-xs text-[var(--text-primary)] tabular-nums">
-                      {`${minimizeResult.before_bytes} -> ${minimizeResult.after_bytes} bytes`}
-                    </p>
+              <div className="min-h-0 flex-1 overflow-auto p-3">
+                {detailLoading ? (
+                  <div className="flex items-center justify-center p-6 text-xs text-[var(--text-muted)]">
+                    <Loader2
+                      size={16}
+                      className="mr-2 animate-spin"
+                      aria-hidden="true"
+                    />
+                    Loading crash detail…
                   </div>
-                ) : null}
-
-                {bisectState.status !== "idle" ? (
-                  <div className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2">
-                    <p className="text-[11px] font-medium uppercase tracking-wide text-[var(--text-muted)]">
-                      Git bisect
-                    </p>
-                    <div className="mt-1 space-y-0.5 font-mono text-[11px] leading-4 text-[var(--text-secondary)] tabular-nums">
-                      {bisectState.messages.map((message, index) => (
-                        <p key={`${index}-${message}`} className="break-all">
-                          {message}
-                        </p>
-                      ))}
-                    </div>
-                    {bisectState.status === "running" ? (
-                      <div className="mt-1 flex items-center gap-2 text-[11px] text-[var(--text-muted)]">
-                        <Loader2 size={12} className="animate-spin" aria-hidden="true" />
-                        <span>Bisect in progress</span>
+                ) : detailError ? (
+                  <div className="rounded-md border border-[var(--status-err)] p-3 text-xs text-[var(--text-primary)]">
+                    {detailError}
+                  </div>
+                ) : (
+                  <div className="space-y-4">
+                    {replayResult ? (
+                      <div className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-2 text-[11px] text-[var(--text-secondary)]">
+                        Replay: {replayResult.reproduced}/{replayResult.runs}{" "}
+                        reproduced ({replayResult.reliability_pct}% reliability)
                       </div>
                     ) : null}
-                    {bisectState.culprit ? (
-                      <p className="mt-1 font-mono text-xs text-[var(--accent-primary)] tabular-nums">
-                        {`Culprit commit: ${bisectState.culprit}`}
-                      </p>
+                    {minimizeResult ? (
+                      <div className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-2 text-[11px] text-[var(--text-secondary)]">
+                        Minimized: {minimizeResult.before_bytes} →{" "}
+                        {minimizeResult.after_bytes} bytes
+                      </div>
                     ) : null}
-                  </div>
-                ) : null}
-
-                {rootCause ? (
-                  <div className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <p className="text-[11px] font-medium uppercase tracking-wide text-[var(--text-muted)]">
-                        Root cause
-                      </p>
-                      {rootCause.diff_hint ? (
-                        <CopyButton
-                          text={rootCause.diff_hint}
-                          copyKey="diff"
-                          copiedKey={copiedKey}
-                          onCopy={copyText}
-                          label="Copy diff"
-                        />
-                      ) : null}
-                    </div>
-                    <p className="mt-1 text-xs text-[var(--text-primary)]">
-                      {rootCause.classification}
-                    </p>
-                    <p className="mt-1 text-xs text-[var(--text-secondary)]">
-                      {rootCause.remediation}
-                    </p>
-                    {rootCause.diff_hint ? (
-                      <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap break-all rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 font-mono text-[11px] leading-4 text-[var(--text-secondary)] tabular-nums">
-                        {rootCause.diff_hint}
-                      </pre>
+                    {triageResult ? (
+                      <div className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-2 text-[11px] text-[var(--text-secondary)]">
+                        Triage: {triageResult}
+                      </div>
                     ) : null}
-                  </div>
-                ) : null}
+                    {rootCause ? (
+                      <div className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-2 text-[11px] text-[var(--text-secondary)]">
+                        <div className="font-semibold text-[var(--text-primary)]">
+                          Root Cause: {rootCause.classification}
+                        </div>
+                        {rootCause.remediation ? (
+                          <p className="mt-1">{rootCause.remediation}</p>
+                        ) : null}
+                        {rootCause.diff_hint ? (
+                          <pre className="mt-1 overflow-auto whitespace-pre-wrap font-mono text-[11px]">
+                            {rootCause.diff_hint}
+                          </pre>
+                        ) : null}
+                      </div>
+                    ) : null}
+                    {advisory ? (
+                      <div className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-2 text-[11px] text-[var(--text-secondary)]">
+                        <div className="flex items-center gap-2">
+                          {advisory.cvss_score != null ? (
+                            <StatusBadge tone="danger">
+                              CVSS {advisory.cvss_score}
+                            </StatusBadge>
+                          ) : null}
+                          {advisory.cwe ? (
+                            <span className="font-mono">{advisory.cwe}</span>
+                          ) : null}
+                        </div>
+                        <pre className="mt-1 overflow-auto whitespace-pre-wrap font-mono text-[11px]">
+                          {advisory.markdown}
+                        </pre>
+                      </div>
+                    ) : null}
+                    {bisect.status !== "idle" ? (
+                      <div className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-2 text-[11px] text-[var(--text-secondary)]">
+                        <div className="flex items-center gap-2 font-semibold text-[var(--text-primary)]">
+                          <GitBranch size={12} aria-hidden="true" />
+                          Git Bisect
+                          {bisect.status === "running" ? (
+                            <Loader2
+                              size={12}
+                              className="animate-spin"
+                              aria-hidden="true"
+                            />
+                          ) : null}
+                        </div>
+                        {bisect.messages.length > 0 ? (
+                          <ul className="mt-1 space-y-0.5 font-mono">
+                            {bisect.messages.map((msg, i) => (
+                              <li key={`${i}-${msg}`}>{msg}</li>
+                            ))}
+                          </ul>
+                        ) : null}
+                        {bisect.culprit ? (
+                          <div className="mt-1">
+                            Culprit:{" "}
+                            <span className="font-mono text-[var(--text-primary)]">
+                              {bisect.culprit}
+                            </span>
+                          </div>
+                        ) : null}
+                      </div>
+                    ) : null}
 
-                {advisory ? (
-                  <div className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <p className="text-[11px] font-medium uppercase tracking-wide text-[var(--text-muted)]">
-                        Security advisory
-                      </p>
-                      <CopyButton
-                        text={advisory.markdown}
-                        copyKey="advisory"
-                        copiedKey={copiedKey}
-                        onCopy={copyText}
-                        label="Copy Markdown"
+                    <section>
+                      <div className="mb-1.5 flex items-center justify-between">
+                        <h3 className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+                          Stack Trace
+                        </h3>
+                        {stackFrames.length > 0 ? (
+                          <CopyButton
+                            text={stackFrames.join("\n")}
+                            copyKey="stack"
+                            copiedKey={copiedKey}
+                            onCopy={handleCopy}
+                            label="Copy"
+                          />
+                        ) : null}
+                      </div>
+                      <StackTrace
+                        frames={stackFrames}
+                        targetId={detail?.target_id ?? selectedId ?? ""}
+                        onJump={handleJumpToCoverage}
                       />
-                    </div>
-                    <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-[11px] text-[var(--text-secondary)] tabular-nums">
-                      {typeof advisory.cvss_score === "number" ? (
-                        <span>{`CVSS ${advisory.cvss_score.toFixed(1)}`}</span>
-                      ) : null}
-                      {advisory.cvss_vector ? (
-                        <span className="break-all">{advisory.cvss_vector}</span>
-                      ) : null}
-                      {advisory.cwe ? <span>{advisory.cwe}</span> : null}
-                    </div>
-                    <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-all rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 font-mono text-[11px] leading-4 text-[var(--text-secondary)] tabular-nums">
-                      {advisory.markdown}
-                    </pre>
+                    </section>
+
+                    <section>
+                      <div className="mb-1.5 flex items-center justify-between">
+                        <h3 className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+                          Payload Bytes
+                        </h3>
+                        {detail?.id ? (
+                          <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                            {detailBytes.length} bytes
+                          </span>
+                        ) : null}
+                      </div>
+                      <HexPayloadViewer bytes={hexPreview} />
+                    </section>
                   </div>
-                ) : null}
+                )}
               </div>
-            )}
-          </GlassCard>
-
-          <GlassCard title="Symbolized Stack Trace" compact className="min-h-0">
-            <StackTrace
-              frames={selectedFrames}
-              targetId={selected?.target_id ?? ""}
-              onJump={handleFrameJump}
-            />
-          </GlassCard>
-
-          <GlassCard title="Payload Bytes" compact className="min-h-0">
-            <HexPayloadViewer bytes={selectedBytes} />
-          </GlassCard>
-        </div>
+            </div>
+          )}
+        </GlassCard>
       </div>
     </div>
   );
 }
-
-export default CrashesView;

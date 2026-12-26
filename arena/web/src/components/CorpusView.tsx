@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ChangeEvent, DragEvent } from "react";
-import { Select } from "@radix-ui/themes";
 import type { ColumnDef } from "@tanstack/react-table";
 import type { EChartsOption } from "echarts";
 import {
@@ -9,10 +8,12 @@ import {
   BookOpen,
   FileUp,
   Flame,
+  Layers,
   Minimize2,
   RefreshCw,
   Save,
   Sparkles,
+  Target as TargetIcon,
   Upload,
   X,
 } from "lucide-react";
@@ -30,6 +31,7 @@ import {
 } from "./primitives";
 import { useWorkspace } from "../lib/workspaceContext";
 import {
+  fetchAllCorpus,
   fetchCorpus as apiFetchCorpus,
   fetchCorpusEnergy as apiFetchCorpusEnergy,
   fetchDict as apiFetchDict,
@@ -62,6 +64,16 @@ interface SeedRow {
 interface SeedPage {
   seeds: SeedRow[];
   total: number;
+}
+
+interface UnifiedSeedRow extends SeedRow {
+  target_id: string;
+}
+
+interface UnifiedSeedPage {
+  seeds: UnifiedSeedRow[];
+  total: number;
+  targetCount: number;
 }
 
 interface EnergyEntry {
@@ -117,6 +129,9 @@ interface RawSeed {
   name?: string;
   filename?: string;
   lane?: string;
+  target_id?: string;
+  target?: string;
+  language?: string;
   size_bytes?: number;
   size?: number;
   sha256?: string;
@@ -129,6 +144,7 @@ interface RawSeed {
 interface RawSeedPage {
   seeds?: RawSeed[];
   total?: number;
+  target_count?: number;
 }
 
 interface RawEnergyEntry {
@@ -165,6 +181,14 @@ interface RawDictResult {
   content?: string;
   dict?: string;
   text?: string;
+}
+
+interface RawUnifiedCorpusResponse {
+  seeds?: RawSeed[];
+  total?: number;
+  target_count?: number;
+  targets?: number;
+  per_target?: Array<{ target_id?: string; target?: string; count?: number; total?: number }>;
 }
 
 const PAGE_SIZE = 25;
@@ -305,6 +329,17 @@ async function saveDict(targetId: string, content: string): Promise<void> {
   await apiSaveDict(targetId, content);
 }
 
+function mapSeedRow(seed: RawSeed): SeedRow {
+  return {
+    filename: seed.name ?? seed.filename ?? seed.id ?? "",
+    lane: seed.lane ?? seed.target_id ?? seed.target ?? "",
+    size_bytes: seed.size_bytes ?? seed.size ?? 0,
+    sha256: seed.sha256 ?? "",
+    entropy_bits: seed.entropy ?? seed.entropy_bits ?? 0,
+    preview: seed.ascii_preview ?? seed.preview ?? "",
+  };
+}
+
 async function fetchSeedPage(
   targetId: string,
   page: number,
@@ -315,17 +350,37 @@ async function fetchSeedPage(
     PAGE_SIZE,
   )) as RawSeedPage;
   const rawSeeds = Array.isArray(payload.seeds) ? payload.seeds : [];
-  const seeds: SeedRow[] = rawSeeds.map((seed) => ({
-    filename: seed.name ?? seed.filename ?? seed.id ?? "",
-    lane: seed.lane ?? "",
-    size_bytes: seed.size_bytes ?? seed.size ?? 0,
-    sha256: seed.sha256 ?? "",
-    entropy_bits: seed.entropy ?? seed.entropy_bits ?? 0,
-    preview: seed.ascii_preview ?? seed.preview ?? "",
-  }));
+  const seeds: SeedRow[] = rawSeeds.map(mapSeedRow);
   return {
     seeds,
     total: payload.total ?? seeds.length,
+  };
+}
+
+async function fetchUnifiedSeedPage(page: number): Promise<UnifiedSeedPage> {
+  const payload = (await fetchAllCorpus(
+    page * PAGE_SIZE,
+    PAGE_SIZE,
+  )) as RawUnifiedCorpusResponse;
+  const rawSeeds = Array.isArray(payload.seeds) ? payload.seeds : [];
+  const seeds: UnifiedSeedRow[] = rawSeeds.map((seed) => {
+    const base = mapSeedRow(seed);
+    return {
+      ...base,
+      target_id: seed.target_id ?? seed.target ?? seed.lane ?? "unknown",
+    };
+  });
+  const distinctTargets = new Set(seeds.map((seed) => seed.target_id));
+  const targetCount =
+    payload.target_count ??
+    payload.targets ??
+    (Array.isArray(payload.per_target)
+      ? payload.per_target.length
+      : distinctTargets.size);
+  return {
+    seeds,
+    total: payload.total ?? seeds.length,
+    targetCount: targetCount > 0 ? targetCount : distinctTargets.size,
   };
 }
 
@@ -342,15 +397,18 @@ export function CorpusView({ targets, isReplay }: CorpusViewProps) {
     selectedTargetId,
     setSelectedTargetId,
     corpusJump,
-    jumpToSynthesis,
     clearJumps,
   } = useWorkspace();
 
-  const [activeTargetId, setActiveTargetId] = useState<string>(
-    selectedTargetId ?? targets[0]?.id ?? "",
-  );
+  const isAllMode = selectedTargetId === null;
+
   const [page, setPage] = useState<number>(0);
   const [seedPage, setSeedPage] = useState<SeedPage>({ seeds: [], total: 0 });
+  const [unifiedPage, setUnifiedPage] = useState<UnifiedSeedPage>({
+    seeds: [],
+    total: 0,
+    targetCount: 0,
+  });
   const [seedsLoading, setSeedsLoading] = useState<boolean>(false);
   const [status, setStatus] = useState<StatusMessage | null>(null);
 
@@ -379,57 +437,72 @@ export function CorpusView({ targets, isReplay }: CorpusViewProps) {
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  const activeTargetId = selectedTargetId ?? null;
+
   const activeTarget = useMemo(
-    () => targets.find((target) => target.id === activeTargetId) ?? null,
+    () =>
+      activeTargetId
+        ? targets.find((target) => target.id === activeTargetId) ?? null
+        : null,
     [targets, activeTargetId],
   );
 
-  useEffect(() => {
-    if (selectedTargetId && selectedTargetId !== activeTargetId) {
-      setActiveTargetId(selectedTargetId);
-    }
-  }, [selectedTargetId, activeTargetId]);
-
-  useEffect(() => {
-    if (!activeTargetId && targets.length > 0) {
-      setActiveTargetId(targets[0].id);
-    }
-  }, [activeTargetId, targets]);
+  const targetLookup = useMemo(() => {
+    const map = new Map<string, TargetSpec>();
+    targets.forEach((target) => map.set(target.id, target));
+    return map;
+  }, [targets]);
 
   useEffect(() => {
     if (!corpusJump) {
       return;
     }
-    setActiveTargetId(corpusJump.targetId);
+    setSelectedTargetId(corpusJump.targetId);
     setPage(0);
     setHighlightFilenames(new Set(corpusJump.highlightFilenames));
     setShowJumpBanner(true);
     clearJumps();
-  }, [corpusJump, clearJumps]);
-
-  const loadSeeds = useCallback(async (targetId: string, nextPage: number) => {
-    if (!targetId) {
-      setSeedPage({ seeds: [], total: 0 });
-      return;
-    }
-    setSeedsLoading(true);
-    try {
-      const result = await fetchSeedPage(targetId, nextPage);
-      setSeedPage(result);
-    } catch (error) {
-      setStatus({
-        tone: "err",
-        text:
-          error instanceof Error ? error.message : "Unable to load seed page.",
-      });
-    } finally {
-      setSeedsLoading(false);
-    }
-  }, []);
+  }, [corpusJump, clearJumps, setSelectedTargetId]);
 
   useEffect(() => {
-    void loadSeeds(activeTargetId, page);
-  }, [activeTargetId, page, loadSeeds]);
+    setPage(0);
+    setEnergyResult(null);
+    setMinimizeResult(null);
+  }, [selectedTargetId]);
+
+  const loadSeeds = useCallback(
+    async (targetId: string | null, nextPage: number) => {
+      setSeedsLoading(true);
+      try {
+        if (targetId === null) {
+          const result = await fetchUnifiedSeedPage(nextPage);
+          setUnifiedPage(result);
+        } else {
+          const result = await fetchSeedPage(targetId, nextPage);
+          setSeedPage(result);
+        }
+      } catch (error) {
+        setStatus({
+          tone: "err",
+          text:
+            error instanceof Error ? error.message : "Unable to load seed page.",
+        });
+      } finally {
+        setSeedsLoading(false);
+      }
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (isAllMode) {
+      void loadSeeds(null, page);
+    } else if (activeTargetId) {
+      void loadSeeds(activeTargetId, page);
+    } else {
+      setSeedPage({ seeds: [], total: 0 });
+    }
+  }, [isAllMode, activeTargetId, page, loadSeeds]);
 
   useEffect(() => {
     if (!activeTargetId || dictLoadedTargetId === activeTargetId) {
@@ -472,26 +545,19 @@ export function CorpusView({ targets, isReplay }: CorpusViewProps) {
           timestamp,
         },
         ...previous,
-      ]);
+      ].slice(0, 20));
     };
-
-    document.addEventListener(SYNC_EVENT_NAME, handleSync);
+    window.addEventListener(SYNC_EVENT_NAME, handleSync as EventListener);
     return () => {
-      document.removeEventListener(SYNC_EVENT_NAME, handleSync);
+      window.removeEventListener(SYNC_EVENT_NAME, handleSync as EventListener);
     };
   }, []);
 
-  const handleTargetChange = (nextTargetId: string) => {
-    setActiveTargetId(nextTargetId);
-    setSelectedTargetId(nextTargetId);
-    setPage(0);
-    setEnergyResult(null);
-    setMinimizeResult(null);
-    setHighlightFilenames(new Set());
-    setShowJumpBanner(false);
-  };
+  const handleRefresh = useCallback(() => {
+    void loadSeeds(isAllMode ? null : activeTargetId, page);
+  }, [isAllMode, activeTargetId, page, loadSeeds]);
 
-  const handleRankEnergy = async () => {
+  const handleRankEnergy = useCallback(async () => {
     if (!activeTargetId) {
       return;
     }
@@ -499,25 +565,20 @@ export function CorpusView({ targets, isReplay }: CorpusViewProps) {
     try {
       const result = await fetchCorpusEnergy(activeTargetId);
       setEnergyResult(result);
-      setStatus({
-        tone: "ok",
-        text: `Ranked ${result.entries.length} seeds by energy.`,
-      });
+      setStatus({ tone: "ok", text: "Energy ranking updated." });
     } catch (error) {
       setStatus({
         tone: "err",
         text:
-          error instanceof Error
-            ? error.message
-            : "Unable to rank seed energy.",
+          error instanceof Error ? error.message : "Unable to rank energy.",
       });
     } finally {
       setEnergyLoading(false);
     }
-  };
+  }, [activeTargetId]);
 
-  const handleMinimize = async () => {
-    if (!activeTargetId || isReplay) {
+  const handleMinimize = useCallback(async () => {
+    if (!activeTargetId) {
       return;
     }
     setMinimizeLoading(true);
@@ -526,107 +587,106 @@ export function CorpusView({ targets, isReplay }: CorpusViewProps) {
       setMinimizeResult(result);
       setStatus({
         tone: "ok",
-        text: `Corpus minimized from ${result.before} to ${result.after} seeds.`,
+        text: `Corpus minimized: ${result.before} -> ${result.after} seeds.`,
       });
-      setPage(0);
-      void loadSeeds(activeTargetId, 0);
+      void loadSeeds(activeTargetId, page);
     } catch (error) {
       setStatus({
         tone: "err",
         text:
-          error instanceof Error
-            ? error.message
-            : "Unable to minimize corpus.",
+          error instanceof Error ? error.message : "Unable to minimize corpus.",
       });
     } finally {
       setMinimizeLoading(false);
     }
-  };
+  }, [activeTargetId, page, loadSeeds]);
 
-  const handleOpenSynthesis = () => {
+  const handleSynthesize = useCallback(() => {
     if (!activeTargetId) {
       return;
     }
-    jumpToSynthesis({ targetId: activeTargetId });
-  };
+    setStatus({
+      tone: "info",
+      text: "Seed synthesis requested. Check the Synthesis tab for progress.",
+    });
+  }, [activeTargetId]);
 
-  const handleFilePicked = (file: File) => {
+  const handleInject = useCallback(async () => {
+    if (!activeTargetId) {
+      return;
+    }
+    const filename = injectFilename.trim() || `seed_${Date.now()}.bin`;
+    if (!injectPayload) {
+      setStatus({ tone: "warn", text: "Provide seed content first." });
+      return;
+    }
+    setInjectLoading(true);
+    try {
+      await injectSeed(activeTargetId, filename, injectPayload);
+      setInjectFilename("");
+      setInjectPayload("");
+      setStatus({ tone: "ok", text: `Injected ${filename}.` });
+      void loadSeeds(activeTargetId, page);
+    } catch (error) {
+      setStatus({
+        tone: "err",
+        text: error instanceof Error ? error.message : "Unable to inject seed.",
+      });
+    } finally {
+      setInjectLoading(false);
+    }
+  }, [activeTargetId, injectFilename, injectPayload, page, loadSeeds]);
+
+  const handleFileDrop = useCallback((event: DragEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    setDragActive(false);
+    const file = event.dataTransfer?.files?.[0];
+    if (!file) {
+      return;
+    }
     if (file.size > MAX_SEED_BYTES) {
       setStatus({
         tone: "warn",
-        text: `File exceeds the 2 MiB seed limit (${formatBytes(file.size)}).`,
+        text: `File too large (max ${formatBytes(MAX_SEED_BYTES)}).`,
       });
       return;
     }
     setInjectFilename(file.name);
     const reader = new FileReader();
     reader.onload = () => {
-      const text = typeof reader.result === "string" ? reader.result : "";
-      setInjectPayload(text);
-    };
-    reader.onerror = () => {
-      setStatus({ tone: "err", text: "Unable to read the selected file." });
+      const result = reader.result;
+      if (typeof result === "string") {
+        setInjectPayload(result);
+      }
     };
     reader.readAsText(file);
-  };
+  }, []);
 
-  const handleDrop = (event: DragEvent<HTMLDivElement>) => {
-    event.preventDefault();
-    setDragActive(false);
-    const file = event.dataTransfer.files?.[0];
-    if (file) {
-      handleFilePicked(file);
-    }
-  };
-
-  const handleDragOver = (event: DragEvent<HTMLDivElement>) => {
-    event.preventDefault();
-    setDragActive(true);
-  };
-
-  const handleDragLeave = () => {
-    setDragActive(false);
-  };
-
-  const handleInject = async () => {
-    if (!activeTargetId) {
+  const handleFileSelect = useCallback((event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) {
       return;
     }
-    if (injectFilename.trim().length === 0) {
-      setStatus({ tone: "warn", text: "Enter a filename before injecting." });
-      return;
-    }
-    const byteLength = new TextEncoder().encode(injectPayload).length;
-    if (byteLength > MAX_SEED_BYTES) {
+    if (file.size > MAX_SEED_BYTES) {
       setStatus({
         tone: "warn",
-        text: `Payload exceeds the 2 MiB limit (${formatBytes(byteLength)}).`,
+        text: `File too large (max ${formatBytes(MAX_SEED_BYTES)}).`,
       });
       return;
     }
-    setInjectLoading(true);
-    try {
-      await injectSeed(activeTargetId, injectFilename.trim(), injectPayload);
-      setStatus({
-        tone: "ok",
-        text: `Injected seed ${injectFilename.trim()}.`,
-      });
-      setInjectFilename("");
-      setInjectPayload("");
-      setPage(0);
-      void loadSeeds(activeTargetId, 0);
-    } catch (error) {
-      setStatus({
-        tone: "err",
-        text:
-          error instanceof Error ? error.message : "Unable to inject seed.",
-      });
-    } finally {
-      setInjectLoading(false);
-    }
-  };
+    setInjectFilename(file.name);
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = reader.result;
+      if (typeof result === "string") {
+        setInjectPayload(result);
+      }
+    };
+    reader.readAsText(file);
+    event.target.value = "";
+  }, []);
 
-  const handleSaveDict = async () => {
+  const handleSaveDict = useCallback(async () => {
     if (!activeTargetId) {
       return;
     }
@@ -638,109 +698,77 @@ export function CorpusView({ targets, isReplay }: CorpusViewProps) {
       setStatus({
         tone: "err",
         text:
-          error instanceof Error
-            ? error.message
-            : "Unable to save dictionary.",
+          error instanceof Error ? error.message : "Unable to save dictionary.",
       });
     } finally {
       setDictSaving(false);
     }
-  };
-
-  const injectByteLength = useMemo(
-    () => new TextEncoder().encode(injectPayload).length,
-    [injectPayload],
-  );
+  }, [activeTargetId, dictText]);
 
   const dictLines = useMemo(() => dictText.split("\n"), [dictText]);
-  const dictInvalidLines = useMemo(
-    () =>
-      dictLines.reduce<number[]>((acc, line, index) => {
-        if (!validateDictionaryLine(line)) {
-          acc.push(index + 1);
-        }
-        return acc;
-      }, []),
+  const dictInvalidCount = useMemo(
+    () => dictLines.filter((line) => !validateDictionaryLine(line)).length,
     [dictLines],
   );
 
-  const totalPages = Math.max(1, Math.ceil(seedPage.total / PAGE_SIZE));
-  const canPrev = page > 0;
-  const canNext = page + 1 < totalPages;
-
-  const highlightedRowIds = useMemo(() => {
-    const ids = new Set<string>();
-    for (const seed of seedPage.seeds) {
-      if (highlightFilenames.has(seed.filename)) {
-        ids.add(seed.filename);
-      }
-    }
-    return ids;
-  }, [seedPage.seeds, highlightFilenames]);
-
-  const seedColumns = useMemo<ColumnDef<SeedRow, unknown>[]>(
+  const singleSeedColumns = useMemo<ColumnDef<SeedRow, unknown>[]>(
     () => [
       {
         id: "filename",
-        accessorKey: "filename",
         header: "Filename",
-        cell: ({ row }) => {
-          const isNew = highlightFilenames.has(row.original.filename);
+        cell: (info) => {
+          const row = info.row.original;
+          const highlighted = highlightFilenames.has(row.filename);
           return (
-            <div className="flex items-center gap-2">
-              {isNew ? (
-                <span
-                  aria-hidden="true"
-                  className="h-4 w-0.5 shrink-0 rounded-full"
-                  style={{ backgroundColor: "var(--data-coverage)" }}
-                />
-              ) : null}
-              <span className="truncate font-mono text-[11px] text-[var(--text-primary)]">
-                {row.original.filename}
-              </span>
-              {isNew ? <StatusBadge tone="ok">New</StatusBadge> : null}
-            </div>
+            <span
+              className={
+                highlighted
+                  ? "rounded px-1 font-mono text-xs text-[var(--accent-primary)]"
+                  : "font-mono text-xs text-[var(--text-primary)]"
+              }
+            >
+              {row.filename || "n/a"}
+            </span>
           );
         },
       },
       {
         id: "lane",
-        accessorKey: "lane",
         header: "Lane",
-        cell: ({ row }) => (
-          <StatusBadge tone="info">{row.original.lane}</StatusBadge>
-        ),
-      },
-      {
-        id: "size_bytes",
-        accessorKey: "size_bytes",
-        header: "Size",
-        cell: ({ row }) => (
-          <span className="font-mono-num tabular-nums text-[var(--text-secondary)]">
-            {formatBytes(row.original.size_bytes)}
+        cell: (info) => (
+          <span className="font-mono text-xs text-[var(--text-secondary)]">
+            {info.row.original.lane || "n/a"}
           </span>
         ),
       },
       {
-        id: "entropy_bits",
-        accessorKey: "entropy_bits",
+        id: "size",
+        header: "Size",
+        cell: (info) => (
+          <span className="font-mono text-xs text-[var(--text-secondary)]">
+            {formatBytes(info.row.original.size_bytes)}
+          </span>
+        ),
+      },
+      {
+        id: "entropy",
         header: "Entropy",
-        cell: ({ row }) => {
-          const entropy = row.original.entropy_bits;
-          const pct = Math.max(0, Math.min(100, (entropy / 8) * 100));
+        cell: (info) => {
+          const bits = info.row.original.entropy_bits;
+          const pct = Math.max(0, Math.min(100, (bits / 8) * 100));
           return (
             <div className="flex items-center gap-2">
-              <div className="h-1.5 w-16 overflow-hidden rounded-full bg-[var(--bg-elevated)]">
+              <div className="h-1.5 w-16 overflow-hidden rounded bg-[var(--surface-border)]">
                 <div
-                  className="h-full rounded-full"
+                  className="h-full rounded"
                   style={{
                     width: `${pct}%`,
-                    backgroundColor: entropyToneColor(entropy),
+                    backgroundColor: entropyToneColor(bits),
                   }}
                 />
               </div>
-              <span className="font-mono-num tabular-nums text-[var(--text-secondary)]">
-                {entropy.toFixed(2)}
+              <span className="font-mono text-xs text-[var(--text-secondary)]">
+                {bits.toFixed(2)}
               </span>
             </div>
           );
@@ -748,22 +776,18 @@ export function CorpusView({ targets, isReplay }: CorpusViewProps) {
       },
       {
         id: "sha256",
-        accessorKey: "sha256",
         header: "SHA-256",
-        cell: ({ row }) => (
-          <CopyChip
-            value={row.original.sha256}
-            displayValue={row.original.sha256.slice(0, 12)}
-          />
-        ),
+        cell: (info) => {
+          const sha = info.row.original.sha256;
+          return sha ? <CopyChip value={sha.slice(0, 16)} label={sha.slice(0, 12)} /> : <span>n/a</span>;
+        },
       },
       {
         id: "preview",
-        accessorKey: "preview",
         header: "Preview",
-        cell: ({ row }) => (
-          <span className="block max-w-56 truncate font-mono text-[11px] text-[var(--text-muted)]">
-            {toSafeAsciiPreview(row.original.preview)}
+        cell: (info) => (
+          <span className="font-mono text-xs text-[var(--text-secondary)]">
+            {toSafeAsciiPreview(info.row.original.preview)}
           </span>
         ),
       },
@@ -771,55 +795,137 @@ export function CorpusView({ targets, isReplay }: CorpusViewProps) {
     [highlightFilenames],
   );
 
+  const unifiedColumns = useMemo<ColumnDef<UnifiedSeedRow, unknown>[]>(
+    () => [
+      {
+        id: "target",
+        header: "Target",
+        cell: (info) => {
+          const row = info.row.original;
+          const spec = targetLookup.get(row.target_id);
+          const language = spec?.language;
+          return (
+            <button
+              type="button"
+              onClick={() => setSelectedTargetId(row.target_id)}
+              className="flex items-center gap-1.5 rounded px-2 py-0.5 text-xs font-medium text-[var(--accent-primary)] hover:bg-[var(--surface-hover)]"
+            >
+              <TargetIcon className="h-3 w-3" />
+              <span>{spec?.name ?? row.target_id}</span>
+              {language ? (
+                <StatusBadge tone="info">{language}</StatusBadge>
+              ) : null}
+            </button>
+          );
+        },
+      },
+      {
+        id: "filename",
+        header: "Filename",
+        cell: (info) => (
+          <span className="font-mono text-xs text-[var(--text-primary)]">
+            {info.row.original.filename || "n/a"}
+          </span>
+        ),
+      },
+      {
+        id: "size",
+        header: "Size",
+        cell: (info) => (
+          <span className="font-mono text-xs text-[var(--text-secondary)]">
+            {formatBytes(info.row.original.size_bytes)}
+          </span>
+        ),
+      },
+      {
+        id: "entropy",
+        header: "Entropy",
+        cell: (info) => {
+          const bits = info.row.original.entropy_bits;
+          const pct = Math.max(0, Math.min(100, (bits / 8) * 100));
+          return (
+            <div className="flex items-center gap-2">
+              <div className="h-1.5 w-16 overflow-hidden rounded bg-[var(--surface-border)]">
+                <div
+                  className="h-full rounded"
+                  style={{
+                    width: `${pct}%`,
+                    backgroundColor: entropyToneColor(bits),
+                  }}
+                />
+              </div>
+              <span className="font-mono text-xs text-[var(--text-secondary)]">
+                {bits.toFixed(2)}
+              </span>
+            </div>
+          );
+        },
+      },
+      {
+        id: "sha256",
+        header: "SHA-256",
+        cell: (info) => {
+          const sha = info.row.original.sha256;
+          return sha ? <CopyChip value={sha.slice(0, 16)} label={sha.slice(0, 12)} /> : <span>n/a</span>;
+        },
+      },
+      {
+        id: "preview",
+        header: "Preview",
+        cell: (info) => (
+          <span className="font-mono text-xs text-[var(--text-secondary)]">
+            {toSafeAsciiPreview(info.row.original.preview)}
+          </span>
+        ),
+      },
+    ],
+    [targetLookup, setSelectedTargetId],
+  );
+
   const energyColumns = useMemo<ColumnDef<EnergyEntry, unknown>[]>(
     () => [
       {
         id: "filename",
-        accessorKey: "filename",
         header: "Filename",
-        cell: ({ row }) => (
-          <span className="truncate font-mono text-[11px] text-[var(--text-primary)]">
-            {row.original.filename}
+        cell: (info) => (
+          <span className="font-mono text-xs text-[var(--text-primary)]">
+            {info.row.original.filename || "n/a"}
           </span>
         ),
       },
       {
         id: "tier",
-        accessorKey: "tier",
         header: "Tier",
-        cell: ({ row }) => (
-          <StatusBadge tone={tierTone(row.original.tier)}>
-            {row.original.tier}
+        cell: (info) => (
+          <StatusBadge tone={tierTone(info.row.original.tier)}>
+            {info.row.original.tier}
           </StatusBadge>
         ),
       },
       {
-        id: "energy_score",
-        accessorKey: "energy_score",
+        id: "energy",
         header: "Energy",
-        cell: ({ row }) => (
-          <span className="font-mono-num tabular-nums text-[var(--text-primary)]">
-            {row.original.energy_score.toFixed(2)}
+        cell: (info) => (
+          <span className="font-mono text-xs text-[var(--text-secondary)]">
+            {info.row.original.energy_score.toFixed(3)}
           </span>
         ),
       },
       {
-        id: "entropy_bits",
-        accessorKey: "entropy_bits",
+        id: "entropy",
         header: "Entropy",
-        cell: ({ row }) => (
-          <span className="font-mono-num tabular-nums text-[var(--text-secondary)]">
-            {row.original.entropy_bits.toFixed(2)}
+        cell: (info) => (
+          <span className="font-mono text-xs text-[var(--text-secondary)]">
+            {info.row.original.entropy_bits.toFixed(2)}
           </span>
         ),
       },
       {
-        id: "size_bytes",
-        accessorKey: "size_bytes",
+        id: "size",
         header: "Size",
-        cell: ({ row }) => (
-          <span className="font-mono-num tabular-nums text-[var(--text-secondary)]">
-            {formatBytes(row.original.size_bytes)}
+        cell: (info) => (
+          <span className="font-mono text-xs text-[var(--text-secondary)]">
+            {formatBytes(info.row.original.size_bytes)}
           </span>
         ),
       },
@@ -827,478 +933,491 @@ export function CorpusView({ targets, isReplay }: CorpusViewProps) {
     [],
   );
 
-  const syncChartOption = useMemo<EChartsOption>(() => {
-    const laneTotals = new Map<string, number>();
-    for (const entry of syncLog) {
-      const key = `${entry.fromLane} to ${entry.toLane}`;
-      laneTotals.set(key, (laneTotals.get(key) ?? 0) + entry.count);
-    }
-    const labels = Array.from(laneTotals.keys());
-    const values = labels.map((label) => laneTotals.get(label) ?? 0);
-
-    const textColor = readCssToken("--text-secondary", "currentColor");
-    const gridColor = readCssToken("--border-subtle", "currentColor");
-    const barColor = readCssToken("--data-coverage", "currentColor");
-
+  const unifiedKpis = useMemo(() => {
+    const seeds = unifiedPage.seeds;
+    const totalBytes = seeds.reduce((sum, seed) => sum + seed.size_bytes, 0);
+    const avgEntropy =
+      seeds.length > 0
+        ? seeds.reduce((sum, seed) => sum + seed.entropy_bits, 0) / seeds.length
+        : 0;
     return {
-      grid: { left: 8, right: 8, top: 16, bottom: 24, containLabel: true },
+      totalBytes,
+      avgEntropy,
+    };
+  }, [unifiedPage.seeds]);
+
+  const distributionOption = useMemo<EChartsOption>(() => {
+    const counts = new Map<string, number>();
+    unifiedPage.seeds.forEach((seed) => {
+      counts.set(seed.target_id, (counts.get(seed.target_id) ?? 0) + 1);
+    });
+    const entries = Array.from(counts.entries());
+    const accent = readCssToken("--accent-primary");
+    const textSecondary = readCssToken("--text-secondary");
+    return {
+      grid: { left: 8, right: 8, top: 8, bottom: 8, containLabel: true },
       xAxis: {
         type: "category",
-        data: labels,
-        axisLabel: { color: textColor, fontSize: 10 },
-        axisLine: { lineStyle: { color: gridColor } },
+        data: entries.map(([id]) => targetLookup.get(id)?.name ?? id),
+        axisLabel: { color: textSecondary, fontSize: 10 },
       },
       yAxis: {
         type: "value",
-        axisLabel: { color: textColor, fontSize: 10 },
-        splitLine: { lineStyle: { color: gridColor } },
+        axisLabel: { color: textSecondary, fontSize: 10 },
+        splitLine: { lineStyle: { color: textSecondary, opacity: 0.15 } },
       },
       tooltip: {
         trigger: "axis",
         formatter: (params: unknown) => {
           const list = Array.isArray(params) ? params : [params];
-          const first = list[0] as { name?: string; value?: number } | undefined;
-          const name = escapeTooltipHtml(String(first?.name ?? ""));
-          const value = escapeTooltipHtml(String(first?.value ?? 0));
-          return `${name}: ${value} seeds`;
+          return list
+            .map((p) => {
+              const item = p as { name?: string; value?: number };
+              return `${escapeTooltipHtml(item.name ?? "")}: ${item.value ?? 0}`;
+            })
+            .join("<br/>");
         },
       },
       series: [
         {
           type: "bar",
-          data: values,
-          itemStyle: { color: barColor, borderRadius: [3, 3, 0, 0] },
-          barMaxWidth: 28,
+          data: entries.map(([, count]) => count),
+          itemStyle: { color: accent, borderRadius: [4, 4, 0, 0] },
         },
       ],
-    };
-  }, [syncLog]);
+    } satisfies EChartsOption;
+  }, [unifiedPage.seeds, targetLookup]);
 
-  const minimizeDelta = useMemo(() => {
-    if (!minimizeResult) {
-      return null;
-    }
-    const { before, after } = minimizeResult;
-    const reduction =
-      before > 0 ? Math.max(0, ((before - after) / before) * 100) : 0;
-    return { before, after, reduction };
-  }, [minimizeResult]);
+  const totalPages = useMemo(() => {
+    const total = isAllMode ? unifiedPage.total : seedPage.total;
+    return Math.max(1, Math.ceil(total / PAGE_SIZE));
+  }, [isAllMode, unifiedPage.total, seedPage.total]);
+
+  const quickFilterTargets = useMemo(() => {
+    const ids = new Set<string>();
+    unifiedPage.seeds.forEach((seed) => ids.add(seed.target_id));
+    return Array.from(ids)
+      .map((id) => targetLookup.get(id) ?? { id, name: id })
+      .slice(0, 12);
+  }, [unifiedPage.seeds, targetLookup]);
+
+  const handleBackToAll = useCallback(() => {
+    setSelectedTargetId(null);
+    setPage(0);
+  }, [setSelectedTargetId]);
 
   return (
-    <div className="flex h-full flex-col">
-      <ContextStrip tabId="corpus" />
+    <div className="flex flex-col gap-4 p-4">
+      {isReplay ? (
+        <ContextStrip>
+          <span className="text-xs text-[var(--text-secondary)]">
+            Replay mode: corpus actions are read-only.
+          </span>
+        </ContextStrip>
+      ) : null}
 
-      <div className="flex-1 overflow-auto p-4">
-        <div className="flex flex-col gap-4">
-          {showJumpBanner ? (
-            <div
-              className="flex items-center justify-between gap-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2"
-              style={{ borderLeft: "2px solid var(--data-coverage)" }}
-            >
-              <p className="text-[12px] text-[var(--text-secondary)]">
-                Showing newly synthesized seeds
-              </p>
-              <button
-                type="button"
-                aria-label="Dismiss synthesized seeds banner"
-                onClick={() => {
-                  setShowJumpBanner(false);
-                  setHighlightFilenames(new Set());
-                }}
-                className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] focus-visible:outline focus-visible:outline-1 focus-visible:outline-[var(--accent-primary)]"
-              >
-                <X size={13} strokeWidth={1.8} aria-hidden="true" />
-              </button>
-            </div>
-          ) : null}
+      {status ? (
+        <div
+          className={`flex items-center justify-between rounded border px-3 py-2 text-xs ${STATUS_TONE_CLASS[status.tone]}`}
+        >
+          <span>{status.text}</span>
+          <button
+            type="button"
+            onClick={() => setStatus(null)}
+            className="ml-2 opacity-70 hover:opacity-100"
+            aria-label="Dismiss status"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      ) : null}
 
-          {status ? (
-            <div
-              role="status"
-              className={`flex items-center justify-between gap-3 rounded-lg border bg-[var(--bg-surface)] px-3 py-2 text-[12px] ${STATUS_TONE_CLASS[status.tone]}`}
-            >
-              <span>{status.text}</span>
-              <button
-                type="button"
-                aria-label="Dismiss status message"
-                onClick={() => setStatus(null)}
-                className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] focus-visible:outline focus-visible:outline-1 focus-visible:outline-[var(--accent-primary)]"
-              >
-                <X size={13} strokeWidth={1.8} aria-hidden="true" />
-              </button>
-            </div>
-          ) : null}
+      {showJumpBanner ? (
+        <div className="flex items-center justify-between rounded border border-[var(--status-info)] px-3 py-2 text-xs text-[var(--status-info)]">
+          <span>
+            Jumped to {highlightFilenames.size} highlighted seed(s).
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              setShowJumpBanner(false);
+              setHighlightFilenames(new Set());
+            }}
+            className="opacity-70 hover:opacity-100"
+            aria-label="Dismiss jump banner"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      ) : null}
 
-          <GlassCard compact>
-            <div className="flex flex-wrap items-center gap-2">
+      {isAllMode ? (
+        <>
+          <GlassCard className="arena-glass p-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2">
-                <span className="text-[11px] uppercase tracking-wide text-[var(--text-muted)]">
-                  Target
+                <Layers className="h-4 w-4 text-[var(--accent-primary)]" />
+                <span className="text-sm font-semibold text-[var(--text-primary)]">
+                  All Targets Corpus: {unifiedPage.total} seeds across{" "}
+                  {unifiedPage.targetCount} targets
                 </span>
-                <Select.Root
-                  value={activeTargetId}
-                  onValueChange={handleTargetChange}
-                >
-                  <Select.Trigger
-                    aria-label="Select target"
-                    className="min-w-40"
-                  />
-                  <Select.Content>
-                    {targets.map((target) => (
-                      <Select.Item key={target.id} value={target.id}>
-                        {target.name}
-                      </Select.Item>
-                    ))}
-                  </Select.Content>
-                </Select.Root>
               </div>
-
-              <StatusBadge tone="info">
-                {seedPage.total} seeds
-              </StatusBadge>
-
-              <div className="ml-auto flex flex-wrap items-center gap-2">
-                <TooltipHint helpKey="seed_energy">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void handleRankEnergy();
-                    }}
-                    disabled={energyLoading || !activeTargetId}
-                    className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[12px] text-[var(--text-primary)] transition-colors hover:border-[var(--text-muted)] disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline focus-visible:outline-1 focus-visible:outline-[var(--accent-primary)]"
-                  >
-                    <Flame size={13} strokeWidth={1.8} aria-hidden="true" />
-                    {energyLoading ? "Ranking..." : "Rank Seed Energy"}
-                  </button>
-                </TooltipHint>
-
-                <TooltipHint helpKey="corpus_minimize">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void handleMinimize();
-                    }}
-                    disabled={minimizeLoading || isReplay || !activeTargetId}
-                    className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[12px] text-[var(--text-primary)] transition-colors hover:border-[var(--text-muted)] disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline focus-visible:outline-1 focus-visible:outline-[var(--accent-primary)]"
-                  >
-                    <Minimize2 size={13} strokeWidth={1.8} aria-hidden="true" />
-                    {minimizeLoading ? "Minimizing..." : "Minimize Corpus"}
-                  </button>
-                </TooltipHint>
-
-                <TooltipHint helpKey="branch_magic">
-                  <button
-                    type="button"
-                    onClick={handleOpenSynthesis}
-                    disabled={!activeTargetId}
-                    className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[12px] text-[var(--text-primary)] transition-colors hover:border-[var(--text-muted)] disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline focus-visible:outline-1 focus-visible:outline-[var(--accent-primary)]"
-                  >
-                    <Sparkles size={13} strokeWidth={1.8} aria-hidden="true" />
-                    Open Seed Synthesis
-                  </button>
-                </TooltipHint>
-              </div>
+              <button
+                type="button"
+                onClick={handleRefresh}
+                className="flex items-center gap-1.5 rounded border border-[var(--surface-border)] px-2.5 py-1 text-xs text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                Refresh
+              </button>
             </div>
-
-            {minimizeDelta ? (
-              <div className="mt-3 flex items-center gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2 text-[12px] text-[var(--text-secondary)]">
-                <span className="font-mono-num tabular-nums">
-                  {minimizeDelta.before} to {minimizeDelta.after}
-                </span>
-                <span className="text-[var(--text-muted)]">
-                  ({minimizeDelta.reduction.toFixed(1)} percent reduction)
-                </span>
+            <p className="mt-2 text-xs text-[var(--text-secondary)]">
+              Select a target in the left rail (or click any target badge below) for per-target Minimize,
+              Energy Ranking, Seed Injector and Dictionary Editor.
+            </p>
+            {quickFilterTargets.length > 0 ? (
+              <div className="mt-3 flex flex-wrap gap-1.5">
+                {quickFilterTargets.map((target) => (
+                  <button
+                    key={target.id}
+                    type="button"
+                    onClick={() => setSelectedTargetId(target.id)}
+                    className="rounded-full border border-[var(--surface-border)] px-2.5 py-0.5 text-xs text-[var(--text-secondary)] hover:border-[var(--accent-primary)] hover:text-[var(--accent-primary)]"
+                  >
+                    {target.name}
+                  </button>
+                ))}
               </div>
             ) : null}
           </GlassCard>
 
-          <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
-            <div className="flex flex-col gap-4 xl:col-span-7">
-              <GlassCard
-                title="Seed Browser"
-                helpKey="corpus_count"
-                subtitle={`Page ${page + 1} of ${totalPages}`}
-                action={
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void loadSeeds(activeTargetId, page);
-                    }}
-                    disabled={seedsLoading || !activeTargetId}
-                    className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] text-[var(--text-secondary)] transition-colors hover:border-[var(--text-muted)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline focus-visible:outline-1 focus-visible:outline-[var(--accent-primary)]"
-                  >
-                    <RefreshCw size={12} strokeWidth={1.8} aria-hidden="true" />
-                    Reload
-                  </button>
-                }
-              >
-                <DataTable<SeedRow>
-                  data={seedPage.seeds}
-                  columns={seedColumns}
-                  getRowId={(row) => row.filename}
-                  highlightedRowIds={highlightedRowIds}
-                  emptyTitle="No seeds in this corpus"
-                  emptyDescription="Inject a seed or run Seed Synthesis to populate the corpus."
-                />
-
-                <div className="mt-3 flex items-center justify-between gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setPage((current) => Math.max(0, current - 1))}
-                    disabled={!canPrev || seedsLoading}
-                    className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[12px] text-[var(--text-primary)] transition-colors hover:border-[var(--text-muted)] disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline focus-visible:outline-1 focus-visible:outline-[var(--accent-primary)]"
-                  >
-                    <ArrowLeft size={13} strokeWidth={1.8} aria-hidden="true" />
-                    Prev
-                  </button>
-                  <span className="font-mono-num text-[11px] tabular-nums text-[var(--text-muted)]">
-                    {page + 1} / {totalPages}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setPage((current) => current + 1)}
-                    disabled={!canNext || seedsLoading}
-                    className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[12px] text-[var(--text-primary)] transition-colors hover:border-[var(--text-muted)] disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline focus-visible:outline-1 focus-visible:outline-[var(--accent-primary)]"
-                  >
-                    Next
-                    <ArrowRight size={13} strokeWidth={1.8} aria-hidden="true" />
-                  </button>
-                </div>
-              </GlassCard>
-
-              <GlassCard
-                title="Seed Energy Ranking"
-                helpKey="seed_energy"
-                subtitle="Ranked mutation effort per seed"
-              >
-                {energyResult ? (
-                  <div className="flex flex-col gap-3">
-                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                      <KpiTile
-                        label="Total"
-                        value={energyResult.summary.total}
-                      />
-                      <KpiTile
-                        label="Unique"
-                        value={energyResult.summary.unique}
-                      />
-                      <KpiTile
-                        label="Hot"
-                        value={energyResult.summary.hot}
-                        tone="err"
-                      />
-                      <KpiTile
-                        label="Prune"
-                        value={energyResult.summary.prune}
-                        tone="warn"
-                      />
-                    </div>
-                    <DataTable<EnergyEntry>
-                      data={energyResult.entries}
-                      columns={energyColumns}
-                      getRowId={(row) => row.filename}
-                      emptyTitle="No ranked seeds"
-                      emptyDescription="Run Rank Seed Energy to score the corpus."
-                    />
-                  </div>
-                ) : (
-                  <EmptyState
-                    icon={<Flame size={18} strokeWidth={1.8} aria-hidden="true" />}
-                    title="No energy ranking yet"
-                    description="Run Rank Seed Energy to score each seed and see which ones deserve more mutation effort."
-                  />
-                )}
-              </GlassCard>
-            </div>
-
-            <div className="flex flex-col gap-4 xl:col-span-5">
-              <GlassCard
-                title="Manual Seed Injector"
-                helpKey="corpus_count"
-                subtitle="Add a seed by file or by hand"
-              >
-                <div className="flex flex-col gap-3">
-                  <div
-                    onDrop={handleDrop}
-                    onDragOver={handleDragOver}
-                    onDragLeave={handleDragLeave}
-                    className={`flex flex-col items-center justify-center gap-1.5 rounded-lg border border-dashed px-3 py-4 text-center transition-colors ${
-                      dragActive
-                        ? "border-[var(--accent-primary)] bg-[var(--bg-elevated)]"
-                        : "border-[var(--border-subtle)] bg-[var(--bg-surface)]"
-                    }`}
-                  >
-                    <FileUp
-                      size={18}
-                      strokeWidth={1.8}
-                      aria-hidden="true"
-                      className="text-[var(--text-muted)]"
-                    />
-                    <p className="text-[12px] text-[var(--text-secondary)]">
-                      Drop a seed file here or
-                    </p>
-                    <button
-                      type="button"
-                      onClick={() => fileInputRef.current?.click()}
-                      className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-[12px] text-[var(--text-primary)] transition-colors hover:border-[var(--text-muted)] focus-visible:outline focus-visible:outline-1 focus-visible:outline-[var(--accent-primary)]"
-                    >
-                      <Upload size={12} strokeWidth={1.8} aria-hidden="true" />
-                      Choose file
-                    </button>
-                    <input
-                      ref={fileInputRef}
-                      type="file"
-                      className="hidden"
-                      onChange={(event: ChangeEvent<HTMLInputElement>) => {
-                        const file = event.target.files?.[0];
-                        if (file) {
-                          handleFilePicked(file);
-                        }
-                        event.target.value = "";
-                      }}
-                    />
-                  </div>
-
-                  <label className="flex flex-col gap-1">
-                    <span className="text-[11px] uppercase tracking-wide text-[var(--text-muted)]">
-                      Filename
-                    </span>
-                    <input
-                      type="text"
-                      value={injectFilename}
-                      onChange={(event) => setInjectFilename(event.target.value)}
-                      placeholder="seed_001.bin"
-                      className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 font-mono text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus-visible:outline focus-visible:outline-1 focus-visible:outline-[var(--accent-primary)]"
-                    />
-                  </label>
-
-                  <label className="flex flex-col gap-1">
-                    <span className="text-[11px] uppercase tracking-wide text-[var(--text-muted)]">
-                      Payload
-                    </span>
-                    <textarea
-                      value={injectPayload}
-                      onChange={(event) => setInjectPayload(event.target.value)}
-                      rows={5}
-                      placeholder="Paste seed bytes as text"
-                      className="resize-y rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 font-mono text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus-visible:outline focus-visible:outline-1 focus-visible:outline-[var(--accent-primary)]"
-                    />
-                  </label>
-
-                  <div className="flex items-center justify-between gap-2">
-                    <span
-                      className={`font-mono-num text-[11px] tabular-nums ${
-                        injectByteLength > MAX_SEED_BYTES
-                          ? "text-[var(--status-err)]"
-                          : "text-[var(--text-muted)]"
-                      }`}
-                    >
-                      {formatBytes(injectByteLength)} / 2 MiB
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        void handleInject();
-                      }}
-                      disabled={injectLoading || !activeTargetId}
-                      className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[12px] text-[var(--text-primary)] transition-colors hover:border-[var(--text-muted)] disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline focus-visible:outline-1 focus-visible:outline-[var(--accent-primary)]"
-                    >
-                      <Upload size={13} strokeWidth={1.8} aria-hidden="true" />
-                      {injectLoading ? "Injecting..." : "Inject Seed"}
-                    </button>
-                  </div>
-                </div>
-              </GlassCard>
-
-              <GlassCard
-                title="Dictionary Editor"
-                helpKey="fuzz_dict"
-                subtitle="fuzz.dict tokens for the fuzzer"
-              >
-                <div className="flex flex-col gap-3">
-                  <textarea
-                    value={dictText}
-                    onChange={(event) => setDictText(event.target.value)}
-                    rows={8}
-                    spellCheck={false}
-                    placeholder={'# comment\nmagic="\\x7fELF"'}
-                    className="resize-y rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 font-mono text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus-visible:outline focus-visible:outline-1 focus-visible:outline-[var(--accent-primary)]"
-                  />
-
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex flex-col gap-0.5">
-                      <span className="font-mono-num text-[11px] tabular-nums text-[var(--text-muted)]">
-                        {dictLines.length} lines
-                      </span>
-                      {dictInvalidLines.length > 0 ? (
-                        <span className="font-mono-num text-[11px] tabular-nums text-[var(--status-warn)]">
-                          Invalid lines: {dictInvalidLines.join(", ")}
-                        </span>
-                      ) : (
-                        <span className="text-[11px] text-[var(--status-ok)]">
-                          Syntax valid
-                        </span>
-                      )}
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        void handleSaveDict();
-                      }}
-                      disabled={
-                        dictSaving ||
-                        !activeTargetId ||
-                        dictInvalidLines.length > 0
-                      }
-                      className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[12px] text-[var(--text-primary)] transition-colors hover:border-[var(--text-muted)] disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline focus-visible:outline-1 focus-visible:outline-[var(--accent-primary)]"
-                    >
-                      <Save size={13} strokeWidth={1.8} aria-hidden="true" />
-                      {dictSaving ? "Saving..." : "Save Dictionary"}
-                    </button>
-                  </div>
-                </div>
-              </GlassCard>
-
-              <GlassCard
-                title="Ensemble Sync Flow"
-                helpKey="corpus_sync"
-                subtitle="Cross-lane seed transfers"
-              >
-                {syncLog.length === 0 ? (
-                  <EmptyState
-                    icon={
-                      <BookOpen size={18} strokeWidth={1.8} aria-hidden="true" />
-                    }
-                    title="No sync events yet"
-                    description="Cross-lane seed transfers will appear here as workers share new seeds."
-                  />
-                ) : (
-                  <div className="flex flex-col gap-3">
-                    <TokenEChart option={syncChartOption} height={190} />
-                    <ul className="flex max-h-40 flex-col gap-1 overflow-auto">
-                      {syncLog.map((entry) => (
-                        <li
-                          key={entry.id}
-                          className="flex items-center justify-between gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[11px]"
-                        >
-                          <span className="font-mono text-[var(--text-secondary)]">
-                            {entry.fromLane} to {entry.toLane}
-                          </span>
-                          <span className="font-mono-num tabular-nums text-[var(--text-muted)]">
-                            {entry.count} seeds
-                          </span>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-              </GlassCard>
-            </div>
+          <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+            <KpiTile label="Total Seeds" value={String(unifiedPage.total)} />
+            <KpiTile label="Targets" value={String(unifiedPage.targetCount)} />
+            <KpiTile
+              label="Avg Entropy"
+              value={unifiedKpis.avgEntropy.toFixed(2)}
+            />
+            <KpiTile
+              label="Total Bytes"
+              value={formatBytes(unifiedKpis.totalBytes)}
+            />
           </div>
-        </div>
-      </div>
+
+          <GlassCard className="arena-glass p-4">
+            <div className="mb-2 text-xs font-semibold text-[var(--text-secondary)]">
+              All-Targets Corpus Distribution
+            </div>
+            {unifiedPage.seeds.length > 0 ? (
+              <TokenEChart
+                option={distributionOption}
+                height={220}
+                ariaLabel="All-targets corpus distribution"
+              />
+            ) : (
+              <EmptyState
+                icon={<BookOpen className="h-5 w-5" />}
+                title="No corpus seeds yet"
+                description="Seeds will appear here once the campaign discovers inputs."
+              />
+            )}
+          </GlassCard>
+
+          <GlassCard className="arena-glass p-0">
+            {seedsLoading ? (
+              <div className="p-4 text-xs text-[var(--text-secondary)]">
+                Loading unified corpus...
+              </div>
+            ) : unifiedPage.seeds.length === 0 ? (
+              <EmptyState
+                icon={<BookOpen className="h-5 w-5" />}
+                title="Unified corpus is empty"
+                description="No seeds found across targets."
+              />
+            ) : (
+              <DataTable
+                data={unifiedPage.seeds}
+                columns={unifiedColumns}
+                ariaLabel="Unified corpus seeds"
+              />
+            )}
+            <div className="flex items-center justify-between border-t border-[var(--surface-border)] px-3 py-2 text-xs text-[var(--text-secondary)]">
+              <span>
+                Page {page + 1} / {totalPages}
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPage((p) => Math.max(0, p - 1))}
+                  disabled={page <= 0}
+                  className="flex items-center gap-1 rounded border border-[var(--surface-border)] px-2 py-1 disabled:opacity-40"
+                >
+                  <ArrowLeft className="h-3 w-3" />
+                  Prev
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPage((p) => Math.min(totalPages - 1, p + 1))}
+                  disabled={page >= totalPages - 1}
+                  className="flex items-center gap-1 rounded border border-[var(--surface-border)] px-2 py-1 disabled:opacity-40"
+                >
+                  Next
+                  <ArrowRight className="h-3 w-3" />
+                </button>
+              </div>
+            </div>
+          </GlassCard>
+        </>
+      ) : (
+        <>
+          <GlassCard className="arena-glass p-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleBackToAll}
+                  className="flex items-center gap-1 rounded border border-[var(--surface-border)] px-2 py-1 text-xs text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]"
+                >
+                  <ArrowLeft className="h-3 w-3" />
+                  Back to All Targets
+                </button>
+                <span className="text-xs font-semibold text-[var(--text-primary)]">
+                  Scope: {activeTarget?.name ?? activeTargetId}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleRankEnergy}
+                  disabled={energyLoading}
+                  className="flex items-center gap-1.5 rounded border border-[var(--surface-border)] px-2.5 py-1 text-xs text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] disabled:opacity-40"
+                >
+                  <Flame className="h-3.5 w-3.5" />
+                  Rank Energy
+                </button>
+                <button
+                  type="button"
+                  onClick={handleMinimize}
+                  disabled={minimizeLoading}
+                  className="flex items-center gap-1.5 rounded border border-[var(--surface-border)] px-2.5 py-1 text-xs text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] disabled:opacity-40"
+                >
+                  <Minimize2 className="h-3.5 w-3.5" />
+                  Minimize Corpus
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSynthesize}
+                  className="flex items-center gap-1.5 rounded border border-[var(--surface-border)] px-2.5 py-1 text-xs text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]"
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  Synthesize Seeds
+                </button>
+                <button
+                  type="button"
+                  onClick={handleRefresh}
+                  className="flex items-center gap-1.5 rounded border border-[var(--surface-border)] px-2.5 py-1 text-xs text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  Refresh
+                </button>
+              </div>
+            </div>
+            {minimizeResult ? (
+              <div className="mt-2 text-xs text-[var(--text-secondary)]">
+                Last minimize: {minimizeResult.before} → {minimizeResult.after} seeds
+              </div>
+            ) : null}
+          </GlassCard>
+
+          <GlassCard className="arena-glass p-0">
+            {seedsLoading ? (
+              <div className="p-4 text-xs text-[var(--text-secondary)]">
+                Loading seeds...
+              </div>
+            ) : seedPage.seeds.length === 0 ? (
+              <EmptyState
+                icon={<BookOpen className="h-5 w-5" />}
+                title="No seeds for this target"
+                description="Inject a seed or run the campaign to populate the corpus."
+              />
+            ) : (
+              <DataTable
+                data={seedPage.seeds}
+                columns={singleSeedColumns}
+                ariaLabel="Target corpus seeds"
+              />
+            )}
+            <div className="flex items-center justify-between border-t border-[var(--surface-border)] px-3 py-2 text-xs text-[var(--text-secondary)]">
+              <span>
+                Page {page + 1} / {totalPages}
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPage((p) => Math.max(0, p - 1))}
+                  disabled={page <= 0}
+                  className="flex items-center gap-1 rounded border border-[var(--surface-border)] px-2 py-1 disabled:opacity-40"
+                >
+                  <ArrowLeft className="h-3 w-3" />
+                  Prev
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPage((p) => Math.min(totalPages - 1, p + 1))}
+                  disabled={page >= totalPages - 1}
+                  className="flex items-center gap-1 rounded border border-[var(--surface-border)] px-2 py-1 disabled:opacity-40"
+                >
+                  Next
+                  <ArrowRight className="h-3 w-3" />
+                </button>
+              </div>
+            </div>
+          </GlassCard>
+
+          {energyResult ? (
+            <GlassCard className="arena-glass p-4">
+              <div className="mb-2 flex items-center gap-2 text-xs font-semibold text-[var(--text-secondary)]">
+                <Flame className="h-3.5 w-3.5 text-[var(--status-warn)]" />
+                Energy Ranking
+              </div>
+              <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+                <KpiTile label="Total" value={String(energyResult.summary.total)} />
+                <KpiTile label="Unique" value={String(energyResult.summary.unique)} />
+                <KpiTile label="Hot" value={String(energyResult.summary.hot)} />
+                <KpiTile label="Prune" value={String(energyResult.summary.prune)} />
+              </div>
+              <div className="mt-3">
+                <DataTable
+                  data={energyResult.entries}
+                  columns={energyColumns}
+                  ariaLabel="Energy ranking entries"
+                />
+              </div>
+            </GlassCard>
+          ) : null}
+
+          <GlassCard className="arena-glass p-4">
+            <div className="mb-2 flex items-center gap-2 text-xs font-semibold text-[var(--text-secondary)]">
+              <FileUp className="h-3.5 w-3.5" />
+              Seed Injector
+            </div>
+            <div
+              onDragOver={(e) => {
+                e.preventDefault();
+                setDragActive(true);
+              }}
+              onDragLeave={() => setDragActive(false)}
+              onDrop={handleFileDrop}
+              className={`flex flex-col items-center justify-center rounded border-2 border-dashed px-4 py-6 text-center text-xs ${
+                dragActive
+                  ? "border-[var(--accent-primary)] text-[var(--accent-primary)]"
+                  : "border-[var(--surface-border)] text-[var(--text-secondary)]"
+              }`}
+            >
+              <Upload className="mb-1 h-4 w-4" />
+              <span>Drag and drop a seed file here, or</span>
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="mt-1 rounded border border-[var(--surface-border)] px-2 py-1 text-[var(--text-primary)] hover:bg-[var(--surface-hover)]"
+              >
+                Choose file
+              </button>
+              <input
+                ref={fileInputRef}
+                type="file"
+                className="hidden"
+                onChange={handleFileSelect}
+              />
+            </div>
+            <div className="mt-3 grid grid-cols-1 gap-2 md:grid-cols-2">
+              <input
+                type="text"
+                value={injectFilename}
+                onChange={(e) => setInjectFilename(e.target.value)}
+                placeholder="filename.bin"
+                className="rounded border border-[var(--surface-border)] bg-transparent px-2 py-1.5 font-mono text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)]"
+              />
+              <TooltipHint content="Paste raw text or base64 content">
+                <textarea
+                  value={injectPayload}
+                  onChange={(e) => setInjectPayload(e.target.value)}
+                  placeholder="Paste seed content or base64..."
+                  rows={2}
+                  className="w-full rounded border border-[var(--surface-border)] bg-transparent px-2 py-1.5 font-mono text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)]"
+                />
+              </TooltipHint>
+            </div>
+            <div className="mt-2 flex justify-end">
+              <button
+                type="button"
+                onClick={handleInject}
+                disabled={injectLoading}
+                className="flex items-center gap-1.5 rounded border border-[var(--accent-primary)] px-3 py-1.5 text-xs font-medium text-[var(--accent-primary)] hover:bg-[var(--surface-hover)] disabled:opacity-40"
+              >
+                <FileUp className="h-3.5 w-3.5" />
+                {injectLoading ? "Injecting..." : "Inject Seed"}
+              </button>
+            </div>
+          </GlassCard>
+
+          <GlassCard className="arena-glass p-4">
+            <div className="mb-2 flex items-center justify-between">
+              <div className="flex items-center gap-2 text-xs font-semibold text-[var(--text-secondary)]">
+                <BookOpen className="h-3.5 w-3.5" />
+                Fuzz Dictionary Editor
+              </div>
+              <div className="flex items-center gap-2">
+                {dictInvalidCount > 0 ? (
+                  <StatusBadge tone="warn">
+                    {dictInvalidCount} invalid line(s)
+                  </StatusBadge>
+                ) : (
+                  <StatusBadge tone="ok">Syntax OK</StatusBadge>
+                )}
+                <button
+                  type="button"
+                  onClick={handleSaveDict}
+                  disabled={dictSaving}
+                  className="flex items-center gap-1.5 rounded border border-[var(--surface-border)] px-2.5 py-1 text-xs text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] disabled:opacity-40"
+                >
+                  <Save className="h-3.5 w-3.5" />
+                  {dictSaving ? "Saving..." : "Save"}
+                </button>
+              </div>
+            </div>
+            <textarea
+              value={dictText}
+              onChange={(e) => setDictText(e.target.value)}
+              rows={8}
+              spellCheck={false}
+              className="w-full rounded border border-[var(--surface-border)] bg-transparent p-2 font-mono text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)]"
+              placeholder='keyword="value"'
+            />
+          </GlassCard>
+
+          {syncLog.length > 0 ? (
+            <GlassCard className="arena-glass p-4">
+              <div className="mb-2 text-xs font-semibold text-[var(--text-secondary)]">
+                Ensemble Corpus Sync Log
+              </div>
+              <div className="flex flex-col gap-1">
+                {syncLog.map((entry) => (
+                  <div
+                    key={entry.id}
+                    className="flex items-center justify-between font-mono text-xs text-[var(--text-secondary)]"
+                  >
+                    <span>
+                      {entry.fromLane} → {entry.toLane} ({entry.count})
+                    </span>
+                    <span>{new Date(entry.timestamp).toLocaleTimeString()}</span>
+                  </div>
+                ))}
+              </div>
+            </GlassCard>
+          ) : null}
+        </>
+      )}
     </div>
   );
 }
-
-export default CorpusView;

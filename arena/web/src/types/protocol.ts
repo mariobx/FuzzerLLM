@@ -70,6 +70,16 @@ export interface LogLine {
   worker_id: string;
   stream: string;
   text: string;
+  timestamp?: number | string;
+}
+
+export interface CrashCapabilities {
+  can_replay: boolean;
+  replay_unavailable_reason?: string | null;
+  can_minimize: boolean;
+  minimize_unavailable_reason?: string | null;
+  can_bisect: boolean;
+  bisect_unavailable_reason?: string | null;
 }
 
 export interface CrashSummary {
@@ -98,6 +108,7 @@ export interface CrashRecord {
   payload_hex_preview?: string;
   artifact_path?: string;
   minimized_path?: string | null;
+  capabilities?: CrashCapabilities | null;
 }
 
 export interface HexRow {
@@ -306,6 +317,21 @@ export interface TelemetryPoint {
   corpus_count: number;
   stability_pct: number;
   unique_crashes: number;
+  t?: number;
+  total_execs?: number;
+}
+
+export interface TargetTelemetryPoint {
+  ts_ms: number;
+  elapsed_secs: number;
+  execs_per_sec: number;
+  total_execs: number;
+  cov_edges: number;
+  features: number;
+  corpus_count: number;
+  corpus_bytes: number;
+  stability_pct: number;
+  active_workers: number;
 }
 
 export interface CampaignReplay {
@@ -432,6 +458,48 @@ export interface CorpusPageResponse {
   seeds: SeedEntry[];
 }
 
+export interface AllTargetsSeedEntry extends SeedEntry {
+  target_id: string;
+  target_name?: string;
+  language?: string;
+}
+
+export interface AllTargetsCorpusResponse {
+  total: number;
+  target_count: number;
+  seeds: AllTargetsSeedEntry[];
+}
+
+export interface AllTargetsCoverageEntry {
+  target_id: string;
+  name: string;
+  language: string;
+  cov_edges: number;
+  covered_lines: number;
+  executable_lines: number;
+  line_coverage_pct: number;
+  static_reachable_functions: number;
+  dynamically_hit_functions: number;
+  blocker_count: number;
+  file_count: number;
+  has_report: boolean;
+}
+
+export interface CrossTargetBlocker extends BlockerHotspot {
+  target_id: string;
+  target_name?: string;
+}
+
+export interface AllTargetsCoverageResponse {
+  targets: AllTargetsCoverageEntry[];
+  blockers: CrossTargetBlocker[];
+  total_covered_lines: number;
+  total_executable_lines: number;
+  overall_line_coverage_pct: number;
+  total_cov_edges: number;
+  total_blockers: number;
+}
+
 export interface HexSliceResponse {
   total_bytes: number;
   hex_rows: HexRow[];
@@ -491,13 +559,67 @@ export interface FsBrowseEntry {
   name: string;
   path: string;
   is_dir: boolean;
-  harness_count?: number;
+  size_bytes?: number;
+  modified_ms?: number;
 }
 
 export interface FsBrowseResponse {
-  current_path: string;
-  parent_path: string | null;
+  path: string;
+  parent: string | null;
   entries: FsBrowseEntry[];
+}
+
+export interface TargetSummary {
+  target_id: string;
+  name: string;
+  language: Language;
+  engine: EngineKind;
+  source_path: string;
+  harness_path?: string;
+  lane_count?: number;
+  current_commit?: string | null;
+  created_at_ms?: number;
+  updated_at_ms?: number;
+}
+
+export interface TargetListResponse {
+  targets: TargetSummary[];
+}
+
+export interface TargetCommitInfo {
+  commit: string;
+  author?: string;
+  date?: string;
+  subject?: string;
+  is_current?: boolean;
+}
+
+export interface TargetCommitsResponse {
+  target_id: string;
+  commits: TargetCommitInfo[];
+}
+
+export interface LaneListResponse {
+  target_id: string;
+  lanes: LaneSpec[];
+}
+
+export interface TargetBlockerEntry {
+  target_id: string;
+  name: string;
+  language: string;
+  blockers: BlockerHotspot[];
+}
+
+export interface TargetBlockersResponse {
+  targets: TargetBlockerEntry[];
+  total: number;
+}
+
+export interface QueueBuildLogResponse {
+  item_id: string;
+  log: string;
+  updated_at_ms?: number;
 }
 
 export interface ProviderStatusEntry {
@@ -516,6 +638,17 @@ export interface ProviderStatusEntry {
   is_custom: boolean;
 }
 
+export interface ProviderListResponse {
+  providers: ProviderStatusEntry[];
+}
+
+export interface ProviderModelsResponse {
+  provider_id: string;
+  models: string[];
+}
+
+export type ProviderModelListResponse = ProviderModelsResponse;
+
 export interface ProviderTestResult {
   ok: boolean;
   provider_id: string;
@@ -525,29 +658,80 @@ export interface ProviderTestResult {
   error?: string | null;
 }
 
-export interface SynthesisSeedPreview {
-  filename: string;
-  size_bytes: number;
-  sha256: string;
-  hex_preview: string;
-  ascii_preview: string;
-  rationale?: string;
+export interface ProviderCreateRequest {
+  id: string;
+  label: string;
+  base_url: string;
+  protocol: ProviderProtocol | string;
+  category?: string;
+  description?: string;
+  api_key?: string;
+  default_model?: string | null;
 }
 
-export type SynthesisSeed = SynthesisSeedPreview;
+export interface ProviderUpdateRequest {
+  label?: string;
+  base_url?: string;
+  protocol?: ProviderProtocol | string;
+  category?: string;
+  description?: string;
+  api_key?: string | null;
+  default_model?: string | null;
+}
+
+export interface DiagnosticEvent {
+  ts_ms: number;
+  level: string;
+  kind?: string;
+  source?: string;
+  message: string;
+  detail?: unknown;
+  target_id?: string | null;
+  worker_id?: string | null;
+  severity?: string;
+  timestamp?: number | string;
+}
+
+export interface DiagnosticsResponse {
+  events: DiagnosticEvent[];
+  count: number;
+  jsonl_path?: string | null;
+}
+
+export interface SynthesisSeedPreview {
+  id?: string;
+  name?: string;
+  sha256?: string;
+  bytes?: number;
+  size_bytes?: number;
+  preview?: string;
+  preview_ascii?: string;
+  covered_lines?: number;
+  is_seed?: boolean;
+  source?: string;
+  filename?: string;
+  file?: string;
+  hex_preview?: string;
+  ascii_preview?: string;
+}
+
+export type SynthesisSeedPreviewAlias = SynthesisSeedPreview;
 
 export interface SynthesisStageEvent {
-  job_id: string;
-  target_id: string;
-  engine: SynthesisEngineId | string;
   stage: string;
-  progress_pct: number;
-  message: string;
-  ts_ms: number;
+  status: string;
+  ts_ms?: number;
+  duration_ms?: number;
+  detail?: string | null;
+  error?: string | null;
+  seeds_added?: number;
+  constraints_found?: number;
+  coverage_delta_edges?: number;
 }
 
 export interface SynthesisRunRecord {
   id: string;
+  run_id?: string;
   target_id: string;
   engine: SynthesisEngineId | string;
   status: string;
@@ -562,16 +746,83 @@ export interface SynthesisRunRecord {
   coverage_delta_edges?: number;
   duration_ms: number;
   created_at_ms: number;
+  started_at_ms?: number;
+  created_at?: string;
   error?: string | null;
   seeds: SynthesisSeedPreview[];
   stages?: SynthesisStageEvent[];
+  bridge_output?: unknown;
 }
 
 export interface SynthesisRecommendation {
+  id?: string;
+  target_id?: string;
+  blocker_file?: string | null;
+  blocker_line?: number | null;
+  engine?: SynthesisEngineId | string;
+  provider_id?: string | null;
+  model?: string | null;
+  title?: string;
+  rationale?: string;
+  description?: string;
+  priority?: number;
+  score?: number;
+  expected_gain?: number;
+  cost?: number;
+  status?: string;
+  created_at_ms?: number;
+  recommended_engine?: SynthesisEngineId;
+}
+
+export interface SynthesisRunsResponse {
+  runs: SynthesisRunRecord[];
+  total?: number;
+}
+
+export interface SynthesisRunDetailResponse {
+  run: SynthesisRunRecord;
+}
+
+export interface SynthesisRecommendationsResponse {
+  recommendations: SynthesisRecommendation[];
+  total?: number;
+}
+
+export interface SynthesisTriggerRequest {
   target_id: string;
-  recommended_engine: SynthesisEngineId;
-  reason: string;
-  plateau_secs: number;
-  blocker_count: number;
-  has_llm_provider: boolean;
+  engine: SynthesisEngineId | string;
+  provider_id?: string | null;
+  model?: string | null;
+  blocker_file?: string | null;
+  blocker_line?: number | null;
+  max_seeds?: number;
+  constraints_limit?: number;
+}
+
+export interface SynthesisTriggerResponse {
+  ok: boolean;
+  run_id?: string;
+  run?: SynthesisRunRecord;
+  error?: string | null;
+}
+
+export interface SynthesisConfigResponse {
+  enabled: boolean;
+  engines: Array<SynthesisEngineId | string>;
+  default_engine?: SynthesisEngineId | string;
+  default_provider_id?: string | null;
+  default_model?: string | null;
+  max_seeds?: number;
+  constraints_limit?: number;
+}
+
+export interface ServerConfigResponse {
+  mode: "live" | "replay";
+  auth_required: boolean;
+  max_workers: number;
+  mem_limit_mb: number;
+  corpus_path?: string | null;
+  providers?: ProviderStatusEntry[];
+  synthesis?: SynthesisConfigResponse | null;
+  [key: string]: unknown;
 }

@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Select } from "@radix-ui/themes";
 import type { EChartsOption } from "echarts";
 import {
   AlertTriangle,
+  ArrowLeft,
   FileCode2,
+  ListTree,
   RefreshCw,
   Search,
   Sparkles,
@@ -21,8 +22,22 @@ import {
   readCssToken,
   TokenEChart,
 } from "./charts/TokenEChart";
+import {
+  fetchAllCoverage,
+  fetchCoverage,
+  refreshCoverage,
+} from "../lib/api";
 import { useWorkspace } from "../lib/workspaceContext";
-import type { TargetSpec } from "../types/protocol";
+import type {
+  AllTargetsCoverageEntry,
+  AllTargetsCoverageResponse,
+  BlockerHotspot,
+  CrossTargetBlocker,
+  FileCoverageSummary,
+  LineOverlay,
+  TargetCoverageReport,
+  TargetSpec,
+} from "../types/protocol";
 
 interface CoverageLine {
   line: number;
@@ -36,32 +51,7 @@ interface FileCoverage {
   executable_lines: number;
   covered_lines: number;
   blocker_count: number;
-  lines?: CoverageLine[];
-}
-
-interface RawCoverageLine {
-  line: number;
-  hits?: number;
-  covered?: boolean;
-  is_covered?: boolean;
-  text?: string;
-}
-
-interface RawCoverageFile {
-  file: string;
-  executable_lines: number;
-  covered_lines: number;
-  blocker_count?: number;
-  lines?: RawCoverageLine[];
-}
-
-interface CoverageBlocker {
-  file: string;
-  line?: number;
-  start_line?: number;
-  blocker_kind?: string;
-  function_name?: string;
-  priority_score?: number;
+  lines: CoverageLine[];
 }
 
 export interface CoverageViewProps {
@@ -82,17 +72,28 @@ const COMPACT_FORMATTER = new Intl.NumberFormat("en-US", {
   maximumFractionDigits: 1,
 });
 
+const PERCENT_FORMATTER = new Intl.NumberFormat("en-US", {
+  minimumFractionDigits: 1,
+  maximumFractionDigits: 1,
+});
+
 const FALLBACK_AXIS = "rgba(148, 163, 184, 0.55)";
 const FALLBACK_COVERAGE = "rgba(48, 209, 88, 0.9)";
 const FALLBACK_ACCENT = "rgba(255, 69, 58, 0.9)";
 const FALLBACK_TEXT = "rgba(245, 245, 247, 0.72)";
 const FALLBACK_GRID = "rgba(255, 255, 255, 0.08)";
+const FALLBACK_WARN = "rgba(255, 179, 64, 0.9)";
+const FALLBACK_HIT = "rgba(48, 209, 88, 0.22)";
+const FALLBACK_MISS = "rgba(255, 69, 58, 0.18)";
 
 const ACTION_BUTTON_CLASS =
   "inline-flex items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--text-muted)] hover:text-[var(--text-primary)] focus-visible:outline focus-visible:outline-1 focus-visible:outline-[var(--accent-primary)] disabled:cursor-not-allowed disabled:opacity-50";
 
 const SEED_BUTTON_CLASS =
-  "inline-flex items-center gap-1 rounded-md border border-[var(--accent-primary)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--accent-primary)] transition-colors hover:bg-[color-mix(in_srgb,var(--accent-primary)_14%,transparent)] focus-visible:outline focus-visible:outline-1 focus-visible:outline-[var(--accent-primary)]";
+  "inline-flex items-center gap-1 rounded-md border border-[var(--accent-primary)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--accent-primary)] transition-colors hover:bg-[color-mix(in_srgb,var(--accent-primary)_14%,transparent)] focus-visible:outline focus-visible:outline-1 focus-visible:outline-[var(--accent-primary)] disabled:cursor-not-allowed disabled:opacity-50";
+
+const ALL_TARGETS_POLL_MS = 10_000;
+const SINGLE_TARGET_POLL_MS = 15_000;
 
 function joinClasses(
   ...values: Array<string | false | null | undefined>
@@ -107,40 +108,71 @@ function formatCompact(value: number): string {
   return COMPACT_FORMATTER.format(value);
 }
 
+function formatPercent(value: number): string {
+  if (!Number.isFinite(value)) {
+    return "0.0%";
+  }
+  return `${PERCENT_FORMATTER.format(value)}%`;
+}
+
 function baseName(path: string): string {
   const index = path.lastIndexOf("/");
   return index >= 0 ? path.slice(index + 1) : path;
+}
+
+function clampPercent(value: number): number {
+  if (!Number.isFinite(value) || value <= 0) {
+    return 0;
+  }
+  return Math.min(100, value);
 }
 
 function coveragePercent(covered: number, total: number): number {
   if (total <= 0) {
     return 0;
   }
-  return Math.min(100, (covered / total) * 100);
+  return clampPercent((covered / total) * 100);
 }
 
-function blockerLineNumber(blocker: CoverageBlocker): number | undefined {
+function blockerLineNumber(blocker: BlockerHotspot): number | undefined {
   return blocker.line ?? blocker.start_line;
 }
 
-function normalizeLine(raw: RawCoverageLine): CoverageLine {
+function normalizeLine(raw: LineOverlay): CoverageLine {
   const hits = raw.hits ?? 0;
   return {
     line: raw.line,
     hits,
-    covered: Boolean(raw.covered ?? raw.is_covered ?? hits > 0),
-    text: raw.text,
+    covered: Boolean(raw.is_covered ?? hits > 0),
   };
 }
 
-function normalizeFile(raw: RawCoverageFile): FileCoverage {
+function normalizeFile(raw: FileCoverageSummary): FileCoverage {
   return {
     file: raw.file,
     executable_lines: raw.executable_lines,
     covered_lines: raw.covered_lines,
     blocker_count: raw.blocker_count ?? 0,
-    lines: raw.lines?.map(normalizeLine),
+    lines: (raw.lines ?? []).map((line) => normalizeLine(line)),
   };
+}
+
+function scopeNameFor(
+  targetId: string | null,
+  targets: TargetSpec[],
+): string {
+  if (!targetId) {
+    return "All Targets";
+  }
+  const match = targets.find((target) => target.target_id === targetId);
+  if (!match) {
+    return targetId;
+  }
+  return match.name ?? match.target_id;
+}
+
+function languageBadgeClass(language: string): string {
+  return "inline-flex items-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-[var(--text-secondary)]";
 }
 
 function formatChartTooltip(params: unknown): string {
@@ -179,7 +211,6 @@ export function CoverageView({ targets, isReplay }: CoverageViewProps) {
     clearJumps,
   } = useWorkspace();
 
-  const [activeTargetId, setActiveTargetId] = useState<string | null>(null);
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
   const [selectedLine, setSelectedLine] = useState<number | null>(null);
   const [highlightLine, setHighlightLine] = useState<number | null>(null);
@@ -187,24 +218,56 @@ export function CoverageView({ targets, isReplay }: CoverageViewProps) {
   const [query, setQuery] = useState("");
   const [refreshing, setRefreshing] = useState(false);
   const [refreshMessage, setRefreshMessage] = useState<string | null>(null);
-  const sourceRef = useRef<HTMLDivElement | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
+  const [report, setReport] = useState<TargetCoverageReport | null>(null);
+  const [allCoverage, setAllCoverage] =
+    useState<AllTargetsCoverageResponse | null>(null);
+
+  const [matrixSortKey, setMatrixSortKey] = useState<
+    "name" | "edges" | "coverage" | "blockers"
+  >("coverage");
+  const [matrixSortDir, setMatrixSortDir] = useState<"asc" | "desc">("desc");
+
+  const sourceRef = useRef<HTMLDivElement | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const isAllTargets = selectedTargetId === null;
   const activeTarget = useMemo(
-    () => targets.find((target) => target.target_id === activeTargetId) ?? null,
-    [targets, activeTargetId],
+    () =>
+      selectedTargetId === null
+        ? null
+        : targets.find((target) => target.target_id === selectedTargetId) ?? null,
+    [targets, selectedTargetId],
   );
 
-  const report = activeTarget?.coverage ?? null;
+  const scopeName = useMemo(
+    () => scopeNameFor(selectedTargetId, targets),
+    [selectedTargetId, targets],
+  );
+
+  const fileMap = useMemo(() => {
+    const map = new Map<string, FileCoverage>();
+    for (const raw of report?.files ?? []) {
+      map.set(raw.file, normalizeFile(raw));
+    }
+    return map;
+  }, [report]);
 
   const files = useMemo<FileCoverage[]>(
-    () =>
-      ((report?.files as RawCoverageFile[] | undefined) ?? []).map(
-        normalizeFile,
-      ),
-    [report],
+    () => Array.from(fileMap.values()),
+    [fileMap],
   );
 
-  const blockers = useMemo<CoverageBlocker[]>(
+  const blockers = useMemo<BlockerHotspot[]>(
     () => report?.blockers ?? [],
     [report],
   );
@@ -221,9 +284,12 @@ export function CoverageView({ targets, isReplay }: CoverageViewProps) {
     };
   }, [files, report]);
 
-  const staticReachable = report?.static_reachable_functions ?? totals.executable;
+  const staticReachable =
+    report?.static_reachable_functions ?? totals.executable;
   const dynamicHit = report?.dynamically_hit_functions ?? totals.covered;
-  const linePercent = coveragePercent(totals.covered, totals.executable);
+  const linePercent =
+    report?.line_coverage_pct ?? report?.total_coverage_pct ??
+    coveragePercent(totals.covered, totals.executable);
 
   const sortedFiles = useMemo(() => {
     return [...files].sort((a, b) => {
@@ -250,8 +316,8 @@ export function CoverageView({ targets, isReplay }: CoverageViewProps) {
   }, [sortedFiles, query]);
 
   const selectedFileRecord = useMemo(
-    () => files.find((file) => file.file === selectedFile) ?? null,
-    [files, selectedFile],
+    () => (selectedFile === null ? null : fileMap.get(selectedFile) ?? null),
+    [fileMap, selectedFile],
   );
 
   const lines = useMemo<CoverageLine[]>(
@@ -275,7 +341,7 @@ export function CoverageView({ targets, isReplay }: CoverageViewProps) {
   }, [fileBlockers, blockers]);
 
   const blockersByLine = useMemo(() => {
-    const map = new Map<number, CoverageBlocker[]>();
+    const map = new Map<number, BlockerHotspot[]>();
     for (const blocker of fileBlockers) {
       const lineNumber = blockerLineNumber(blocker);
       if (typeof lineNumber !== "number") {
@@ -290,6 +356,37 @@ export function CoverageView({ targets, isReplay }: CoverageViewProps) {
     }
     return map;
   }, [fileBlockers]);
+
+  const sortedMatrix = useMemo<AllTargetsCoverageEntry[]>(() => {
+    const rows = allCoverage?.targets ?? [];
+    const direction = matrixSortDir === "asc" ? 1 : -1;
+    return [...rows].sort((a, b) => {
+      let delta = 0;
+      switch (matrixSortKey) {
+        case "name":
+          delta = (a.name || a.target_id).localeCompare(b.name || b.target_id);
+          break;
+        case "edges":
+          delta = a.cov_edges - b.cov_edges;
+          break;
+        case "blockers":
+          delta = a.blocker_count - b.blocker_count;
+          break;
+        case "coverage":
+        default:
+          delta = a.line_coverage_pct - b.line_coverage_pct;
+          break;
+      }
+      return delta * direction;
+    });
+  }, [allCoverage, matrixSortKey, matrixSortDir]);
+
+  const crossBlockers = useMemo<CrossTargetBlocker[]>(() => {
+    const list = allCoverage?.blockers ?? [];
+    return [...list].sort(
+      (a, b) => (b.priority_score ?? 0) - (a.priority_score ?? 0),
+    );
+  }, [allCoverage]);
 
   const chartOption = useMemo<EChartsOption>(() => {
     const top = [...files]
@@ -361,49 +458,183 @@ export function CoverageView({ targets, isReplay }: CoverageViewProps) {
     };
   }, [files]);
 
-  const refreshCoverage = useCallback(
+  const loadAllCoverage = useCallback(async (): Promise<void> => {
+    setLoading(true);
+    try {
+      const result = await fetchAllCoverage();
+      if (!mountedRef.current) {
+        return;
+      }
+      setAllCoverage(result);
+      setLoadError(null);
+    } catch {
+      if (!mountedRef.current) {
+        return;
+      }
+      setLoadError("Could not load coverage summary from the worker.");
+    } finally {
+      if (mountedRef.current) {
+        setLoading(false);
+      }
+    }
+  }, []);
+
+  const loadTargetCoverage = useCallback(
     async (targetId: string): Promise<void> => {
-      setRefreshing(true);
-      setRefreshMessage(null);
+      setLoading(true);
       try {
-        const response = await fetch("/api/coverage/refresh", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ target_id: targetId }),
-        });
-        if (!response.ok) {
-          setRefreshMessage(
-            `Coverage refresh failed with status ${response.status}.`,
-          );
+        const result = await fetchCoverage(targetId);
+        if (!mountedRef.current) {
           return;
         }
-        setRefreshMessage("Coverage refreshed.");
+        setReport(result);
+        setLoadError(null);
       } catch {
-        setRefreshMessage("Coverage refresh could not reach the worker.");
+        if (!mountedRef.current) {
+          return;
+        }
+        setLoadError("Could not load coverage report for this target.");
       } finally {
-        setRefreshing(false);
+        if (mountedRef.current) {
+          setLoading(false);
+        }
       }
     },
     [],
   );
 
-  const handleRefresh = useCallback(() => {
-    if (isReplay || activeTargetId === null) {
+  // Poll all-targets coverage when in ALL mode.
+  useEffect(() => {
+    if (!isAllTargets) {
       return;
     }
-    void refreshCoverage(activeTargetId);
-  }, [isReplay, activeTargetId, refreshCoverage]);
+    void loadAllCoverage();
+    const timer = window.setInterval(() => {
+      void loadAllCoverage();
+    }, ALL_TARGETS_POLL_MS);
+    return () => window.clearInterval(timer);
+  }, [isAllTargets, loadAllCoverage]);
 
-  const handleTargetChange = useCallback(
-    (value: string) => {
-      setActiveTargetId(value);
-      setSelectedTargetId(value);
+  // Fetch single-target coverage when a target is selected.
+  useEffect(() => {
+    if (isAllTargets || selectedTargetId === null) {
+      setReport(null);
+      return;
+    }
+    setSelectedFile(null);
+    setSelectedLine(null);
+    setHighlightLine(null);
+    void loadTargetCoverage(selectedTargetId);
+    const timer = window.setInterval(() => {
+      void loadTargetCoverage(selectedTargetId);
+    }, SINGLE_TARGET_POLL_MS);
+    return () => window.clearInterval(timer);
+  }, [isAllTargets, selectedTargetId, loadTargetCoverage]);
+
+  // Auto-select the first source file once a report loads.
+  useEffect(() => {
+    if (selectedFile !== null) {
+      return;
+    }
+    const first = sortedFiles[0];
+    if (first) {
+      setSelectedFile(first.file);
+    }
+  }, [sortedFiles, selectedFile]);
+
+  // Handle inbound coverage jump from other views.
+  useEffect(() => {
+    if (!coverageJump) {
+      return;
+    }
+    if (selectedTargetId !== coverageJump.targetId) {
+      setSelectedTargetId(coverageJump.targetId ?? null);
+    }
+    if (coverageJump.file) {
+      setSelectedFile(coverageJump.file);
+    }
+    if (typeof coverageJump.line === "number") {
+      setSelectedLine(coverageJump.line);
+      setHighlightLine(coverageJump.line);
+    }
+    setJumpNonce((value) => value + 1);
+    clearJumps();
+  }, [coverageJump, selectedTargetId, setSelectedTargetId, clearJumps]);
+
+  // Scroll the highlighted line into view after a jump.
+  useEffect(() => {
+    if (highlightLine === null) {
+      return;
+    }
+    const node = sourceRef.current?.querySelector(
+      `[data-line="${highlightLine}"]`,
+    );
+    if (node instanceof HTMLElement) {
+      node.scrollIntoView({ block: "center", behavior: "smooth" });
+    }
+  }, [highlightLine, jumpNonce]);
+
+  const handleBackToAll = useCallback(() => {
+    setSelectedTargetId(null);
+    setSelectedFile(null);
+    setSelectedLine(null);
+    setHighlightLine(null);
+    setRefreshMessage(null);
+  }, [setSelectedTargetId]);
+
+  const handleInspectTarget = useCallback(
+    (targetId: string) => {
+      setSelectedTargetId(targetId);
       setSelectedFile(null);
       setSelectedLine(null);
       setHighlightLine(null);
+      setRefreshMessage(null);
     },
     [setSelectedTargetId],
   );
+
+  const handleRefresh = useCallback(async () => {
+    if (selectedTargetId === null) {
+      setRefreshing(true);
+      setRefreshMessage(null);
+      try {
+        await loadAllCoverage();
+        setRefreshMessage("Coverage summary refreshed.");
+      } finally {
+        if (mountedRef.current) {
+          setRefreshing(false);
+        }
+      }
+      return;
+    }
+
+    if (isReplay) {
+      return;
+    }
+
+    setRefreshing(true);
+    setRefreshMessage(null);
+    try {
+      await refreshCoverage(selectedTargetId);
+      await loadTargetCoverage(selectedTargetId);
+      if (mountedRef.current) {
+        setRefreshMessage("Coverage refreshed.");
+      }
+    } catch {
+      if (mountedRef.current) {
+        setRefreshMessage("Coverage refresh could not reach the worker.");
+      }
+    } finally {
+      if (mountedRef.current) {
+        setRefreshing(false);
+      }
+    }
+  }, [
+    selectedTargetId,
+    isReplay,
+    loadAllCoverage,
+    loadTargetCoverage,
+  ]);
 
   const handleSelectFile = useCallback((file: string) => {
     setSelectedFile(file);
@@ -416,494 +647,648 @@ export function CoverageView({ targets, isReplay }: CoverageViewProps) {
   }, []);
 
   const handleSynthesize = useCallback(
-    (blocker: CoverageBlocker) => {
-      if (activeTargetId === null) {
+    (
+      blocker: BlockerHotspot,
+      targetId: string | null,
+      targetName?: string,
+    ) => {
+      if (!targetId) {
         return;
       }
+      const lineNumber = blockerLineNumber(blocker);
       jumpToSynthesis({
-        targetId: activeTargetId,
+        targetId,
         file: blocker.file,
-        line: blockerLineNumber(blocker),
-        blockerKind: blocker.blocker_kind,
-        functionName: blocker.function_name,
+        line: lineNumber ?? null,
+        blockerKind: blocker.blocker_kind ?? null,
+        functionName: blocker.function_name ?? targetName ?? null,
       });
     },
-    [activeTargetId, jumpToSynthesis],
+    [jumpToSynthesis],
   );
 
-  const handleJumpToBlocker = useCallback((blocker: CoverageBlocker) => {
-    setSelectedFile(blocker.file);
-    const lineNumber = blockerLineNumber(blocker);
-    if (typeof lineNumber === "number") {
-      setSelectedLine(lineNumber);
-      setHighlightLine(lineNumber);
+  const handleInspectBlocker = useCallback(
+    (blocker: BlockerHotspot, targetId: string | null) => {
+      if (targetId === null) {
+        return;
+      }
+      if (selectedTargetId !== targetId) {
+        setSelectedTargetId(targetId);
+      }
+      setSelectedFile(blocker.file);
+      const lineNumber = blockerLineNumber(blocker);
+      if (typeof lineNumber === "number") {
+        setSelectedLine(lineNumber);
+        setHighlightLine(lineNumber);
+      }
       setJumpNonce((value) => value + 1);
-    }
-  }, []);
+    },
+    [selectedTargetId, setSelectedTargetId],
+  );
 
-  useEffect(() => {
-    if (targets.length === 0) {
-      setActiveTargetId(null);
-      return;
-    }
+  const handleSortMatrix = useCallback(
+    (key: "name" | "edges" | "coverage" | "blockers") => {
+      if (matrixSortKey === key) {
+        setMatrixSortDir((dir) => (dir === "asc" ? "desc" : "asc"));
+        return;
+      }
+      setMatrixSortKey(key);
+      setMatrixSortDir(key === "name" ? "asc" : "desc");
+    },
+    [matrixSortKey],
+  );
 
-    if (
-      activeTargetId !== null &&
-      targets.some((t) => t.target_id === activeTargetId)
-    ) {
-      return;
-    }
+  const renderSortIndicator = (key: "name" | "edges" | "coverage" | "blockers") =>
+    matrixSortKey === key ? (matrixSortDir === "asc" ? " asc" : " desc") : "";
 
-    if (
-      selectedTargetId !== null &&
-      targets.some((t) => t.target_id === selectedTargetId)
-    ) {
-      setActiveTargetId(selectedTargetId);
-      return;
-    }
+  const allTotalTargets = allCoverage?.targets.length ?? 0;
+  const allTotalEdges = allCoverage?.total_cov_edges ?? 0;
+  const allOverallPct = allCoverage?.overall_line_coverage_pct ?? 0;
+  const allOpenBlockers = allCoverage?.total_blockers ?? 0;
 
-    setActiveTargetId(targets[0].target_id);
-  }, [targets, activeTargetId, selectedTargetId]);
+  const hitRowBg = readCssToken("--data-coverage", FALLBACK_HIT);
+  const missRowBg = readCssToken("--accent-primary", FALLBACK_MISS);
+  const warnColor = readCssToken("--accent-warning", FALLBACK_WARN);
 
-  useEffect(() => {
-    if (
-      selectedTargetId !== null &&
-      targets.some((t) => t.target_id === selectedTargetId) &&
-      selectedTargetId !== activeTargetId
-    ) {
-      setActiveTargetId(selectedTargetId);
-      setSelectedFile(null);
-      setSelectedLine(null);
-      setHighlightLine(null);
-    }
-  }, [selectedTargetId, targets, activeTargetId]);
+  if (isAllTargets) {
+    return (
+      <div className="flex h-full min-h-0 flex-col gap-3 overflow-hidden">
+        <ContextStrip
+          items={[
+            { label: "Scope", value: "All Targets" },
+            { label: "Mode", value: isReplay ? "Replay" : "Live" },
+            { label: "Targets", value: String(allTotalTargets) },
+          ]}
+        />
 
-  useEffect(() => {
-    if (!coverageJump) {
-      return;
-    }
+        <GlassCard className="p-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <ListTree size={16} className="text-[var(--text-secondary)]" />
+              <span className="text-sm font-semibold text-[var(--text-primary)]">
+                Global Coverage Matrix
+              </span>
+              {loading ? (
+                <StatusBadge tone="neutral">Loading</StatusBadge>
+              ) : null}
+            </div>
+            <div className="flex items-center gap-2">
+              <TooltipHint content="Reload the global coverage summary">
+                <button
+                  type="button"
+                  className={ACTION_BUTTON_CLASS}
+                  onClick={() => void handleRefresh()}
+                  disabled={refreshing}
+                >
+                  <RefreshCw
+                    size={12}
+                    className={joinClasses(refreshing && "animate-spin")}
+                  />
+                  Refresh
+                </button>
+              </TooltipHint>
+            </div>
+          </div>
+          {refreshMessage ? (
+            <div className="mt-2 text-[11px] text-[var(--text-muted)]">
+              {refreshMessage}
+            </div>
+          ) : null}
+          {loadError ? (
+            <div className="mt-2 flex items-center gap-1.5 text-[11px] text-[var(--accent-primary)]">
+              <AlertTriangle size={12} />
+              {loadError}
+            </div>
+          ) : null}
+        </GlassCard>
 
-    if (targets.some((t) => t.target_id === coverageJump.targetId)) {
-      setActiveTargetId(coverageJump.targetId);
-    }
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          <KpiTile
+            label="Targets Tracked"
+            value={formatCompact(allTotalTargets)}
+            icon={<ListTree size={16} />}
+          />
+          <KpiTile
+            label="Total Coverage Edges"
+            value={formatCompact(allTotalEdges)}
+            icon={<Sparkles size={16} />}
+          />
+          <KpiTile
+            label="Overall Line Coverage"
+            value={formatPercent(allOverallPct)}
+            icon={<FileCode2 size={16} />}
+          />
+          <KpiTile
+            label="Open Blockers"
+            value={formatCompact(allOpenBlockers)}
+            icon={<AlertTriangle size={16} />}
+            tone={allOpenBlockers > 0 ? "warn" : "neutral"}
+          />
+        </div>
 
-    const targetFiles = files;
-    const exact = targetFiles.find((file) => file.file === coverageJump.file);
-    const byBase = targetFiles.find(
-      (file) => baseName(file.file) === baseName(coverageJump.file),
+        <GlassCard className="flex min-h-0 flex-1 flex-col overflow-hidden p-0">
+          <div className="border-b border-[var(--border-subtle)] px-4 py-2 text-xs font-semibold uppercase tracking-wide text-[var(--text-secondary)]">
+            All Targets Coverage Matrix
+          </div>
+          <div className="min-h-0 flex-1 overflow-auto">
+            {sortedMatrix.length === 0 ? (
+              <div className="p-6">
+                <EmptyState
+                  icon={<ListTree size={20} />}
+                  title="No coverage data yet"
+                  description="Coverage reports will appear here as targets are exercised."
+                />
+              </div>
+            ) : (
+              <table className="w-full border-collapse text-left text-xs">
+                <thead className="sticky top-0 z-10 bg-[var(--bg-surface)]">
+                  <tr className="text-[var(--text-secondary)]">
+                    <th className="px-4 py-2 font-medium">
+                      <button
+                        type="button"
+                        className="inline-flex items-center gap-1 hover:text-[var(--text-primary)]"
+                        onClick={() => handleSortMatrix("name")}
+                      >
+                        Target Name{renderSortIndicator("name")}
+                      </button>
+                    </th>
+                    <th className="px-3 py-2 font-medium">Language</th>
+                    <th className="px-3 py-2 font-medium">
+                      <button
+                        type="button"
+                        className="inline-flex items-center gap-1 hover:text-[var(--text-primary)]"
+                        onClick={() => handleSortMatrix("edges")}
+                      >
+                        Live Edges{renderSortIndicator("edges")}
+                      </button>
+                    </th>
+                    <th className="px-3 py-2 font-medium">
+                      Covered / Executable
+                    </th>
+                    <th className="px-3 py-2 font-medium">
+                      <button
+                        type="button"
+                        className="inline-flex items-center gap-1 hover:text-[var(--text-primary)]"
+                        onClick={() => handleSortMatrix("coverage")}
+                      >
+                        Line Coverage{renderSortIndicator("coverage")}
+                      </button>
+                    </th>
+                    <th className="px-3 py-2 font-medium">
+                      <button
+                        type="button"
+                        className="inline-flex items-center gap-1 hover:text-[var(--text-primary)]"
+                        onClick={() => handleSortMatrix("blockers")}
+                      >
+                        Open Blockers{renderSortIndicator("blockers")}
+                      </button>
+                    </th>
+                    <th className="px-3 py-2 font-medium"></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {sortedMatrix.map((row) => (
+                    <tr
+                      key={row.target_id}
+                      className="border-t border-[var(--border-subtle)] hover:bg-[color-mix(in_srgb,var(--bg-surface)_80%,transparent)]"
+                    >
+                      <td className="px-4 py-2 font-medium text-[var(--text-primary)]">
+                        {row.name || row.target_id}
+                      </td>
+                      <td className="px-3 py-2">
+                        <span className={languageBadgeClass(row.language)}>
+                          {row.language}
+                        </span>
+                      </td>
+                      <td className="px-3 py-2 text-[var(--text-secondary)]">
+                        {formatCompact(row.cov_edges)}
+                      </td>
+                      <td className="px-3 py-2 text-[var(--text-secondary)]">
+                        {formatCompact(row.covered_lines)} /{" "}
+                        {formatCompact(row.executable_lines)}
+                      </td>
+                      <td className="px-3 py-2">
+                        <div className="flex items-center gap-2">
+                          <div
+                            className="h-2 w-24 overflow-hidden rounded-full border border-[var(--border-subtle)]"
+                            style={{ backgroundColor: readCssToken("--border-subtle", FALLBACK_GRID) }}
+                          >
+                            <div
+                              className="h-full rounded-full"
+                              style={{
+                                width: `${clampPercent(row.line_coverage_pct)}%`,
+                                backgroundColor: hitRowBg,
+                              }}
+                            />
+                          </div>
+                          <span className="text-[11px] text-[var(--text-secondary)]">
+                            {formatPercent(row.line_coverage_pct)}
+                          </span>
+                        </div>
+                      </td>
+                      <td className="px-3 py-2">
+                        {row.blocker_count > 0 ? (
+                          <StatusBadge tone="warn">
+                            {row.blocker_count}
+                          </StatusBadge>
+                        ) : (
+                          <StatusBadge tone="neutral">0</StatusBadge>
+                        )}
+                      </td>
+                      <td className="px-3 py-2">
+                        <button
+                          type="button"
+                          className={ACTION_BUTTON_CLASS}
+                          onClick={() => handleInspectTarget(row.target_id)}
+                        >
+                          Inspect
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+        </GlassCard>
+
+        <GlassCard className="flex max-h-[260px] min-h-0 flex-col overflow-hidden p-0">
+          <div className="border-b border-[var(--border-subtle)] px-4 py-2 text-xs font-semibold uppercase tracking-wide text-[var(--text-secondary)]">
+            Cross-Target Top Blockers
+          </div>
+          <div className="min-h-0 flex-1 overflow-auto">
+            {crossBlockers.length === 0 ? (
+              <div className="p-4 text-[11px] text-[var(--text-muted)]">
+                No cross-target blockers detected.
+              </div>
+            ) : (
+              <ul className="divide-y divide-[var(--border-subtle)]">
+                {crossBlockers.slice(0, 25).map((blocker, index) => (
+                  <li
+                    key={`${blocker.target_id}-${blocker.file}-${blocker.start_line}-${index}`}
+                    className="flex flex-wrap items-center justify-between gap-2 px-4 py-2"
+                  >
+                    <div className="flex min-w-0 flex-1 items-center gap-2">
+                      <span className="inline-flex items-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--text-secondary)]">
+                        {blocker.target_name ?? blocker.target_id}
+                      </span>
+                      <AlertTriangle size={12} style={{ color: warnColor }} />
+                      <span className="truncate text-[11px] text-[var(--text-primary)]">
+                        {baseName(blocker.file)}
+                      </span>
+                      <span className="text-[10px] text-[var(--text-muted)]">
+                        L{blockerLineNumber(blocker) ?? "?"}
+                      </span>
+                      {blocker.function_name ? (
+                        <span className="truncate text-[10px] text-[var(--text-secondary)]">
+                          {blocker.function_name}
+                        </span>
+                      ) : null}
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        className={ACTION_BUTTON_CLASS}
+                        onClick={() =>
+                          handleInspectBlocker(blocker, blocker.target_id)
+                        }
+                      >
+                        Inspect File
+                      </button>
+                      <button
+                        type="button"
+                        className={SEED_BUTTON_CLASS}
+                        onClick={() =>
+                          handleSynthesize(
+                            blocker,
+                            blocker.target_id,
+                            blocker.target_name,
+                          )
+                        }
+                      >
+                        <Sparkles size={10} />
+                        Synthesize Seeds
+                      </button>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </GlassCard>
+      </div>
     );
-    const matched = exact ?? byBase ?? null;
-
-    if (matched) {
-      setSelectedFile(matched.file);
-    } else {
-      setSelectedFile(coverageJump.file);
-    }
-
-    if (typeof coverageJump.line === "number") {
-      setSelectedLine(coverageJump.line);
-      setHighlightLine(coverageJump.line);
-      setJumpNonce((value) => value + 1);
-    } else {
-      setSelectedLine(null);
-      setHighlightLine(null);
-    }
-
-    clearJumps();
-  }, [coverageJump, targets, files, clearJumps]);
-
-  useEffect(() => {
-    if (highlightLine === null || jumpNonce === 0) {
-      return;
-    }
-    const container = sourceRef.current;
-    if (!container) {
-      return;
-    }
-    const target = container.querySelector<HTMLElement>(
-      `[data-line="${highlightLine}"]`,
-    );
-    if (target) {
-      target.scrollIntoView({ block: "center", behavior: "smooth" });
-    }
-  }, [highlightLine, jumpNonce, selectedFile]);
-
-  const hasTargets = targets.length > 0;
-  const hasReport = report !== null;
-
-  const targetLabel = (target: TargetSpec): string =>
-    target.name ?? target.target_id;
+  }
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
-      <ContextStrip tabId="coverage" />
+    <div className="flex h-full min-h-0 flex-col gap-3 overflow-hidden">
+      <ContextStrip
+        items={[
+          { label: "Scope", value: scopeName },
+          { label: "Mode", value: isReplay ? "Replay" : "Live" },
+          {
+            label: "Files",
+            value: String(files.length),
+          },
+        ]}
+      />
 
-      <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-auto p-4">
-        <GlassCard compact>
-          <div className="flex flex-wrap items-center gap-3">
-            <div className="flex min-w-0 items-center gap-2">
-              <span className="text-[11px] font-medium uppercase tracking-wide text-[var(--text-muted)]">
-                Target
-              </span>
-              <Select.Root
-                value={activeTargetId ?? undefined}
-                onValueChange={handleTargetChange}
-                disabled={!hasTargets}
-              >
-                <Select.Trigger
-                  placeholder="Select target"
-                  className="min-w-48"
-                />
-                <Select.Content position="popper">
-                  {targets.map((target) => (
-                    <Select.Item key={target.target_id} value={target.target_id}>
-                      {targetLabel(target)}
-                    </Select.Item>
-                  ))}
-                </Select.Content>
-              </Select.Root>
-            </div>
-
-            <TooltipHint helpKey="coverage">
+      <GlassCard className="p-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              className={ACTION_BUTTON_CLASS}
+              onClick={handleBackToAll}
+            >
+              <ArrowLeft size={12} />
+              Back to All Targets
+            </button>
+            <span className="text-sm font-semibold text-[var(--text-primary)]">
+              Scope: {scopeName}
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            <TooltipHint content="Recompute coverage for this target">
               <button
                 type="button"
-                onClick={handleRefresh}
-                disabled={isReplay || refreshing || activeTargetId === null}
                 className={ACTION_BUTTON_CLASS}
+                onClick={() => void handleRefresh()}
+                disabled={refreshing || isReplay}
               >
                 <RefreshCw
                   size={12}
-                  strokeWidth={1.8}
-                  aria-hidden="true"
-                  className={refreshing ? "animate-spin" : undefined}
+                  className={joinClasses(refreshing && "animate-spin")}
                 />
                 Refresh Coverage
               </button>
             </TooltipHint>
+          </div>
+        </div>
+        {refreshMessage ? (
+          <div className="mt-2 text-[11px] text-[var(--text-muted)]">
+            {refreshMessage}
+          </div>
+        ) : null}
+        {loadError ? (
+          <div className="mt-2 flex items-center gap-1.5 text-[11px] text-[var(--accent-primary)]">
+            <AlertTriangle size={12} />
+            {loadError}
+          </div>
+        ) : null}
+      </GlassCard>
 
-            {refreshMessage !== null ? (
-              <span className="text-[11px] text-[var(--text-muted)]">
-                {refreshMessage}
-              </span>
-            ) : null}
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <KpiTile
+          label="Static Reachable"
+          value={formatCompact(staticReachable)}
+          icon={<FileCode2 size={16} />}
+        />
+        <KpiTile
+          label="Dynamically Hit"
+          value={formatCompact(dynamicHit)}
+          icon={<Sparkles size={16} />}
+        />
+        <KpiTile
+          label="Line Coverage"
+          value={formatPercent(linePercent)}
+          icon={<FileCode2 size={16} />}
+        />
+        <KpiTile
+          label="Open Blockers"
+          value={formatCompact(blockers.length)}
+          icon={<AlertTriangle size={16} />}
+          tone={blockers.length > 0 ? "warn" : "neutral"}
+        />
+      </div>
 
-            <div className="ml-auto grid grid-cols-2 gap-2 sm:grid-cols-4">
-              <KpiTile
-                label="Static Reachable"
-                value={formatCompact(staticReachable)}
-                helpKey="static_reachable"
-              />
-              <KpiTile
-                label="Dynamically Hit"
-                value={formatCompact(dynamicHit)}
-                helpKey="dynamically_hit"
-              />
-              <KpiTile
-                label="Line Coverage"
-                value={`${linePercent.toFixed(1)}%`}
-                helpKey="line_coverage_pct"
-              />
-              <KpiTile
-                label="Open Blockers"
-                value={formatCompact(blockers.length)}
-                tone={blockers.length > 0 ? "err" : "default"}
-                helpKey="blocker_hotspot"
+      <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 lg:grid-cols-3">
+        <GlassCard className="flex min-h-0 flex-col overflow-hidden p-0 lg:col-span-1">
+          <div className="border-b border-[var(--border-subtle)] p-2">
+            <div className="flex items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1">
+              <Search size={12} className="text-[var(--text-muted)]" />
+              <input
+                type="text"
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                placeholder="Filter source files"
+                className="w-full bg-transparent text-[11px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)]"
               />
             </div>
           </div>
-        </GlassCard>
-
-        {!hasTargets ? (
-          <EmptyState
-            icon={<FileCode2 aria-hidden="true" />}
-            title="No targets configured"
-            description="Add a target to the campaign to inspect line coverage and blocker hotspots."
-          />
-        ) : !hasReport ? (
-          <EmptyState
-            icon={<AlertTriangle aria-hidden="true" />}
-            title="No coverage report yet"
-            description="Run a coverage refresh to collect static reachability and dynamic hit data for this target."
-            action={
-              <button
-                type="button"
-                onClick={handleRefresh}
-                disabled={isReplay || refreshing || activeTargetId === null}
-                className={ACTION_BUTTON_CLASS}
-              >
-                <RefreshCw
-                  size={12}
-                  strokeWidth={1.8}
-                  aria-hidden="true"
-                  className={refreshing ? "animate-spin" : undefined}
-                />
-                Refresh Coverage
-              </button>
-            }
-          />
-        ) : (
-          <div className="grid grid-cols-1 gap-4 xl:grid-cols-[260px_1fr_340px]">
-            <GlassCard
-              title="Source Files"
-              subtitle={`${files.length} files`}
-              compact
-              className="min-h-0"
-            >
-              <div className="mb-2 flex items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1">
-                <Search
-                  size={12}
-                  strokeWidth={1.8}
-                  aria-hidden="true"
-                  className="shrink-0 text-[var(--text-muted)]"
-                />
-                <input
-                  type="text"
-                  value={query}
-                  onChange={(event) => setQuery(event.target.value)}
-                  placeholder="Filter files"
-                  aria-label="Filter source files"
-                  className="min-w-0 flex-1 bg-transparent text-[12px] leading-5 text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)]"
-                />
+          <div className="min-h-0 flex-1 overflow-auto">
+            {visibleFiles.length === 0 ? (
+              <div className="p-4 text-[11px] text-[var(--text-muted)]">
+                No source files match the filter.
               </div>
-
-              <div className="flex max-h-[560px] flex-col gap-1 overflow-auto">
-                {visibleFiles.length === 0 ? (
-                  <p className="px-1 py-2 text-[11px] text-[var(--text-muted)]">
-                    No files match this filter.
-                  </p>
-                ) : (
-                  visibleFiles.map((file) => {
-                    const pct = coveragePercent(
-                      file.covered_lines,
-                      file.executable_lines,
-                    );
-                    const isActive = file.file === selectedFile;
-                    return (
+            ) : (
+              <ul className="divide-y divide-[var(--border-subtle)]">
+                {visibleFiles.map((file) => {
+                  const pct = coveragePercent(
+                    file.covered_lines,
+                    file.executable_lines,
+                  );
+                  const isSelected = file.file === selectedFile;
+                  return (
+                    <li key={file.file}>
                       <button
-                        key={file.file}
                         type="button"
                         onClick={() => handleSelectFile(file.file)}
                         className={joinClasses(
-                          "flex w-full flex-col gap-1 rounded-md border px-2 py-1.5 text-left transition-colors focus-visible:outline focus-visible:outline-1 focus-visible:outline-[var(--accent-primary)]",
-                          isActive
-                            ? "border-[var(--accent-primary)] bg-[var(--bg-elevated)]"
-                            : "border-transparent hover:border-[var(--border-subtle)] hover:bg-[var(--bg-elevated)]",
+                          "flex w-full flex-col gap-1 px-3 py-2 text-left transition-colors",
+                          isSelected
+                            ? "bg-[color-mix(in_srgb,var(--accent-primary)_12%,transparent)]"
+                            : "hover:bg-[var(--bg-surface)]",
                         )}
                       >
                         <div className="flex items-center justify-between gap-2">
-                          <span
-                            className="min-w-0 truncate text-[12px] font-medium text-[var(--text-primary)]"
-                            title={file.file}
-                          >
+                          <span className="truncate text-[11px] font-medium text-[var(--text-primary)]">
                             {baseName(file.file)}
                           </span>
                           {file.blocker_count > 0 ? (
-                            <StatusBadge tone="err">
+                            <StatusBadge tone="warn">
                               {file.blocker_count}
                             </StatusBadge>
                           ) : null}
                         </div>
-                        <div className="flex items-center justify-between gap-2 text-[10px] text-[var(--text-muted)]">
-                          <span className="font-mono tabular-nums">
-                            {formatCompact(file.covered_lines)}/
-                            {formatCompact(file.executable_lines)}
-                          </span>
-                          <span className="font-mono tabular-nums">
-                            {pct.toFixed(1)}%
-                          </span>
-                        </div>
-                        <div className="h-1 w-full overflow-hidden rounded-full bg-[var(--border-subtle)]">
+                        <div className="flex items-center gap-2">
                           <div
-                            className="h-full rounded-full"
+                            className="h-1.5 w-16 overflow-hidden rounded-full border border-[var(--border-subtle)]"
                             style={{
-                              width: `${pct}%`,
-                              backgroundColor: "var(--data-coverage)",
+                              backgroundColor: readCssToken(
+                                "--border-subtle",
+                                FALLBACK_GRID,
+                              ),
                             }}
-                          />
+                          >
+                            <div
+                              className="h-full rounded-full"
+                              style={{
+                                width: `${clampPercent(pct)}%`,
+                                backgroundColor: hitRowBg,
+                              }}
+                            />
+                          </div>
+                          <span className="text-[10px] text-[var(--text-muted)]">
+                            {formatPercent(pct)}
+                          </span>
                         </div>
                       </button>
-                    );
-                  })
-                )}
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
+        </GlassCard>
+
+        <GlassCard className="flex min-h-0 flex-col overflow-hidden p-0 lg:col-span-1">
+          <div className="border-b border-[var(--border-subtle)] px-3 py-2 text-xs font-semibold uppercase tracking-wide text-[var(--text-secondary)]">
+            {selectedFile ? baseName(selectedFile) : "Source Viewer"}
+          </div>
+          <div ref={sourceRef} className="min-h-0 flex-1 overflow-auto p-2">
+            {selectedFile === null ? (
+              <div className="p-4 text-[11px] text-[var(--text-muted)]">
+                Select a source file to inspect line-by-line coverage.
               </div>
-            </GlassCard>
-
-            <GlassCard
-              title={selectedFile ? baseName(selectedFile) : "Line Coverage"}
-              subtitle={selectedFile ?? "Select a file to inspect lines"}
-              compact
-              className="min-h-0"
-            >
-              {selectedFile === null ? (
-                <p className="px-1 py-4 text-[12px] text-[var(--text-secondary)]">
-                  Pick a source file on the left to view line coverage and
-                  blocker hotspots.
-                </p>
-              ) : lines.length === 0 ? (
-                <p className="px-1 py-4 text-[12px] text-[var(--text-secondary)]">
-                  No line level coverage data is available for this file.
-                </p>
-              ) : (
-                <div
-                  ref={sourceRef}
-                  className="max-h-[560px] overflow-auto rounded-md border border-[var(--border-subtle)]"
-                >
-                  {lines.map((line) => {
-                    const lineBlockers = blockersByLine.get(line.line) ?? [];
-                    const hasBlocker = lineBlockers.length > 0;
-                    const isSelected = selectedLine === line.line;
-                    const isHighlighted = highlightLine === line.line;
-
-                    let gutterColor = "var(--border-subtle)";
-                    if (hasBlocker) {
-                      gutterColor = "var(--accent-primary)";
-                    } else if (line.covered) {
-                      gutterColor = "var(--data-coverage)";
-                    }
-
-                    return (
-                      <div
-                        key={line.line}
-                        data-line={line.line}
-                        onClick={() => handleSelectLine(line.line)}
-                        className={joinClasses(
-                          "flex cursor-pointer items-start gap-2 border-b border-[var(--border-subtle)] px-2 py-1 last:border-b-0",
-                          isSelected && "bg-[var(--bg-elevated)]",
-                        )}
-                        style={
-                          isHighlighted
-                            ? {
-                                borderLeft:
-                                  "2px solid var(--accent-primary)",
-                              }
-                            : undefined
-                        }
-                      >
-                        <span
-                          aria-hidden="true"
-                          className="mt-0.5 h-4 w-1 shrink-0 rounded-sm"
-                          style={{ backgroundColor: gutterColor }}
-                        />
-                        <span className="w-10 shrink-0 text-right font-mono text-[11px] tabular-nums text-[var(--text-muted)]">
-                          {line.line}
-                        </span>
-                        <span className="w-12 shrink-0 text-right font-mono text-[11px] tabular-nums text-[var(--text-secondary)]">
-                          {formatCompact(line.hits)}
-                        </span>
-                        <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-[var(--text-primary)]">
-                          {line.text ?? ""}
-                        </span>
-                        {hasBlocker ? (
-                          <span className="flex shrink-0 items-center gap-1">
-                            <StatusBadge tone="err">Blocker</StatusBadge>
-                            <button
-                              type="button"
-                              onClick={(event) => {
-                                event.stopPropagation();
-                                handleSynthesize(lineBlockers[0]);
-                              }}
-                              className={SEED_BUTTON_CLASS}
-                            >
-                              <Sparkles
-                                size={10}
-                                strokeWidth={1.8}
-                                aria-hidden="true"
-                              />
-                              Synthesize Seed
-                            </button>
+            ) : lines.length === 0 ? (
+              <div className="p-4 text-[11px] text-[var(--text-muted)]">
+                No line coverage data available for this file.
+              </div>
+            ) : (
+              <div className="font-mono text-[11px] leading-5">
+                {lines.map((line) => {
+                  const lineBlockers = blockersByLine.get(line.line) ?? [];
+                  const isHighlighted = highlightLine === line.line;
+                  const isSelected = selectedLine === line.line;
+                  const bg = line.covered
+                    ? `color-mix(in srgb, ${hitRowBg} 18%, transparent)`
+                    : `color-mix(in srgb, ${missRowBg} 14%, transparent)`;
+                  return (
+                    <div
+                      key={line.line}
+                      data-line={line.line}
+                      onClick={() => handleSelectLine(line.line)}
+                      className={joinClasses(
+                        "flex items-center gap-2 rounded px-2",
+                        isSelected && "ring-1 ring-[var(--accent-primary)]",
+                        isHighlighted && "bg-[color-mix(in_srgb,var(--accent-primary)_20%,transparent)]",
+                        "cursor-pointer",
+                      )}
+                      style={!isHighlighted ? { backgroundColor: bg } : undefined}
+                    >
+                      <span
+                        className="w-1 shrink-0 self-stretch rounded-full"
+                        style={{
+                          backgroundColor: line.covered ? hitRowBg : missRowBg,
+                        }}
+                      />
+                      <span className="w-10 shrink-0 text-right text-[var(--text-muted)]">
+                        {line.line}
+                      </span>
+                      <span className="w-10 shrink-0 text-right text-[var(--text-secondary)]">
+                        {line.hits > 0 ? formatCompact(line.hits) : ""}
+                      </span>
+                      <span className="min-w-0 flex-1 truncate text-[var(--text-primary)]">
+                        {line.text ?? (
+                          <span className="text-[var(--text-muted)]">
+                            {" "}
                           </span>
-                        ) : null}
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </GlassCard>
-
-            <div className="flex min-h-0 flex-col gap-4">
-              <GlassCard
-                title="Reachability Gap"
-                subtitle="Top 10 files by executable lines"
-                compact
-              >
-                <TokenEChart option={chartOption} height={220} />
-              </GlassCard>
-
-              <GlassCard
-                title="Blockers"
-                subtitle={
-                  fileBlockers.length > 0
-                    ? `${fileBlockers.length} in selected file`
-                    : `${blockers.length} across target`
-                }
-                compact
-                className="min-h-0"
-              >
-                {rankedBlockers.length === 0 ? (
-                  <p className="px-1 py-3 text-[12px] text-[var(--text-secondary)]">
-                    No blocker hotspots recorded for this target.
-                  </p>
-                ) : (
-                  <div className="flex max-h-[360px] flex-col gap-2 overflow-auto">
-                    {rankedBlockers.map((blocker, index) => {
-                      const lineNumber = blockerLineNumber(blocker);
-                      return (
-                        <div
-                          key={`${blocker.file}:${lineNumber ?? index}:${index}`}
-                          className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2"
-                        >
+                        )}
+                      </span>
+                      {lineBlockers.length > 0 ? (
+                        <span className="inline-flex shrink-0 items-center gap-1">
+                          <StatusBadge tone="warn">Blocker</StatusBadge>
                           <button
                             type="button"
-                            onClick={() => handleJumpToBlocker(blocker)}
-                            className="flex w-full flex-col gap-1 text-left focus-visible:outline focus-visible:outline-1 focus-visible:outline-[var(--accent-primary)]"
+                            className={SEED_BUTTON_CLASS}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              const blocker = lineBlockers[0];
+                              if (blocker) {
+                                handleSynthesize(blocker, selectedTargetId);
+                              }
+                            }}
                           >
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="min-w-0 truncate text-[12px] font-medium text-[var(--text-primary)]">
-                                {blocker.function_name ?? "Unnamed function"}
-                              </span>
-                              {typeof blocker.priority_score === "number" ? (
-                                <span className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--text-muted)]">
-                                  {blocker.priority_score.toFixed(1)}
-                                </span>
-                              ) : null}
-                            </div>
-                            <div className="flex items-center gap-2 text-[10px] text-[var(--text-muted)]">
-                              <span className="min-w-0 truncate font-mono">
-                                {baseName(blocker.file)}
-                                {typeof lineNumber === "number"
-                                  ? `:${lineNumber}`
-                                  : ""}
-                              </span>
-                              {blocker.blocker_kind ? (
-                                <StatusBadge tone="warn">
-                                  {blocker.blocker_kind}
-                                </StatusBadge>
-                              ) : null}
-                            </div>
+                            <Sparkles size={10} />
+                            Synthesize Seeds
                           </button>
-                          <div className="mt-1.5 flex justify-end">
-                            <button
-                              type="button"
-                              onClick={() => handleSynthesize(blocker)}
-                              className={SEED_BUTTON_CLASS}
-                            >
-                              <Sparkles
-                                size={10}
-                                strokeWidth={1.8}
-                                aria-hidden="true"
-                              />
-                              Synthesize Seed
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </GlassCard>
-            </div>
+                        </span>
+                      ) : null}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
-        )}
+        </GlassCard>
+
+        <GlassCard className="flex min-h-0 flex-col overflow-hidden p-0 lg:col-span-1">
+          <div className="border-b border-[var(--border-subtle)] px-3 py-2 text-xs font-semibold uppercase tracking-wide text-[var(--text-secondary)]">
+            Blockers & Coverage by File
+          </div>
+          <div className="min-h-0 flex-1 overflow-auto">
+            <div className="h-48 w-full px-2 pt-2">
+              {files.length === 0 ? (
+                <div className="p-4 text-[11px] text-[var(--text-muted)]">
+                  No file coverage to chart.
+                </div>
+              ) : (
+                <TokenEChart option={chartOption} height={180} />
+              )}
+            </div>
+            <ul className="divide-y divide-[var(--border-subtle)]">
+              {rankedBlockers.length === 0 ? (
+                <li className="px-3 py-3 text-[11px] text-[var(--text-muted)]">
+                  No blockers detected for this target.
+                </li>
+              ) : (
+                rankedBlockers.slice(0, 30).map((blocker, index) => (
+                  <li
+                    key={`${blocker.file}-${blocker.start_line}-${index}`}
+                    className="flex flex-wrap items-center justify-between gap-2 px-3 py-2"
+                  >
+                    <div className="flex min-w-0 flex-1 items-center gap-2">
+                      <AlertTriangle size={12} style={{ color: warnColor }} />
+                      <span className="truncate text-[11px] text-[var(--text-primary)]">
+                        {baseName(blocker.file)}
+                      </span>
+                      <span className="text-[10px] text-[var(--text-muted)]">
+                        L{blockerLineNumber(blocker) ?? "?"}
+                      </span>
+                      {blocker.function_name ? (
+                        <span className="truncate text-[10px] text-[var(--text-secondary)]">
+                          {blocker.function_name}
+                        </span>
+                      ) : null}
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        className={ACTION_BUTTON_CLASS}
+                        onClick={() =>
+                          handleInspectBlocker(blocker, selectedTargetId)
+                        }
+                      >
+                        Inspect File
+                      </button>
+                      <button
+                        type="button"
+                        className={SEED_BUTTON_CLASS}
+                        onClick={() =>
+                          handleSynthesize(blocker, selectedTargetId)
+                        }
+                      >
+                        <Sparkles size={10} />
+                        Synthesize Seeds
+                      </button>
+                    </div>
+                  </li>
+                ))
+              )}
+            </ul>
+          </div>
+        </GlassCard>
       </div>
     </div>
   );

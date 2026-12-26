@@ -2,7 +2,9 @@
 
 mod assets;
 mod auth;
+mod diagnostics_routes;
 mod hub_agents;
+mod v3_routes;
 mod providers_routes;
 mod queue_routes;
 mod routes;
@@ -399,7 +401,12 @@ async fn main() -> ExitCode {
     let campaign_id = Arc::new(tokio::sync::RwLock::new(None));
     let log_buf = Arc::new(tokio::sync::Mutex::new(Vec::<LogLine>::new()));
     let coverage_cache = Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new()));
-    let fleet_hosts = Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new()));
+    let mut initial_hosts = std::collections::HashMap::new();
+    initial_hosts.insert("local".to_string(), v3_routes::detect_local_host_status(workers));
+    let fleet_hosts = Arc::new(tokio::sync::RwLock::new(initial_hosts));
+    let diag_path = db_path.parent().map(|p| p.join("arena_diagnostics.jsonl"));
+    let diagnostics = Arc::new(arena_core::DiagnosticsLog::with_default_capacity(diag_path));
+    let models_cache = Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new()));
 
     let provider_store = Arc::new(arena_core::ProviderStore::new(
         arena_core::default_config_dir(),
@@ -424,6 +431,8 @@ async fn main() -> ExitCode {
         mem_limit_mb: cli.mem_limit_mb,
         agent_hub: Arc::new(tokio::sync::Mutex::new(agent_hub)),
         provider_store,
+        diagnostics,
+        models_cache,
         build_pool,
         started_at: std::time::Instant::now(),
     };
@@ -536,6 +545,7 @@ async fn main() -> ExitCode {
                         workers,
                     })
                     .await;
+        let _ = state.store.lock().await.update_campaign_state(&cid, arena_core::CampaignState::Running, None);
             }
         }
 
@@ -550,6 +560,8 @@ async fn main() -> ExitCode {
 
     let state = Arc::new(state);
     ws::spawn_telemetry_loop(state.clone());
+    v3_routes::spawn_local_fleet_loop(state.clone());
+    v3_routes::spawn_auto_coverage_loop(state.clone());
 
     let addr = format!("{}:{}", cli.host, cli.port);
     let listener = match tokio::net::TcpListener::bind(&addr).await {

@@ -165,7 +165,8 @@ def _extract_tokens(data: bytes, fmt: FormatFamily) -> list[str]:
             tokens.append(parts[0].upper())
     elif fmt == "kv_line":
         for m in _KV_VALUE_RE.finditer(text):
-            key_part = text[: m.start()].rsplit(None, 1)[-1] if m.start() > 0 else ""
+            parts = text[: m.start()].rsplit(None, 1) if m.start() > 0 else []
+            key_part = parts[-1] if parts else ""
             if key_part:
                 tokens.append(key_part)
     elif fmt == "binary_framed":

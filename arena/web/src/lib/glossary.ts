@@ -120,7 +120,7 @@ export const GLOSSARY: Record<string, GlossaryEntry> = {
     key: "cov_edges",
     term: "Coverage edges",
     category: "coverage",
-    summary: "The number of distinct branch edges the fuzzer has hit.",
+    summary: "Distinct branch edges the fuzzer has hit.",
     detail:
       "Coverage grows fast early then plateaus. A flat line for minutes means the fuzzer is stuck.",
   },
@@ -128,7 +128,7 @@ export const GLOSSARY: Record<string, GlossaryEntry> = {
     key: "features",
     term: "Features",
     category: "telemetry",
-    summary: "The hash features the fuzzer uses to decide what is new.",
+    summary: "Hash features the fuzzer uses to decide what is new.",
     detail:
       "More features means more diverse inputs. Watch this climb alongside coverage edges.",
   },
@@ -144,7 +144,7 @@ export const GLOSSARY: Record<string, GlossaryEntry> = {
     key: "plateau_secs",
     term: "Plateau seconds",
     category: "telemetry",
-    summary: "How long coverage has gone without any new edges.",
+    summary: "How long coverage has gone without new edges.",
     detail:
       "Over 600 seconds means the fuzzer is stuck. Try a new seed, a bigger corpus, or a different policy.",
   },
@@ -200,9 +200,10 @@ export const GLOSSARY: Record<string, GlossaryEntry> = {
     key: "git_bisect",
     term: "Git bisect",
     category: "crashes",
-    summary: "Use git to find the commit that introduced the crash.",
+    summary:
+      "Searches Git commit history to pinpoint the exact commit that introduced a crash.",
     detail:
-      "Run this once the crash is confirmed. It narrows the fix to a single commit.",
+      "Requires a Git-backed C, C++, or Rust repository with at least 2 commits.",
   },
   root_cause: {
     key: "root_cause",
@@ -374,104 +375,132 @@ export const GLOSSARY: Record<string, GlossaryEntry> = {
   },
   policy_ucb1: {
     key: "policy_ucb1",
-    term: "UCB1 policy",
+    term: "Smart Auto-Focus (UCB1)",
     category: "queue",
-    summary: "Balance exploring new builds with exploiting promising ones.",
+    summary:
+      "Automatically shifts CPU cores toward targets discovering new coverage or crashes, while still sampling quieter targets.",
     detail:
-      "UCB1 is the default. It spends more time on builds that keep finding crashes.",
+      "UCB1 stands for Upper Confidence Bound. It balances exploring untested targets with spending more CPU on productive ones.",
   },
-  policy_manual: {
-    key: "policy_manual",
-    term: "Manual policy",
+  ucb1: {
+    key: "ucb1",
+    term: "Smart Auto-Focus (UCB1)",
     category: "queue",
-    summary: "Pick builds by hand instead of letting the policy decide.",
+    summary:
+      "Automatically shifts CPU cores toward targets discovering new coverage or crashes, while still sampling quieter targets.",
     detail:
-      "Use this to focus on one build. Drag builds to reorder them in the queue.",
+      "UCB1 stands for Upper Confidence Bound. It balances exploring untested targets with spending more CPU on productive ones.",
   },
-  a12_effect_size: {
-    key: "a12_effect_size",
-    term: "A12 effect size",
+  smart_auto_focus: {
+    key: "smart_auto_focus",
+    term: "Smart Auto-Focus (UCB1)",
     category: "queue",
-    summary: "How much a build improves the goal when added to the queue.",
+    summary:
+      "Automatically shifts CPU cores toward targets discovering new coverage or crashes, while still sampling quieter targets.",
     detail:
-      "Higher effect size means more value. The policy adds the build with the best size first.",
+      "UCB1 stands for Upper Confidence Bound. It balances exploring untested targets with spending more CPU on productive ones.",
+  },
+  policy_round_robin: {
+    key: "policy_round_robin",
+    term: "Round robin policy",
+    category: "queue",
+    summary: "Cycle through builds one by one in order.",
+    detail:
+      "Simple and predictable. Good when you want each build to get turns in a fixed rotation.",
+  },
+  worker_cores: {
+    key: "worker_cores",
+    term: "Worker cores",
+    category: "queue",
+    summary: "How many CPU cores the worker can use for fuzzing.",
+    detail:
+      "More cores mean more parallel executions. Match it to the number of builds you want running at once.",
+  },
+  build_priority: {
+    key: "build_priority",
+    term: "Build priority",
+    category: "queue",
+    summary: "Higher priority builds get picked for fuzzing first.",
+    detail:
+      "Bump priority on builds you care about most. The scheduler favors them when cores free up.",
+  },
+  diagnostics_logs: {
+    key: "diagnostics_logs",
+    term: "Diagnostics & Action Logs",
+    category: "status",
+    summary: "Redacted server and UI error trace persisted to arena_diagnostics.jsonl.",
+    detail:
+      "Inspect failed actions, synthesis errors, and client exceptions without raw API keys.",
   },
 };
 
 export const GLOSSARY_LIST: GlossaryEntry[] = Object.values(GLOSSARY);
 
 export const KEYBOARD_SHORTCUTS: ShortcutEntry[] = [
-  { keys: "1", action: "Switch to the Overview tab" },
-  { keys: "2", action: "Switch to the Queue tab" },
-  { keys: "3", action: "Switch to the Coverage tab" },
-  { keys: "4", action: "Switch to the Crashes tab" },
-  { keys: "5", action: "Switch to the Corpus tab" },
-  { keys: "6", action: "Switch to the Seed Synthesis tab" },
-  { keys: "7", action: "Switch to the Compare tab" },
-  { keys: "8", action: "Switch to the Nodes tab" },
-  { keys: "/", action: "Focus the search or filter box" },
-  { keys: "L", action: "Toggle the raw worker logs drawer" },
   { keys: "Space", action: "Pause or resume the active campaign" },
-  { keys: "[", action: "Toggle the left workspace rail" },
-  { keys: "?", action: "Open the glossary and shortcuts dialog" },
+  { keys: "R", action: "Replay the selected crash" },
+  { keys: "M", action: "Minimize the selected crash" },
+  { keys: "G", action: "Open Git bisect for the selected crash" },
+  { keys: "1", action: "Jump to Overview" },
+  { keys: "2", action: "Jump to Queue" },
+  { keys: "3", action: "Jump to Coverage" },
+  { keys: "4", action: "Jump to Crashes" },
+  { keys: "5", action: "Jump to Corpus" },
+  { keys: "6", action: "Jump to Synthesis" },
+  { keys: "7", action: "Jump to Compare" },
+  { keys: "8", action: "Jump to Nodes" },
+  { keys: "?", action: "Toggle the glossary panel" },
+  { keys: "Esc", action: "Close the active drawer or dialog" },
 ];
 
 export const TAB_CONTEXT: Record<TabId, TabContextCopy> = {
   overview: {
     id: "overview",
     label: "Overview",
-    purpose:
-      "See the live campaign, core telemetry, and the runner status in one place.",
-    connectsTo: "queue",
+    purpose: "See campaign health, live counters, and the top signals at a glance.",
+    connectsTo: "Queue, Coverage, Crashes",
   },
   queue: {
     id: "queue",
     label: "Queue",
-    purpose:
-      "Manage the build pool, pick a scheduling policy, and watch the build queue.",
-    connectsTo: "overview",
+    purpose: "Watch pending builds and choose how cores are shared across targets.",
+    connectsTo: "Overview, Nodes",
   },
   coverage: {
     id: "coverage",
     label: "Coverage",
-    purpose:
-      "Compare static reachable code against what the fuzzer actually hit.",
-    connectsTo: "corpus",
+    purpose: "Compare dynamic hits against static reachable code and spot hotspots.",
+    connectsTo: "Corpus, Synthesis",
   },
   crashes: {
     id: "crashes",
     label: "Crashes",
-    purpose:
-      "Triage crashes, confirm reproducibility, and export findings for the team.",
-    connectsTo: "compare",
+    purpose: "Triage findings, replay, minimize, and bisect each crash.",
+    connectsTo: "Coverage, Synthesis",
   },
   corpus: {
     id: "corpus",
     label: "Corpus",
-    purpose:
-      "Inspect seeds, tune entropy and energy, and keep the corpus in sync.",
-    connectsTo: "coverage",
+    purpose: "Manage seeds, entropy, dictionary tokens, and corpus sync.",
+    connectsTo: "Coverage, Synthesis",
   },
   synthesis: {
     id: "synthesis",
-    label: "Seed Synthesis",
-    purpose:
-      "Generate structured inputs with grammar, concolic solving, or an LLM.",
-    connectsTo: "corpus",
+    label: "Synthesis",
+    purpose: "Generate structured inputs with branch magic, grammars, and LLMs.",
+    connectsTo: "Corpus, Crashes",
   },
   compare: {
     id: "compare",
     label: "Compare",
-    purpose:
-      "Diff two builds or two runs side by side to see what changed.",
-    connectsTo: "crashes",
+    purpose: "Contrast campaigns, policies, and targets side by side.",
+    connectsTo: "Overview, Coverage",
   },
   nodes: {
     id: "nodes",
     label: "Nodes",
-    purpose:
-      "Inspect connected worker hosts, distributed throughput, and UCB1 core allocation.",
-    connectsTo: "overview",
+    purpose: "Inspect workers, core allocation, and per-node progress.",
+    connectsTo: "Queue, Overview",
   },
 };
 

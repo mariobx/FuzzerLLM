@@ -27,31 +27,45 @@ impl FuzzEngineAdapter for RustFuzzAdapter {
 
         let extra_env = vec![
             ("RUST_BACKTRACE".to_string(), "1".to_string()),
-            ("ASAN_OPTIONS".to_string(), "detect_leaks=0:symbolize=1".to_string()),
+            (
+                "ASAN_OPTIONS".to_string(),
+                "detect_leaks=0:symbolize=1:abort_on_error=1".to_string(),
+            ),
         ];
 
+        let mut extra_ro_binds: Vec<(std::path::PathBuf, std::path::PathBuf)> = Vec::new();
         let mut inner_argv = Vec::new();
 
         // Check if we have a prebuilt binary path provided in lane or target.
         let binary_path = lane.binary_path.as_ref().or(target.binary_path.as_ref());
 
         if let Some(path) = binary_path {
-            // If it's a prebuilt binary, we run it directly with libFuzzer flags.
-            inner_argv.push(path.to_string_lossy().to_string());
+            // Bind the prebuilt binary into the sandbox and run it directly.
+            extra_ro_binds.push((
+                path.clone(),
+                std::path::PathBuf::from("/work/fuzzer_bin"),
+            ));
+            inner_argv.push("/work/fuzzer_bin".to_string());
             inner_argv.push("/corpus".to_string());
             inner_argv.push("-artifact_prefix=/crashes/".to_string());
-            inner_argv.push(format!("-max_total_time={}", duration_secs));
-
+            inner_argv.push(format!("-rss_limit_mb={}", cfg.limits.mem_limit_mb));
+            inner_argv.push("-print_final_stats=1".to_string());
+            inner_argv.push("-detect_leaks=0".to_string());
+            if duration_secs > 0 {
+                inner_argv.push(format!("-max_total_time={}", duration_secs));
+            }
+            if let Some(dict) = &target.dict_path {
+                extra_ro_binds.push((
+                    dict.clone(),
+                    std::path::PathBuf::from("/work/fuzz.dict"),
+                ));
+                inner_argv.push("-dict=/work/fuzz.dict".to_string());
+            }
             for arg in &lane.extra_args {
                 inner_argv.push(arg.clone());
             }
-
-            if let Some(dict) = &target.dict_path {
-                inner_argv.push(format!("-dict={}", dict.to_string_lossy()));
-            }
         } else {
             // Otherwise, use cargo +nightly fuzz run.
-            // Note: In a real sandbox, 'cargo' must be in the PATH.
             inner_argv.push("cargo".to_string());
             inner_argv.push("+nightly".to_string());
             inner_argv.push("fuzz".to_string());
@@ -61,8 +75,12 @@ impl FuzzEngineAdapter for RustFuzzAdapter {
             inner_argv.push("/corpus".to_string());
             inner_argv.push("--".to_string());
             inner_argv.push("-artifact_prefix=/crashes/".to_string());
-            inner_argv.push(format!("-max_total_time={}", duration_secs));
-
+            inner_argv.push(format!("-rss_limit_mb={}", cfg.limits.mem_limit_mb));
+            inner_argv.push("-print_final_stats=1".to_string());
+            inner_argv.push("-detect_leaks=0".to_string());
+            if duration_secs > 0 {
+                inner_argv.push(format!("-max_total_time={}", duration_secs));
+            }
             for arg in &lane.extra_args {
                 inner_argv.push(arg.clone());
             }
@@ -71,7 +89,7 @@ impl FuzzEngineAdapter for RustFuzzAdapter {
         Ok(EngineInvocation {
             inner_argv,
             extra_env,
-            extra_ro_binds: vec![], // Sandbox handles mapping
+            extra_ro_binds,
             afl_stats_path: None,
         })
     }
@@ -80,7 +98,7 @@ impl FuzzEngineAdapter for RustFuzzAdapter {
     fn parse_log_line(
         &self,
         line: &str,
-        _state: &mut WorkerTelemetry,
+        state: &mut WorkerTelemetry,
     ) -> Option<EngineEvent> {
         // 1. Detect Rust panics.
         // Pattern: thread '...' panicked at ...
@@ -101,10 +119,8 @@ impl FuzzEngineAdapter for RustFuzzAdapter {
             return Some(EngineEvent::Timeout);
         }
 
-        // Note: In a production implementation, we would call a libfuzzer parser here.
-        // Since we cannot import external crate logic not provided, we return None
-        // unless it's a clear crash/error.
-        None
+        // 4. Delegate to the libFuzzer parser for live telemetry and crash events.
+        crate::engines::libfuzzer::parse_libfuzzer_line(line, state)
     }
 }
 
@@ -194,6 +210,7 @@ mod tests {
         assert!(invocation.inner_argv.contains(&"run".to_string()));
         assert!(invocation.inner_argv.contains(&"--offline".to_string()));
         assert!(invocation.inner_argv.contains(&"-max_total_time=60".to_string()));
+        assert!(invocation.inner_argv.contains(&"-detect_leaks=0".to_string()));
         assert_eq!(invocation.afl_stats_path, None);
     }
 
@@ -212,13 +229,18 @@ mod tests {
         let cfg = make_test_config();
 
         let invocation = adapter.build_command(&target, &lane, &cfg, 30).expect("should build");
+        assert_eq!(invocation.inner_argv[0], "/work/fuzzer_bin");
         assert!(invocation
             .inner_argv
-            .contains(&"/tmp/src/target/release/fuzz".to_string()));
+            .contains(&"-detect_leaks=0".to_string()));
         assert!(invocation
             .inner_argv
             .contains(&"-max_total_time=30".to_string()));
         assert!(!invocation.inner_argv.contains(&"cargo".to_string()));
+        assert!(invocation.extra_ro_binds.iter().any(|(src, dst)| {
+            src == &PathBuf::from("/tmp/src/target/release/fuzz")
+                && dst == &PathBuf::from("/work/fuzzer_bin")
+        }));
     }
 
     #[test]
@@ -244,5 +266,21 @@ mod tests {
 
         let event = adapter.parse_log_line(line, &mut telemetry);
         assert!(event.is_none());
+    }
+
+    #[test]
+    fn test_parse_log_line_libfuzzer_metrics() {
+        let adapter = RustFuzzAdapter;
+        let mut telemetry = mock_telemetry();
+        let line = "#1024\tNEW    cov: 42 ft: 99 corp: 3/128b lim: 4096 exec/s: 512 rss: 64Mb";
+
+        let event = adapter.parse_log_line(line, &mut telemetry);
+        assert_eq!(event, Some(EngineEvent::MetricsUpdated));
+        assert_eq!(telemetry.execs_per_sec, 512.0);
+        assert_eq!(telemetry.cov_edges, 42);
+        assert_eq!(telemetry.features, 99);
+        assert_eq!(telemetry.corpus_count, 3);
+        assert_eq!(telemetry.corpus_bytes, 128);
+        assert_eq!(telemetry.rss_mb, 64.0);
     }
 }

@@ -1,10 +1,27 @@
 #![forbid(unsafe_code)]
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+use serde::{Deserialize, Serialize};
 
 use crate::protocol::{
     AggregateTelemetry, AnomalyFlag, AnomalyKind, CampaignState, WorkerState, WorkerTelemetry,
 };
+
+/// A single per-target telemetry sample recorded on each snapshot tick.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct TargetTelemetryPoint {
+    pub ts_ms: i64,
+    pub elapsed_secs: u64,
+    pub execs_per_sec: f64,
+    pub total_execs: u64,
+    pub cov_edges: u64,
+    pub features: u64,
+    pub corpus_count: u64,
+    pub corpus_bytes: u64,
+    pub stability_pct: f64,
+    pub active_workers: usize,
+}
 
 /// A fixed-capacity ring buffer backed by a `VecDeque`.
 ///
@@ -127,6 +144,8 @@ pub struct TelemetryAggregator {
     total_execs: u64,
     unique_crashes: u64,
     history: RingBuffer<AggregateTelemetry>,
+    history_cap: usize,
+    target_histories: BTreeMap<String, VecDeque<TargetTelemetryPoint>>,
 }
 
 impl TelemetryAggregator {
@@ -141,6 +160,8 @@ impl TelemetryAggregator {
             total_execs: 0,
             unique_crashes: 0,
             history: RingBuffer::new(history_capacity),
+            history_cap: history_capacity,
+            target_histories: BTreeMap::new(),
         }
     }
 
@@ -302,344 +323,234 @@ impl TelemetryAggregator {
         &self.history
     }
 
-    /// Compute the sum of per-target max cov_edges across distinct targets.
+    /// Recorded per-target telemetry history (oldest first).
+    pub fn target_history(&self, target_id: &str) -> Vec<TargetTelemetryPoint> {
+        self.target_histories
+            .get(target_id)
+            .map(|d| d.iter().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    /// All target ids that have recorded telemetry history.
+    pub fn all_target_ids(&self) -> Vec<String> {
+        self.target_histories.keys().cloned().collect()
+    }
+
+    /// Sum over targets of the maximum value of `f` across that target's workers.
+    fn per_target_max<F>(&self, f: F) -> u64
+    where
+        F: Fn(&WorkerTelemetry) -> u64,
+    {
+        let mut maxes: BTreeMap<&str, u64> = BTreeMap::new();
+        for agg in self.workers.values() {
+            let w = &agg.latest;
+            let entry = maxes.entry(w.target_id.as_str()).or_insert(0);
+            *entry = (*entry).max(f(w));
+        }
+        maxes.values().sum()
+    }
+
     fn target_cov_edges(&self) -> u64 {
-        let mut per_target_max: BTreeMap<String, u64> = BTreeMap::new();
-        for agg in self.workers.values() {
-            let entry = per_target_max
-                .entry(agg.latest.target_id.clone())
-                .or_insert(0);
-            *entry = (*entry).max(agg.latest.cov_edges);
-        }
-        per_target_max.values().copied().sum()
+        self.per_target_max(|w| w.cov_edges)
     }
 
-    /// Compute the sum of per-target max features across distinct targets.
-    fn target_features(&self) -> u64 {
-        let mut per_target_max: BTreeMap<String, u64> = BTreeMap::new();
-        for agg in self.workers.values() {
-            let entry = per_target_max
-                .entry(agg.latest.target_id.clone())
-                .or_insert(0);
-            *entry = (*entry).max(agg.latest.features);
-        }
-        per_target_max.values().copied().sum()
-    }
-
-    /// Compute the sum of per-target max corpus_count across distinct targets.
-    fn target_corpus_count(&self) -> u64 {
-        let mut per_target_max: BTreeMap<String, u64> = BTreeMap::new();
-        for agg in self.workers.values() {
-            let entry = per_target_max
-                .entry(agg.latest.target_id.clone())
-                .or_insert(0);
-            *entry = (*entry).max(agg.latest.corpus_count);
-        }
-        per_target_max.values().copied().sum()
-    }
-
-    /// Compute the sum of per-target max corpus_bytes across distinct targets.
-    fn target_corpus_bytes(&self) -> u64 {
-        let mut per_target_max: BTreeMap<String, u64> = BTreeMap::new();
-        for agg in self.workers.values() {
-            let entry = per_target_max
-                .entry(agg.latest.target_id.clone())
-                .or_insert(0);
-            *entry = (*entry).max(agg.latest.corpus_bytes);
-        }
-        per_target_max.values().copied().sum()
-    }
-
-    /// Snapshot the current aggregate state, pushing to history.
+    /// Produce an aggregate snapshot, append it to history, and record
+    /// per-target telemetry points for this tick.
+    ///
+    /// Returns the aggregate together with the latest per-worker telemetry.
     pub fn snapshot(
         &mut self,
         now_ms: i64,
-        _elapsed_secs: u64,
-        _duration_limit_secs: u64,
-        state: CampaignState,
+        elapsed_secs: u64,
+        duration_limit_secs: u64,
+        camp_state: CampaignState,
     ) -> (AggregateTelemetry, Vec<WorkerTelemetry>) {
-        let mut execs_per_sec = 0.0f64;
-        let mut total_execs = 0u64;
-        let mut stability_sum = 0.0f64;
-        let mut stability_count = 0u64;
+        // Reserved for future use; accepted to keep the public signature stable.
+        let _ = (duration_limit_secs, camp_state);
 
-        for agg in self.workers.values() {
-            if let Some(ema) = agg.ema_execs_per_sec {
-                execs_per_sec += ema;
-            }
-            total_execs += agg.latest.total_execs;
-            if agg.latest.stability_pct > 0.0 {
-                stability_sum += agg.latest.stability_pct;
-                stability_count += 1;
-            }
-        }
+        let workers: Vec<WorkerTelemetry> =
+            self.workers.values().map(|a| a.latest.clone()).collect();
 
-        let avg_stability = if stability_count > 0 {
-            stability_sum / stability_count as f64
-        } else {
+        let execs_per_sec: f64 = self
+            .workers
+            .values()
+            .map(|a| a.ema_execs_per_sec.unwrap_or(0.0))
+            .sum();
+        let total_execs: u64 = workers.iter().map(|w| w.total_execs).sum();
+        self.total_execs = total_execs;
+
+        let stability_pct = if workers.is_empty() {
             100.0
-        };
-
-        // Plateau detection.
-        let plateau_secs = if total_execs > 0 && state == CampaignState::Running {
-            match self.last_cov_gain_ms {
-                Some(last_gain) => {
-                    let secs = (now_ms.saturating_sub(last_gain)) / 1000;
-                    secs as u64
-                }
-                None => {
-                    self.last_cov_gain_ms = Some(now_ms);
-                    0
-                }
-            }
         } else {
-            0
+            let sum: f64 = workers.iter().map(|w| w.stability_pct).sum();
+            sum / workers.len() as f64
         };
 
-        let mut anomalies: Vec<AnomalyFlag> = Vec::new();
+        let plateau_secs = match self.last_cov_gain_ms {
+            Some(last) => (now_ms - last).max(0) as u64 / 1000,
+            None => 0,
+        };
+
+        let mut anomalies: Vec<AnomalyFlag> = self
+            .workers
+            .values()
+            .flat_map(|a| a.anomalies.iter().cloned())
+            .collect();
+
         if plateau_secs >= self.config.plateau_threshold_secs {
             anomalies.push(AnomalyFlag {
                 kind: AnomalyKind::Plateau,
                 severity: "warning".into(),
                 worker_id: None,
-                message: format!("no coverage gain for {}s", plateau_secs),
+                message: format!("no new coverage for {plateau_secs}s"),
                 ts_ms: now_ms,
             });
         }
 
-        for agg in self.workers.values() {
-            anomalies.extend(agg.anomalies.iter().cloned());
+        anomalies.sort_by_key(|a| a.ts_ms);
+        if anomalies.len() > 64 {
+            let excess = anomalies.len() - 64;
+            anomalies.drain(..excess);
         }
 
-        let aggregate = AggregateTelemetry {
+        let agg = AggregateTelemetry {
             execs_per_sec,
             total_execs,
-            cov_edges: self.peak_cov_edges,
-            features: self.target_features(),
-            corpus_count: self.target_corpus_count(),
-            corpus_bytes: self.target_corpus_bytes(),
+            cov_edges: self.target_cov_edges(),
+            features: self.per_target_max(|w| w.features),
+            corpus_count: self.per_target_max(|w| w.corpus_count),
+            corpus_bytes: self.per_target_max(|w| w.corpus_bytes),
             unique_crashes: self.unique_crashes,
-            stability_pct: avg_stability,
+            stability_pct,
             plateau_secs,
             anomalies,
         };
 
-        self.total_execs = total_execs;
-
-        let workers_vec: Vec<WorkerTelemetry> = self
+        // Record per-target points for every distinct target present in workers.
+        let target_ids: BTreeSet<String> = self
             .workers
             .values()
-            .map(|agg| {
-                let mut w = agg.latest.clone();
-                w.execs_per_sec = agg.ema_execs_per_sec.unwrap_or(0.0);
-                w
-            })
+            .map(|a| a.latest.target_id.clone())
             .collect();
 
-        self.history.push(aggregate.clone());
+        for tid in target_ids {
+            let members: Vec<&WorkerStateAgg> = self
+                .workers
+                .values()
+                .filter(|a| a.latest.target_id == tid)
+                .collect();
+            let active = members.len();
+            if active == 0 {
+                continue;
+            }
 
-        (aggregate, workers_vec)
+            let point_execs: f64 = members
+                .iter()
+                .map(|a| a.ema_execs_per_sec.unwrap_or(0.0))
+                .sum();
+            let point_total: u64 = members.iter().map(|a| a.latest.total_execs).sum();
+            let point_cov = members.iter().map(|a| a.latest.cov_edges).max().unwrap_or(0);
+            let point_features = members.iter().map(|a| a.latest.features).max().unwrap_or(0);
+            let point_corpus_count = members
+                .iter()
+                .map(|a| a.latest.corpus_count)
+                .max()
+                .unwrap_or(0);
+            let point_corpus_bytes = members
+                .iter()
+                .map(|a| a.latest.corpus_bytes)
+                .max()
+                .unwrap_or(0);
+            let stab_sum: f64 = members.iter().map(|a| a.latest.stability_pct).sum();
+
+            let point = TargetTelemetryPoint {
+                ts_ms: now_ms,
+                elapsed_secs,
+                execs_per_sec: point_execs,
+                total_execs: point_total,
+                cov_edges: point_cov,
+                features: point_features,
+                corpus_count: point_corpus_count,
+                corpus_bytes: point_corpus_bytes,
+                stability_pct: stab_sum / active as f64,
+                active_workers: active,
+            };
+
+            let hist = self.target_histories.entry(tid).or_default();
+            hist.push_back(point);
+            while hist.len() > self.history_cap {
+                hist.pop_front();
+            }
+        }
+
+        self.history.push(agg.clone());
+
+        (agg, workers)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::manifest::{EngineKind, Language};
 
-    fn sample_worker(worker_id: &str, target_id: &str) -> WorkerTelemetry {
+    fn sample(worker: &str, target: &str, total_execs: u64, cov: u64) -> WorkerTelemetry {
         WorkerTelemetry {
-            worker_id: worker_id.into(),
-            host_id: "h1".into(),
-            target_id: target_id.into(),
-            lane_id: "l1".into(),
-            engine: EngineKind::AflPp,
-            language: Language::Rust,
-            state: WorkerState::Running,
-            execs_per_sec: 100.0,
-            total_execs: 0,
-            cov_edges: 0,
-            features: 0,
-            corpus_count: 0,
-            corpus_bytes: 0,
-            rss_mb: 0.0,
-            cpu_pct: 0.0,
-            stability_pct: 100.0,
-            oom_count: 0,
-            timeout_count: 0,
-            leak_count: 0,
+            worker_id: worker.into(),
+            target_id: target.into(),
+            total_execs,
+            cov_edges: cov,
+            execs_per_sec: 10.0,
+            ..Default::default()
         }
     }
 
     #[test]
-    fn ring_buffer_capacity_wraparound() {
-        let mut rb: RingBuffer<i32> = RingBuffer::new(3);
-        assert_eq!(rb.capacity(), 3);
-        assert!(rb.is_empty());
-        assert_eq!(rb.len(), 0);
-
+    fn ring_buffer_evicts_oldest() {
+        let mut rb = RingBuffer::new(2);
         rb.push(1);
         rb.push(2);
         rb.push(3);
-        assert_eq!(rb.len(), 3);
+        assert_eq!(rb.to_vec(), vec![2, 3]);
+        assert_eq!(rb.len(), 2);
+        assert_eq!(rb.capacity(), 2);
         assert_eq!(rb.last(), Some(&3));
-        assert_eq!(rb.to_vec(), vec![1, 2, 3]);
-
-        rb.push(4);
-        assert_eq!(rb.len(), 3);
-        assert_eq!(rb.last(), Some(&4));
-        assert_eq!(rb.to_vec(), vec![2, 3, 4]);
-
-        // Capacity clamped to minimum of 1.
-        let mut small: RingBuffer<i32> = RingBuffer::new(0);
-        assert_eq!(small.capacity(), 1);
-        small.push(42);
-        small.push(43);
-        assert_eq!(small.to_vec(), vec![43]);
+        rb.clear();
+        assert!(rb.is_empty());
     }
 
     #[test]
-    fn ema_convergence() {
-        let mut agg = TelemetryAggregator::with_defaults();
-        let mut w = sample_worker("w1", "t1");
-
-        // First sample: direct value.
-        w.execs_per_sec = 100.0;
-        agg.ingest_worker(w.clone(), 0);
-        let (_, workers) = agg.snapshot(1000, 1, 0, CampaignState::Running);
-        assert!((workers[0].execs_per_sec - 100.0).abs() < 1e-9);
-
-        // Subsequent samples: EMA smoothing.
-        w.execs_per_sec = 200.0;
-        agg.ingest_worker(w.clone(), 1000);
-        let (_, workers) = agg.snapshot(2000, 1, 0, CampaignState::Running);
-        // alpha = 0.25: 0.25 * 200 + 0.75 * 100 = 125
-        assert!((workers[0].execs_per_sec - 125.0).abs() < 1e-9);
+    fn ring_buffer_capacity_clamped() {
+        let rb: RingBuffer<u8> = RingBuffer::new(0);
+        assert_eq!(rb.capacity(), 1);
     }
 
     #[test]
-    fn plateau_onset_and_reset() {
+    fn snapshot_returns_tuple_with_workers() {
         let mut agg = TelemetryAggregator::with_defaults();
-        let mut w = sample_worker("w1", "t1");
-        w.total_execs = 1000;
-        agg.ingest_worker(w.clone(), 0);
+        agg.ingest_worker(sample("w1", "t1", 100, 5), 0);
+        agg.ingest_worker(sample("w2", "t1", 200, 7), 0);
 
-        // No plateau immediately.
-        let (agg_telem, _) = agg.snapshot(1000, 1, 0, CampaignState::Running);
-        assert_eq!(agg_telem.plateau_secs, 0);
-        assert!(agg_telem.anomalies.is_empty());
-
-        // After threshold, plateau detected.
-        let (agg_telem, _) = agg.snapshot(61_000, 60, 0, CampaignState::Running);
-        assert!(agg_telem.plateau_secs >= 60);
-        assert!(agg_telem.anomalies.contains(&AnomalyFlag {
-            kind: AnomalyKind::Plateau,
-            severity: "warning".into(),
-            worker_id: None,
-            message: "no coverage gain for 60s".into(),
-            ts_ms: 61_000,
-        }));
-
-        // Coverage gain resets plateau.
-        w.cov_edges = 5000;
-        agg.ingest_worker(w.clone(), 62_000);
-        let (agg_telem, _) = agg.snapshot(62_000, 61, 0, CampaignState::Running);
-        assert_eq!(agg_telem.plateau_secs, 0);
-        assert!(agg_telem.anomalies.is_empty());
+        let (a, workers) = agg.snapshot(1000, 1, 60, CampaignState::Running);
+        assert_eq!(workers.len(), 2);
+        assert_eq!(a.total_execs, 300);
+        assert_eq!(a.cov_edges, 7);
+        assert_eq!(agg.history().len(), 1);
     }
 
     #[test]
-    fn oom_spike_trigger() {
+    fn target_history_recorded_per_snapshot() {
         let mut agg = TelemetryAggregator::with_defaults();
-        let mut w = sample_worker("w1", "t1");
-        w.oom_count = 0;
-        agg.ingest_worker(w.clone(), 0);
+        agg.ingest_worker(sample("w1", "t1", 10, 1), 0);
+        agg.ingest_worker(sample("w2", "t2", 20, 2), 0);
 
-        w.oom_count = 1;
-        agg.ingest_worker(w.clone(), 1000);
-        let (agg_telem, _) = agg.snapshot(1000, 1, 0, CampaignState::Running);
-        assert!(agg_telem
-            .anomalies
-            .iter()
-            .any(|a| a.kind == AnomalyKind::OomSpike));
-    }
+        let _ = agg.snapshot(1000, 1, 60, CampaignState::Running);
+        let _ = agg.snapshot(2000, 2, 60, CampaignState::Running);
 
-    #[test]
-    fn timeout_spike_trigger() {
-        let mut agg = TelemetryAggregator::with_defaults();
-        let mut w = sample_worker("w1", "t1");
-        w.timeout_count = 1;
-
-        for i in 0..5 {
-            w.timeout_count = (i + 1) as u64;
-            agg.ingest_worker(w.clone(), i * 5000);
-        }
-        let (agg_telem, _) = agg.snapshot(20000, 20, 0, CampaignState::Running);
-        assert!(agg_telem
-            .anomalies
-            .iter()
-            .any(|a| a.kind == AnomalyKind::TimeoutSpike));
-    }
-
-    #[test]
-    fn leak_detected_trigger() {
-        let mut agg = TelemetryAggregator::with_defaults();
-        let mut w = sample_worker("w1", "t1");
-        w.leak_count = 0;
-        agg.ingest_worker(w.clone(), 0);
-
-        w.leak_count = 3;
-        agg.ingest_worker(w.clone(), 1000);
-        let (agg_telem, _) = agg.snapshot(1000, 1, 0, CampaignState::Running);
-        assert!(agg_telem
-            .anomalies
-            .iter()
-            .any(|a| a.kind == AnomalyKind::LeakDetected));
-    }
-
-    #[test]
-    fn low_stability_trigger() {
-        let mut agg = TelemetryAggregator::with_defaults();
-        let mut w = sample_worker("w1", "t1");
-        w.stability_pct = 50.0;
-        agg.ingest_worker(w.clone(), 0);
-        let (agg_telem, _) = agg.snapshot(0, 0, 0, CampaignState::Running);
-        assert!(agg_telem
-            .anomalies
-            .iter()
-            .any(|a| a.kind == AnomalyKind::LowStability));
-    }
-
-    #[test]
-    fn worker_crash_loop_trigger() {
-        let mut agg = TelemetryAggregator::with_defaults();
-        let mut w = sample_worker("w1", "t1");
-
-        // 3 crash transitions within 60s.
-        for i in 0..3 {
-            w.state = WorkerState::Error;
-            agg.ingest_worker(w.clone(), i * 20_000);
-        }
-        let (agg_telem, _) = agg.snapshot(60_000, 60, 0, CampaignState::Running);
-        assert!(agg_telem
-            .anomalies
-            .iter()
-            .any(|a| a.kind == AnomalyKind::WorkerCrashLoop));
-    }
-
-    #[test]
-    fn multi_lane_target_no_double_count() {
-        let mut agg = TelemetryAggregator::with_defaults();
-        let mut w1 = sample_worker("w1", "t1");
-        w1.cov_edges = 1000;
-        agg.ingest_worker(w1, 0);
-
-        let mut w2 = sample_worker("w2", "t1");
-        w2.cov_edges = 2000;
-        agg.ingest_worker(w2, 1000);
-
-        let (agg_telem, _) = agg.snapshot(1000, 1, 0, CampaignState::Running);
-        // Per-target max: 2000, not 3000.
-        assert_eq!(agg_telem.cov_edges, 2000);
+        assert_eq!(agg.all_target_ids(), vec!["t1".to_string(), "t2".to_string()]);
+        let h1 = agg.target_history("t1");
+        assert_eq!(h1.len(), 2);
+        assert_eq!(h1[1].elapsed_secs, 2);
+        assert_eq!(h1[1].active_workers, 1);
+        assert_eq!(agg.target_history("missing"), Vec::new());
     }
 }

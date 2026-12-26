@@ -230,11 +230,14 @@ export async function fetchCrashSarif(crashId: string): Promise<{ sarif: unknown
 }
 
 export async function fetchCrashDetail(crashId: string): Promise<CrashRecord> {
-  const raw = await request<CrashRecord | { crash: CrashRecord }>(
+  const raw = await request<CrashRecord | { crash: CrashRecord; capabilities?: unknown }>(
     `/crashes/${encodeURIComponent(crashId)}`
   );
   if (raw && typeof raw === "object" && "crash" in raw && raw.crash) {
-    return raw.crash;
+    return {
+      ...raw.crash,
+      ...(raw.capabilities ? { capabilities: raw.capabilities } : {}),
+    } as CrashRecord;
   }
   return raw as CrashRecord;
 }
@@ -647,3 +650,4 @@ export async function fetchSynthesisHistory(targetId?: string): Promise<Synthesi
   }
   return raw.runs ?? [];
 }
+export * from "./apiV3";

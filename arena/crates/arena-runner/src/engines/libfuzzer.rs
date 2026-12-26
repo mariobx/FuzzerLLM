@@ -55,6 +55,7 @@ impl FuzzEngineAdapter for LibFuzzerAdapter {
         inner_argv.push("-artifact_prefix=/crashes/".to_string());
         inner_argv.push(format!("-rss_limit_mb={}", cfg.limits.mem_limit_mb));
         inner_argv.push("-print_final_stats=1".to_string());
+        inner_argv.push("-detect_leaks=0".to_string());
 
         if duration_secs > 0 {
             inner_argv.push(format!("-max_total_time={}", duration_secs));
@@ -564,6 +565,7 @@ mod tests {
         assert_eq!(invocation.inner_argv[2], "-artifact_prefix=/crashes/");
         assert_eq!(invocation.inner_argv[3], "-rss_limit_mb=4096");
         assert_eq!(invocation.inner_argv[4], "-print_final_stats=1");
+        assert!(invocation.inner_argv.iter().any(|a| a == "-detect_leaks=0"));
 
         assert!(!invocation.inner_argv.iter().any(|a| a.starts_with("-max_total_time")));
 

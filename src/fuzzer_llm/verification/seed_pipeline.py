@@ -25,7 +25,7 @@ from fuzzer_llm.verification.format_seed_bank import (
     detect_formats_for_project,
     export_format_seeds,
 )
-from fuzzer_llm.verification.grammar_miner import mine_corpus_grammar
+from fuzzer_llm.verification.grammar_miner import mine_corpus_grammar, synthesize_infilled_seeds
 
 _SOURCE_EXTS = (".c", ".h", ".cc", ".cpp", ".hpp", ".rs", ".go", ".py", ".js", ".ts")
 _SKIP_DIRS = {".git", ".venv", "target", "node_modules", "__pycache__"}
@@ -206,14 +206,18 @@ def build_super_corpus(
                 if existing.is_file():
                     _write_seed_bytes(staging_dir / existing.name, existing.read_bytes())
             grammar = mine_corpus_grammar(existing_corpus)
-            for infilled in grammar.synthesized_seeds:
+            infilled_seeds = synthesize_infilled_seeds(grammar)
+            for idx, infilled in enumerate(infilled_seeds):
                 payload = getattr(infilled, "payload", None)
+                if payload is None:
+                    payload = getattr(infilled, "data", None)
                 if payload is None and isinstance(infilled, bytes):
                     payload = infilled
                 if payload is None:
                     continue
+                seed_name = getattr(infilled, "name", f"grammar_{idx}")
                 _write_seed_bytes(
-                    staging_dir / f"{infilled.name}.seed", payload
+                    staging_dir / f"{seed_name}.seed", payload
                 )
                 grammar_seeds_added += 1
 

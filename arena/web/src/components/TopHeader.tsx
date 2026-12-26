@@ -12,7 +12,6 @@ import {
   Popover,
   Select,
 } from "@radix-ui/themes";
-import { LiquiGlass } from "@liqui-design/glass";
 import {
   Activity,
   Bug,
@@ -35,13 +34,20 @@ import {
   type LucideIcon,
 } from "lucide-react";
 
-import { fetchCampaignReplay } from "../lib/api";
+import {
+  fetchCampaignReplay,
+  fetchHistoryCampaigns,
+  pauseCampaign,
+  resumeCampaign,
+  startCampaign,
+  stopCampaign,
+} from "../lib/api";
 import type { TabId } from "../lib/glossary";
 import { arenaWs } from "../lib/wsClient";
 import { StatusDot, TooltipHint } from "./primitives";
 
-export type SurfaceMode = "glass" | "oled";
-export type AccentPreset = "crimson" | "oled" | "blue" | "amber";
+export type SurfaceMode = "glass";
+export type AccentPreset = "crimson" | "blue" | "amber";
 
 type CampaignState = string;
 
@@ -61,7 +67,7 @@ export interface TopHeaderProps {
   queueBuildingCount: number;
   surface: SurfaceMode;
   accent: AccentPreset;
-  onChangeSurface: (s: SurfaceMode) => void;
+  onChangeSurface?: (s: SurfaceMode) => void;
   onChangeAccent: (a: AccentPreset) => void;
   onOpenHelp: () => void;
   onToggleLogs: () => void;
@@ -71,27 +77,6 @@ export interface TopHeaderProps {
 
 type DotTone = "ok" | "warn" | "err" | "info" | "idle";
 type RunnerAction = "start" | "pause" | "resume" | "stop";
-
-interface RunnerStartConfig {
-  durationLimitSecs: number;
-  maxWorkers: number;
-}
-
-interface RunnerBridge {
-  startCampaign?: (config: RunnerStartConfig) => unknown;
-  startRun?: (config: RunnerStartConfig) => unknown;
-  start?: (config: RunnerStartConfig) => unknown;
-  pauseCampaign?: () => unknown;
-  pauseRun?: () => unknown;
-  pause?: () => unknown;
-  resumeCampaign?: () => unknown;
-  resumeRun?: () => unknown;
-  resume?: () => unknown;
-  stopCampaign?: () => unknown;
-  stopRun?: () => unknown;
-  stop?: () => unknown;
-  send?: (message: Record<string, unknown>) => unknown;
-}
 
 interface CampaignHistoryEntry {
   id: string;
@@ -129,12 +114,27 @@ const DURATION_OPTIONS: readonly {
 const ACCENT_OPTIONS: readonly {
   value: AccentPreset;
   label: string;
+  swatch: string;
 }[] = [
-  { value: "crimson", label: "Crimson" },
-  { value: "oled", label: "OLED" },
-  { value: "blue", label: "Blue" },
-  { value: "amber", label: "Amber" },
+  {
+    value: "crimson",
+    label: "Crimson (Default)",
+    swatch: "var(--accent-primary)",
+  },
+  {
+    value: "blue",
+    label: "Steel Blue",
+    swatch: "var(--status-info)",
+  },
+  {
+    value: "amber",
+    label: "Warm Amber",
+    swatch: "var(--status-warn)",
+  },
 ];
+
+const WORKER_STEP = 1;
+const WORKER_MIN = 1;
 
 type LoadReplayPointsInput = Parameters<
   typeof arenaWs.loadReplayPoints
@@ -207,7 +207,7 @@ function clampWorkers(workers: number, hostCpuCores: number): number {
       ? Math.floor(hostCpuCores)
       : 1;
   const safeWorkers = Number.isFinite(workers) ? Math.floor(workers) : 1;
-  return Math.min(Math.max(1, safeCores), Math.max(1, safeWorkers));
+  return Math.min(Math.max(WORKER_MIN, safeCores), Math.max(WORKER_MIN, safeWorkers));
 }
 
 function normalizeDuration(durationLimitSecs: number): number {
@@ -233,6 +233,43 @@ function formatClock(seconds: number): string {
 function formatBadgeCount(count: number): string {
   return count > 99 ? "99+" : String(count);
 }
+
+const headerStyle: CSSProperties = {
+  position: "sticky",
+  top: 10,
+  zIndex: 40,
+  margin: "10px 12px 0",
+  padding: "8px 12px",
+  borderRadius: 16,
+  display: "flex",
+  flexDirection: "column",
+  gap: 8,
+  maxHeight: 96,
+  overflow: "hidden",
+};
+
+const topRowStyle: CSSProperties = {
+  display: "flex",
+  alignItems: "center",
+  gap: 10,
+  minWidth: 0,
+};
+
+const brandStyle: CSSProperties = {
+  display: "flex",
+  alignItems: "center",
+  gap: 8,
+  minWidth: 0,
+  flex: "0 1 auto",
+};
+
+const brandTitleStyle: CSSProperties = {
+  fontSize: 14,
+  fontWeight: 700,
+  letterSpacing: "0.02em",
+  color: "var(--text-primary)",
+  whiteSpace: "nowrap",
+};
 
 const statusPillStyle: CSSProperties = {
   display: "inline-flex",
@@ -261,26 +298,36 @@ const smallIconButtonStyle: CSSProperties = {
   width: 28,
 };
 
-function segmentedButtonStyle(active: boolean): CSSProperties {
-  return {
-    flex: "1 1 0%",
-    height: 26,
-    padding: "0 10px",
-    borderRadius: 6,
-    border: active
-      ? "1px solid var(--accent-primary)"
-      : "1px solid var(--border-subtle)",
-    background: active
-      ? "var(--accent-primary-subtle)"
-      : "var(--bg-surface)",
-    color: active ? "var(--text-primary)" : "var(--text-secondary)",
-    fontFamily: "inherit",
-    fontSize: 11,
-    fontWeight: active ? 600 : 500,
-    cursor: "pointer",
-    whiteSpace: "nowrap",
-  };
-}
+const navTrackStyle: CSSProperties = {
+  display: "flex",
+  alignItems: "center",
+  gap: 2,
+  padding: 3,
+  borderRadius: 10,
+  border: "1px solid var(--border-subtle)",
+  background: "var(--glass-track, var(--glass-pill))",
+  WebkitBackdropFilter: "blur(var(--glass-blur)) saturate(var(--glass-saturate))",
+  backdropFilter: "blur(var(--glass-blur)) saturate(var(--glass-saturate))",
+  overflowX: "hidden",
+  minWidth: 0,
+  flex: "1 1 auto",
+};
+
+const workerEditorStyle: CSSProperties = {
+  display: "inline-flex",
+  alignItems: "center",
+  gap: 4,
+  height: 28,
+};
+
+const workerCountStyle: CSSProperties = {
+  minWidth: 22,
+  textAlign: "center",
+  fontSize: 11,
+  fontWeight: 600,
+  color: "var(--text-primary)",
+  fontVariantNumeric: "tabular-nums",
+};
 
 function accentRowStyle(active: boolean): CSSProperties {
   return {
@@ -289,7 +336,7 @@ function accentRowStyle(active: boolean): CSSProperties {
     justifyContent: "space-between",
     gap: 8,
     width: "100%",
-    height: 26,
+    height: 28,
     padding: "0 8px",
     borderRadius: 6,
     border: "none",
@@ -310,9 +357,9 @@ function tabButtonStyle(active: boolean): CSSProperties {
     display: "inline-flex",
     alignItems: "center",
     gap: 6,
-    height: 32,
-    padding: "0 10px",
-    borderRadius: 6,
+    height: 28,
+    padding: "0 9px",
+    borderRadius: 7,
     border: "none",
     borderBottom: active
       ? "2px solid var(--accent-primary)"
@@ -327,6 +374,7 @@ function tabButtonStyle(active: boolean): CSSProperties {
     cursor: "pointer",
     whiteSpace: "nowrap",
     flex: "0 0 auto",
+    transition: "background 120ms ease, color 120ms ease",
   };
 }
 
@@ -360,6 +408,22 @@ const popoverSectionLabelStyle: CSSProperties = {
   marginBottom: 6,
 };
 
+const popoverNoteStyle: CSSProperties = {
+  marginTop: 10,
+  fontSize: 10,
+  color: "var(--text-muted)",
+  lineHeight: 1.4,
+};
+
+const swatchStyle = (color: string): CSSProperties => ({
+  width: 12,
+  height: 12,
+  borderRadius: 999,
+  background: color,
+  border: "1px solid var(--border-default)",
+  flex: "0 0 auto",
+});
+
 export const TopHeader: FC<TopHeaderProps> = ({
   activeTab,
   onSelectTab,
@@ -374,9 +438,7 @@ export const TopHeader: FC<TopHeaderProps> = ({
   hostCpuCores,
   crashCount,
   queueBuildingCount,
-  surface,
   accent,
-  onChangeSurface,
   onChangeAccent,
   onOpenHelp,
   onToggleLogs,
@@ -394,6 +456,8 @@ export const TopHeader: FC<TopHeaderProps> = ({
   const [historyError, setHistoryError] = useState(false);
   const [replayLoadingId, setReplayLoadingId] = useState<string | null>(null);
   const [replayError, setReplayError] = useState(false);
+  const [runnerBusy, setRunnerBusy] = useState(false);
+  const [runnerError, setRunnerError] = useState(false);
 
   useEffect(() => {
     setDraftDuration(normalizeDuration(durationLimitSecs));
@@ -407,15 +471,7 @@ export const TopHeader: FC<TopHeaderProps> = ({
     setHistoryLoading(true);
     setHistoryError(false);
     try {
-      const response = await fetch("/api/campaigns?limit=30", {
-        method: "GET",
-        headers: { Accept: "application/json" },
-        credentials: "same-origin",
-      });
-      if (!response.ok) {
-        throw new Error("Campaign history request failed");
-      }
-      const payload: unknown = await response.json();
+      const payload = await fetchHistoryCampaigns();
       setHistory(parseHistory(payload));
     } catch {
       setHistoryError(true);
@@ -423,6 +479,10 @@ export const TopHeader: FC<TopHeaderProps> = ({
       setHistoryLoading(false);
     }
   }, []);
+
+  useEffect(() => {
+    void loadHistory();
+  }, [loadHistory]);
 
   const handleLoadReplay = useCallback(
     async (campaignId: string) => {
@@ -471,32 +531,22 @@ export const TopHeader: FC<TopHeaderProps> = ({
     : streamReconnecting
       ? "Stream: Reconnecting"
       : "Stream: Offline";
-  const streamHelpKey = streamLive
-    ? "stream_live"
-    : streamReconnecting
-      ? "stream_reconnecting"
-      : "stream_offline";
+
   const streamTone: DotTone = streamLive
     ? "ok"
     : streamReconnecting
       ? "warn"
-      : "err";
+      : "idle";
 
-  const runnerLabel = runnerLocked
-    ? "Runner: Replay"
+  const runnerLabel = isReplay
+    ? "Replay"
     : isRunning
-      ? `Runner: Running ${activeWorkers}/${hostCpuCores}c`
+      ? "Running"
       : isPaused
-        ? "Runner: Paused"
-        : "Runner: Idle";
-  const runnerHelpKey = runnerLocked
-    ? "runner_replay"
-    : isRunning
-      ? "runner_running"
-      : isPaused
-        ? "runner_paused"
-        : "runner_idle";
-  const runnerTone: DotTone = runnerLocked
+        ? "Paused"
+        : "Idle";
+
+  const runnerTone: DotTone = isReplay
     ? "info"
     : isRunning
       ? "ok"
@@ -504,263 +554,109 @@ export const TopHeader: FC<TopHeaderProps> = ({
         ? "warn"
         : "idle";
 
+  const elapsedLabel = formatClock(elapsedSecs);
+
   const handleRunnerAction = useCallback(
     async (action: RunnerAction) => {
-      if (runnerLocked) {
-        return;
-      }
-
-      const bridge = arenaWs as unknown as RunnerBridge;
-      const config: RunnerStartConfig = {
-        durationLimitSecs: draftDuration,
-        maxWorkers: draftWorkers,
-      };
-
+      setRunnerBusy(true);
+      setRunnerError(false);
       try {
         if (action === "start") {
-          if (bridge.startCampaign) {
-            await bridge.startCampaign(config);
-          } else if (bridge.startRun) {
-            await bridge.startRun(config);
-          } else if (bridge.start) {
-            await bridge.start(config);
-          } else if (bridge.send) {
-            await bridge.send({
-              type: "start",
-              duration_limit_secs: draftDuration,
-              max_workers: draftWorkers,
-            });
-          }
-          return;
-        }
-
-        if (action === "pause") {
-          if (bridge.pauseCampaign) {
-            await bridge.pauseCampaign();
-          } else if (bridge.pauseRun) {
-            await bridge.pauseRun();
-          } else if (bridge.pause) {
-            await bridge.pause();
-          } else if (bridge.send) {
-            await bridge.send({ type: "pause" });
-          }
-          return;
-        }
-
-        if (action === "resume") {
-          if (bridge.resumeCampaign) {
-            await bridge.resumeCampaign();
-          } else if (bridge.resumeRun) {
-            await bridge.resumeRun();
-          } else if (bridge.resume) {
-            await bridge.resume();
-          } else if (bridge.send) {
-            await bridge.send({ type: "resume" });
-          }
-          return;
-        }
-
-        if (bridge.stopCampaign) {
-          await bridge.stopCampaign();
-        } else if (bridge.stopRun) {
-          await bridge.stopRun();
-        } else if (bridge.stop) {
-          await bridge.stop();
-        } else if (bridge.send) {
-          await bridge.send({ type: "stop" });
+          const duration =
+            draftDuration === 0 ? 0 : normalizeDuration(draftDuration);
+          const workers = clampWorkers(draftWorkers, hostCpuCores);
+          await startCampaign(duration, workers);
+        } else if (action === "pause") {
+          await pauseCampaign();
+        } else if (action === "resume") {
+          await resumeCampaign();
+        } else {
+          await stopCampaign();
         }
       } catch {
-        return;
+        setRunnerError(true);
+      } finally {
+        setRunnerBusy(false);
       }
     },
-    [draftDuration, draftWorkers, runnerLocked],
+    [draftDuration, draftWorkers, hostCpuCores],
   );
 
-  const adjustWorkers = (delta: number) => {
-    setDraftWorkers((current) =>
-      clampWorkers(current + delta, hostCpuCores),
-    );
-  };
+  const bumpWorkers = useCallback(
+    (delta: number) => {
+      setDraftWorkers((prev) =>
+        clampWorkers(prev + delta * WORKER_STEP, hostCpuCores),
+      );
+    },
+    [hostCpuCores],
+  );
 
-  const renderNavBadge = (item: NavItem) => {
-    if (item.id === "queue" && queueBuildingCount > 0) {
-      return (
-        <span
-          className="font-mono-num"
-          style={countBadgeStyle("var(--chart-warn)")}
-        >
-          {formatBadgeCount(queueBuildingCount)}
-        </span>
-      );
-    }
-    if (item.id === "crashes" && crashCount > 0) {
-      return (
-        <span
-          className="font-mono-num"
-          style={countBadgeStyle("var(--status-err)")}
-        >
-          {formatBadgeCount(crashCount)}
-        </span>
-      );
-    }
-    return null;
-  };
+  const canPause = isRunning && !runnerBusy;
+  const canResume = isPaused && !runnerBusy;
+  const canStop = (isRunning || isPaused) && !runnerBusy;
+  const canStart = !configLocked && !runnerBusy;
 
   return (
-    <header
-      style={{
-        position: "sticky",
-        top: 0,
-        zIndex: 30,
-        display: "grid",
-        gridTemplateRows: "48px 40px",
-        width: "100%",
-        height: 92,
-        maxHeight: 92,
-        boxSizing: "border-box",
-        padding: "0 12px 3px",
-        borderBottom: "1px solid var(--border-subtle)",
-        background:
-          surface === "glass"
-            ? "color-mix(in srgb, var(--bg-surface) 88%, transparent)"
-            : "var(--bg-canvas)",
-        backdropFilter: surface === "glass" ? "blur(16px)" : "none",
-        color: "var(--text-primary)",
-        overflow: "hidden",
-      }}
-    >
-      <div
-        style={{
-          display: "flex",
-          alignItems: "center",
-          height: 48,
-          gap: 10,
-          minWidth: 0,
-          whiteSpace: "nowrap",
-        }}
-      >
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            flex: "1 1 190px",
-            minWidth: 120,
-            gap: 6,
-            overflow: "hidden",
-          }}
-        >
-          <span
-            aria-hidden="true"
-            style={{
-              width: 8,
-              height: 8,
-              flex: "0 0 auto",
-              borderRadius: 2,
-              background: "var(--accent-primary)",
-            }}
-          />
-          <span
-            style={{
-              fontSize: 14,
-              fontWeight: 700,
-              letterSpacing: "-0.01em",
-              flex: "0 0 auto",
-            }}
-          >
-            FuzzerLLM
+    <header className="arena-surface-floating" style={headerStyle}>
+      <div style={topRowStyle}>
+        <div style={brandStyle}>
+          <span style={brandTitleStyle}>ARENA</span>
+          <span style={statusPillStyle}>
+            <StatusDot tone={runnerTone} />
+            {runnerLabel}
           </span>
-          <span
-            aria-hidden="true"
-            style={{ color: "var(--text-muted)", fontSize: 13 }}
-          >
-            /
+          <span style={statusPillStyle}>
+            <StatusDot tone={streamTone} />
+            {streamLabel}
+          </span>
+          <span style={statusPillStyle} className="font-mono-num">
+            {elapsedLabel}
           </span>
           <span
             style={{
-              color: "var(--text-secondary)",
-              fontSize: 13,
-              fontWeight: 500,
-              flex: "0 0 auto",
+              ...statusPillStyle,
+              maxWidth: 180,
+              overflow: "hidden",
+              textOverflow: "ellipsis",
             }}
+            title={campaignName}
           >
-            Arena
+            {campaignName || "No campaign"}
           </span>
-          {campaignName ? (
-            <span
-              title={campaignName}
-              style={{
-                minWidth: 0,
-                maxWidth: 220,
-                marginLeft: 4,
-                paddingLeft: 8,
-                borderLeft: "1px solid var(--border-subtle)",
-                color: "var(--text-secondary)",
-                fontSize: 11,
-                overflow: "hidden",
-                textOverflow: "ellipsis",
-                whiteSpace: "nowrap",
-              }}
-            >
-              {campaignName}
-            </span>
+        </div>
+
+        <div style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 6 }}>
+          {activeWorkers}/{maxWorkers} workers
+
+          {!configLocked ? (
+            <div style={workerEditorStyle}>
+              <TooltipHint content="Fewer workers">
+                <IconButton
+                  variant="soft"
+                  size="1"
+                  disabled={draftWorkers <= WORKER_MIN}
+                  onClick={() => bumpWorkers(-1)}
+                  style={smallIconButtonStyle}
+                  aria-label="Fewer workers"
+                >
+                  <Minus size={12} />
+                </IconButton>
+              </TooltipHint>
+              <span style={workerCountStyle}>{draftWorkers}</span>
+              <TooltipHint content="More workers">
+                <IconButton
+                  variant="soft"
+                  size="1"
+                  disabled={draftWorkers >= Math.max(1, Math.floor(hostCpuCores))}
+                  onClick={() => bumpWorkers(1)}
+                  style={smallIconButtonStyle}
+                  aria-label="More workers"
+                >
+                  <Plus size={12} />
+                </IconButton>
+              </TooltipHint>
+            </div>
           ) : null}
-        </div>
-
-        <div
-          aria-label="Stream and runner status"
-          style={{
-            display: "flex",
-            alignItems: "center",
-            gap: 6,
-            flex: "0 0 auto",
-          }}
-        >
-          <TooltipHint helpKey={streamHelpKey}>
-            <div style={statusPillStyle}>
-              <StatusDot tone={streamTone} pulse={streamLive} />
-              <span>{streamLabel}</span>
-            </div>
-          </TooltipHint>
-          <TooltipHint helpKey={runnerHelpKey}>
-            <div style={statusPillStyle}>
-              <StatusDot tone={runnerTone} pulse={isRunning} />
-              <span
-                className={isRunning ? "font-mono-num" : undefined}
-                style={
-                  isRunning
-                    ? { fontVariantNumeric: "tabular-nums" }
-                    : undefined
-                }
-              >
-                {runnerLabel}
-              </span>
-            </div>
-          </TooltipHint>
-        </div>
-
-        <div
-          aria-label="Runner controls"
-          style={{
-            display: "flex",
-            alignItems: "center",
-            flex: "0 0 auto",
-            gap: 6,
-          }}
-        >
-          <span
-            className="font-mono-num"
-            title="Elapsed time"
-            style={{
-              minWidth: 60,
-              color: "var(--text-primary)",
-              fontSize: 12,
-              fontWeight: 600,
-              fontVariantNumeric: "tabular-nums",
-              textAlign: "center",
-            }}
-          >
-            {formatClock(elapsedSecs)}
-          </span>
 
           <Select.Root
             value={String(draftDuration)}
@@ -768,11 +664,10 @@ export const TopHeader: FC<TopHeaderProps> = ({
             disabled={configLocked}
           >
             <Select.Trigger
-              aria-label="Campaign duration"
-              variant="surface"
-              style={{ ...smallButtonStyle, minWidth: 72 }}
+              variant="soft"
+              style={{ ...smallButtonStyle, padding: "0 8px" }}
             />
-            <Select.Content position="popper" sideOffset={4}>
+            <Select.Content>
               {DURATION_OPTIONS.map((option) => (
                 <Select.Item key={option.value} value={String(option.value)}>
                   {option.label}
@@ -781,374 +676,228 @@ export const TopHeader: FC<TopHeaderProps> = ({
             </Select.Content>
           </Select.Root>
 
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              height: 28,
-              border: "1px solid var(--border-subtle)",
-              borderRadius: 6,
-              background: "var(--bg-surface)",
-              overflow: "hidden",
-            }}
-          >
-            <IconButton
-              size="1"
-              variant="ghost"
-              radius="none"
-              aria-label="Decrease worker cores"
-              disabled={configLocked || draftWorkers <= 1}
-              onClick={() => adjustWorkers(-1)}
-            >
-              <Minus size={12} strokeWidth={2} />
-            </IconButton>
-            <span
-              className="font-mono-num"
-              style={{
-                minWidth: 30,
-                color: "var(--text-primary)",
-                fontSize: 11,
-                fontVariantNumeric: "tabular-nums",
-                textAlign: "center",
-              }}
-            >
-              {draftWorkers}c
-            </span>
-            <IconButton
-              size="1"
-              variant="ghost"
-              radius="none"
-              aria-label="Increase worker cores"
-              disabled={
-                configLocked ||
-                draftWorkers >= Math.max(1, Math.floor(hostCpuCores))
-              }
-              onClick={() => adjustWorkers(1)}
-            >
-              <Plus size={12} strokeWidth={2} />
-            </IconButton>
-          </div>
-
-          {isRunning ? (
-            <>
-              <Button
-                size="1"
-                variant="soft"
-                disabled={runnerLocked}
-                onClick={() => {
-                  void handleRunnerAction("pause");
-                }}
-                style={smallButtonStyle}
-              >
-                <PauseIcon size={13} strokeWidth={2} />
-                Pause
-              </Button>
-              <Button
-                size="1"
-                variant="soft"
-                color="red"
-                disabled={runnerLocked}
-                onClick={() => {
-                  void handleRunnerAction("stop");
-                }}
-                style={smallButtonStyle}
-              >
-                <Square size={12} strokeWidth={2} />
-                Stop
-              </Button>
-            </>
-          ) : isPaused ? (
-            <>
-              <Button
-                size="1"
-                variant="solid"
-                disabled={runnerLocked}
-                onClick={() => {
-                  void handleRunnerAction("resume");
-                }}
-                style={smallButtonStyle}
-              >
-                <Play size={13} strokeWidth={2} />
-                Resume
-              </Button>
-              <Button
-                size="1"
-                variant="soft"
-                color="red"
-                disabled={runnerLocked}
-                onClick={() => {
-                  void handleRunnerAction("stop");
-                }}
-                style={smallButtonStyle}
-              >
-                <Square size={12} strokeWidth={2} />
-                Stop
-              </Button>
-            </>
-          ) : (
+          {canStart ? (
             <Button
               size="1"
               variant="solid"
-              disabled={runnerLocked}
-              onClick={() => {
-                void handleRunnerAction("start");
-              }}
+              disabled={runnerBusy}
+              onClick={() => void handleRunnerAction("start")}
               style={smallButtonStyle}
             >
-              <Play size={13} strokeWidth={2} />
+              <Play size={12} />
               Start
             </Button>
-          )}
-        </div>
+          ) : null}
 
-        <div
-          aria-label="Utility controls"
-          style={{
-            display: "flex",
-            alignItems: "center",
-            flex: "0 0 auto",
-            gap: 6,
-            marginLeft: "auto",
-          }}
-        >
+          {canPause ? (
+            <Button
+              size="1"
+              variant="soft"
+              disabled={runnerBusy}
+              onClick={() => void handleRunnerAction("pause")}
+              style={smallButtonStyle}
+            >
+              <PauseIcon size={12} />
+              Pause
+            </Button>
+          ) : null}
+
+          {canResume ? (
+            <Button
+              size="1"
+              variant="soft"
+              disabled={runnerBusy}
+              onClick={() => void handleRunnerAction("resume")}
+              style={smallButtonStyle}
+            >
+              <Play size={12} />
+              Resume
+            </Button>
+          ) : null}
+
+          {canStop ? (
+            <Button
+              size="1"
+              color="red"
+              variant="soft"
+              disabled={runnerBusy}
+              onClick={() => void handleRunnerAction("stop")}
+              style={smallButtonStyle}
+            >
+              <Square size={12} />
+              Stop
+            </Button>
+          ) : null}
+
+          <Popover.Root>
+            <Popover.Trigger>
+              <IconButton
+                variant="soft"
+                size="1"
+                style={smallIconButtonStyle}
+                aria-label="Appearance"
+              >
+                <Palette size={14} />
+              </IconButton>
+            </Popover.Trigger>
+            <Popover.Content
+              className="arena-surface-elevated"
+              sideOffset={8}
+              style={{ padding: 12, width: 230 }}
+            >
+              <div style={popoverSectionLabelStyle}>Accent</div>
+              <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
+                {ACCENT_OPTIONS.map((option) => {
+                  const active = accent === option.value;
+                  return (
+                    <button
+                      key={option.value}
+                      type="button"
+                      style={accentRowStyle(active)}
+                      onClick={() => onChangeAccent(option.value)}
+                    >
+                      <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+                        <span style={swatchStyle(option.swatch)} />
+                        {option.label}
+                      </span>
+                      {active ? <Check size={14} /> : null}
+                    </button>
+                  );
+                })}
+              </div>
+              <div style={popoverNoteStyle}>
+                Obsidian frosted glass active
+              </div>
+            </Popover.Content>
+          </Popover.Root>
+
           <DropdownMenu.Root
             onOpenChange={(open) => {
-              if (open && history.length === 0 && !historyLoading) {
+              if (open) {
                 void loadHistory();
               }
             }}
           >
             <DropdownMenu.Trigger>
               <IconButton
-                size="1"
                 variant="soft"
-                aria-label="Load campaign replay"
-                title="History replay"
+                size="1"
                 style={smallIconButtonStyle}
+                aria-label="Campaign history"
               >
-                <History size={13} strokeWidth={1.8} />
+                <History size={14} />
               </IconButton>
             </DropdownMenu.Trigger>
             <DropdownMenu.Content
-              align="end"
-              sideOffset={4}
-              style={{ minWidth: 220, maxWidth: 300 }}
+              className="arena-surface-elevated"
+              sideOffset={8}
+              style={{ minWidth: 220 }}
             >
-              <DropdownMenu.Label style={{ fontSize: 11 }}>
-                History Replay
-              </DropdownMenu.Label>
-              <DropdownMenu.Separator />
               {historyLoading ? (
-                <DropdownMenu.Item disabled>
-                  Loading campaigns
-                </DropdownMenu.Item>
+                <DropdownMenu.Item disabled>Loading history…</DropdownMenu.Item>
               ) : historyError ? (
-                <DropdownMenu.Item disabled>
-                  History unavailable
-                </DropdownMenu.Item>
+                <DropdownMenu.Item disabled>Could not load history</DropdownMenu.Item>
               ) : history.length === 0 ? (
-                <DropdownMenu.Item disabled>
-                  No past campaigns
-                </DropdownMenu.Item>
+                <DropdownMenu.Item disabled>No past campaigns</DropdownMenu.Item>
               ) : (
                 history.map((entry) => (
                   <DropdownMenu.Item
                     key={entry.id}
-                    disabled={replayLoadingId !== null}
-                    onSelect={() => {
-                      void handleLoadReplay(entry.id);
-                    }}
+                    disabled={replayLoadingId === entry.id}
+                    onSelect={() => void handleLoadReplay(entry.id)}
                   >
-                    <span
-                      style={{
-                        minWidth: 0,
-                        flex: "1 1 auto",
-                        overflow: "hidden",
-                        textOverflow: "ellipsis",
-                        whiteSpace: "nowrap",
-                      }}
-                    >
-                      {entry.name}
-                    </span>
-                    {replayLoadingId === entry.id ? (
-                      <span
-                        style={{
-                          flex: "0 0 auto",
-                          color: "var(--text-muted)",
-                          fontSize: 11,
-                        }}
-                      >
-                        Loading
-                      </span>
-                    ) : null}
+                    {replayLoadingId === entry.id
+                      ? `Loading ${entry.name}…`
+                      : entry.name}
                   </DropdownMenu.Item>
                 ))
               )}
               {replayError ? (
-                <>
-                  <DropdownMenu.Separator />
-                  <DropdownMenu.Item disabled>
-                    Replay failed to load
-                  </DropdownMenu.Item>
-                </>
+                <DropdownMenu.Item disabled color="red">
+                  Replay failed to load
+                </DropdownMenu.Item>
               ) : null}
             </DropdownMenu.Content>
           </DropdownMenu.Root>
 
-          <Popover.Root>
-            <Popover.Trigger>
-              <IconButton
-                size="1"
-                variant="soft"
-                aria-label="Appearance settings"
-                title="Appearance"
-                style={smallIconButtonStyle}
-              >
-                <Palette size={13} strokeWidth={1.8} />
-              </IconButton>
-            </Popover.Trigger>
-            <Popover.Content
-              align="end"
-              sideOffset={4}
-              style={{ width: 220, padding: 10 }}
+          <TooltipHint content={logsOpen ? "Hide logs" : "Show logs"}>
+            <IconButton
+              variant="soft"
+              size="1"
+              style={smallIconButtonStyle}
+              onClick={onToggleLogs}
+              aria-label={logsOpen ? "Hide logs" : "Show logs"}
             >
-              <div style={popoverSectionLabelStyle}>Surface Mode</div>
-              <div
-                style={{
-                  display: "flex",
-                  gap: 6,
-                  marginBottom: 12,
-                }}
-              >
-                <button
-                  type="button"
-                  aria-pressed={surface === "glass"}
-                  onClick={() => onChangeSurface("glass")}
-                  style={segmentedButtonStyle(surface === "glass")}
-                >
-                  Glass
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={surface === "oled"}
-                  onClick={() => onChangeSurface("oled")}
-                  style={segmentedButtonStyle(surface === "oled")}
-                >
-                  Solid OLED
-                </button>
-              </div>
-              <div style={popoverSectionLabelStyle}>Accent</div>
-              <div
-                style={{
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: 2,
-                }}
-              >
-                {ACCENT_OPTIONS.map((option) => (
-                  <button
-                    key={option.value}
-                    type="button"
-                    aria-pressed={accent === option.value}
-                    onClick={() => onChangeAccent(option.value)}
-                    style={accentRowStyle(accent === option.value)}
-                  >
-                    <span>{option.label}</span>
-                    {accent === option.value ? (
-                      <Check
-                        size={12}
-                        strokeWidth={2.2}
-                        aria-hidden="true"
-                        style={{ color: "var(--accent-primary)" }}
-                      />
-                    ) : null}
-                  </button>
-                ))}
-              </div>
-            </Popover.Content>
-          </Popover.Root>
+              <Terminal size={14} />
+            </IconButton>
+          </TooltipHint>
 
-          <Button
-            size="1"
-            variant={logsOpen ? "solid" : "soft"}
-            aria-pressed={logsOpen}
-            onClick={onToggleLogs}
-            style={smallButtonStyle}
-          >
-            <Terminal size={13} strokeWidth={1.8} />
-            Logs
-          </Button>
-
-          <IconButton
-            size="1"
-            variant="soft"
-            aria-label="Open glossary and shortcuts"
-            title="Help"
-            onClick={onOpenHelp}
-            style={smallIconButtonStyle}
-          >
-            <HelpCircle size={13} strokeWidth={1.8} />
-          </IconButton>
+          <TooltipHint content="Help">
+            <IconButton
+              variant="soft"
+              size="1"
+              style={smallIconButtonStyle}
+              onClick={onOpenHelp}
+              aria-label="Help"
+            >
+              <HelpCircle size={14} />
+            </IconButton>
+          </TooltipHint>
         </div>
       </div>
 
-      <div
-        style={{
-          display: "flex",
-          alignItems: "center",
-          height: 40,
-          minWidth: 0,
-        }}
-      >
-        <LiquiGlass
-          material={surface === "glass" ? "frost" : "clear"}
-          finish="prism"
-          radius={10}
-          frost={0.65}
-          specular={0.28}
-          hairline={0.16}
-        >
-          <nav
-            aria-label="Workspace navigation"
-            style={{
-              display: "flex",
-              alignItems: "center",
-              height: 38,
-              gap: 2,
-              padding: "0 6px",
-              borderRadius: 10,
-              border: "1px solid var(--border-subtle)",
-              boxSizing: "border-box",
-              overflowX: "auto",
-              whiteSpace: "nowrap",
-            }}
-          >
-            {NAV_ITEMS.map((item) => {
-              const active = item.id === activeTab;
-              const Icon = item.icon;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  onClick={() => onSelectTab(item.id)}
-                  style={tabButtonStyle(active)}
+      <nav style={navTrackStyle} aria-label="Primary navigation">
+        {NAV_ITEMS.map((item) => {
+          const active = activeTab === item.id;
+          const Icon = item.icon;
+          const badge =
+            item.id === "crashes"
+              ? crashCount
+              : item.id === "queue"
+                ? queueBuildingCount
+                : 0;
+
+          return (
+            <button
+              key={item.id}
+              type="button"
+              style={tabButtonStyle(active)}
+              onClick={() => onSelectTab(item.id)}
+              aria-current={active ? "page" : undefined}
+            >
+              <Icon size={14} />
+              {item.label}
+              {badge > 0 ? (
+                <span
+                  style={countBadgeStyle(
+                    item.id === "crashes"
+                      ? "var(--status-err)"
+                      : "var(--status-warn)",
+                  )}
                 >
-                  <Icon
-                    size={13}
-                    strokeWidth={1.8}
-                    aria-hidden="true"
-                    style={{ flex: "0 0 auto" }}
-                  />
-                  <span>{item.label}</span>
-                  {renderNavBadge(item)}
-                </button>
-              );
-            })}
-          </nav>
-        </LiquiGlass>
-      </div>
+                  {formatBadgeCount(badge)}
+                </span>
+              ) : null}
+            </button>
+          );
+        })}
+      </nav>
+
+      {runnerError ? (
+        <span
+          role="status"
+          style={{
+            position: "absolute",
+            left: 12,
+            bottom: -9999,
+            width: 1,
+            height: 1,
+            overflow: "hidden",
+          }}
+        >
+          Runner action failed
+        </span>
+      ) : null}
     </header>
   );
 };

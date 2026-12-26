@@ -20,6 +20,10 @@ export interface DataTableProps<TData> {
   highlightedRowIds?: Set<string>;
   maxHeight?: string;
   initialSorting?: SortingState;
+  ariaLabel?: string;
+  initialState?: {
+    sorting?: SortingState;
+  };
 }
 
 export function DataTable<TData>({
@@ -33,8 +37,12 @@ export function DataTable<TData>({
   highlightedRowIds,
   maxHeight,
   initialSorting,
+  ariaLabel,
+  initialState,
 }: DataTableProps<TData>) {
-  const [sorting, setSorting] = useState<SortingState>(initialSorting ?? []);
+  const [sorting, setSorting] = useState<SortingState>(
+    initialSorting ?? initialState?.sorting ?? [],
+  );
 
   const table = useReactTable<TData>({
     data,
@@ -50,7 +58,7 @@ export function DataTable<TData>({
 
   return (
     <div
-      className="relative w-full overflow-auto rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)]"
+      className="arena-glass relative w-full overflow-auto rounded-md border border-[var(--border-subtle)] text-[var(--text-primary)]"
       style={maxHeight ? { maxHeight } : undefined}
     >
       {data.length === 0 ? (
@@ -65,7 +73,10 @@ export function DataTable<TData>({
           ) : null}
         </div>
       ) : (
-        <table className="w-full border-collapse text-left text-xs">
+        <table
+          aria-label={ariaLabel}
+          className="w-full border-collapse text-left text-xs"
+        >
           <thead className="sticky top-0 z-10 bg-[var(--bg-elevated)] border-b border-[var(--border-subtle)] text-[11px] uppercase tracking-wider text-[var(--text-muted)] font-mono-num">
             {table.getHeaderGroups().map((headerGroup) => (
               <tr key={headerGroup.id}>
@@ -96,7 +107,7 @@ export function DataTable<TData>({
                           type="button"
                           className="flex w-full items-center gap-1.5 text-left text-[var(--text-muted)] transition-colors hover:text-[var(--text-primary)]"
                           onClick={() => {
-                            header.column.toggleSorting(sortDirection === 'asc');
+                            header.column.toggleSorting();
                           }}
                         >
                           <span>{content}</span>

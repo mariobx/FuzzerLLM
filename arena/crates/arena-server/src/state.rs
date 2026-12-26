@@ -2,10 +2,14 @@ use std::collections::HashMap;
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Instant;
 
 use tokio::sync::{broadcast, Mutex, RwLock};
 
-use arena_core::{ArenaManifest, CampaignStore, LogLine, ProviderStore, TelemetryAggregator, WsServerMsg, HostNodeStatus};
+use arena_core::{
+    ArenaManifest, CampaignStore, DiagnosticsLog, DiagnosticLevel, LogLine, ProviderStore,
+    TelemetryAggregator, WsServerMsg, HostNodeStatus,
+};
 use arena_runner::{BuildPool, PythonBridge, TargetCoverageReport, WorkerPool};
 
 const LOG_BUF_CAP: usize = 400;
@@ -43,6 +47,8 @@ impl fmt::Display for AuthConfig {
     }
 }
 
+pub type ModelsCache = HashMap<String, (Instant, Vec<String>)>;
+
 #[derive(Clone)]
 pub struct AppState {
     pub mode: ServerMode,
@@ -60,6 +66,8 @@ pub struct AppState {
     pub coverage_cache: Arc<RwLock<HashMap<String, TargetCoverageReport>>>,
     pub fleet_hosts: Arc<RwLock<HashMap<String, HostNodeStatus>>>,
     pub provider_store: Arc<ProviderStore>,
+    pub diagnostics: Arc<DiagnosticsLog>,
+    pub models_cache: Arc<RwLock<ModelsCache>>,
     #[allow(dead_code)]
     pub build_pool: Arc<BuildPool>,
     pub max_workers: usize,
@@ -71,6 +79,28 @@ pub struct AppState {
 impl AppState {
     pub fn is_replay(&self) -> bool {
         self.mode == ServerMode::Replay
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_diagnostic(
+        &self,
+        level: DiagnosticLevel,
+        component: impl Into<String>,
+        action: impl Into<String>,
+        target_id: Option<String>,
+        http_status: Option<u16>,
+        message: impl Into<String>,
+        detail: Option<String>,
+    ) {
+        let _ = self.diagnostics.record(
+            level,
+            component,
+            action,
+            target_id,
+            http_status,
+            message,
+            detail,
+        );
     }
 
     pub fn broadcast(&self, msg: WsServerMsg) {

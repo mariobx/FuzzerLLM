@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 pub mod crash;
+pub mod diagnostics;
 pub mod manifest;
 pub mod metrics;
 pub mod protocol;
@@ -9,6 +10,7 @@ pub mod queue;
 pub mod store;
 
 pub use crash::*;
+pub use diagnostics::*;
 pub use manifest::*;
 pub use metrics::*;
 pub use protocol::*;

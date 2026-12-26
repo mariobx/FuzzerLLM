@@ -14,6 +14,7 @@ use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 
 use arena_core::providers::{ProviderProtocol, SavedProviderRecord};
 use arena_core::WsServerMsg;
@@ -72,6 +73,8 @@ struct RunSynthesisBody {
 #[derive(Serialize)]
 struct SeedPreview {
     file: String,
+    filename: String,
+    sha256: String,
     size_bytes: u64,
     hex_preview: String,
     ascii_preview: String,
@@ -79,7 +82,9 @@ struct SeedPreview {
 
 #[derive(Serialize)]
 struct SynthesisRunRecord {
+    id: String,
     run_id: String,
+    created_at_ms: i64,
     target_id: String,
     engine: String,
     status: &'static str,
@@ -266,6 +271,10 @@ async fn test_provider(
     AxumPath(id): AxumPath<String>,
     body: Option<Json<TestProviderBody>>,
 ) -> Response {
+    if state.is_replay() {
+        return api_error(StatusCode::FORBIDDEN, "provider testing disabled in replay mode");
+    }
+
     let body = body.map(|Json(b)| b).unwrap_or_default();
 
     let resolved = state.provider_store.resolve_secret_server_side(&id);
@@ -312,6 +321,7 @@ async fn test_provider(
     let url = models_endpoint(&base_url, rec.protocol);
 
     let client = match reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(TEST_TIMEOUT_SECS))
         .build()
     {
@@ -444,18 +454,24 @@ fn preview_seed(path: &Path) -> Option<SeedPreview> {
         })
         .collect();
 
+    let fname = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let sha256 = fs::read(path)
+        .map(|b| hex::encode(Sha256::digest(&b)))
+        .unwrap_or_default();
     Some(SeedPreview {
-        file: path
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_default(),
+        file: fname.clone(),
+        filename: fname,
+        sha256,
         size_bytes,
         hex_preview: hex,
         ascii_preview: ascii,
     })
 }
 
-fn resolve_target_paths(state: &AppState, target_id: &str) -> Option<TargetPaths> {
+async fn resolve_target_paths(state: &AppState, target_id: &str) -> Option<TargetPaths> {
     if let Some(manifest) = state.manifest.as_ref() {
         if let Some(target) = manifest.targets.iter().find(|t| t.id == target_id) {
             let corpus_dir = PathBuf::from(&target.corpus_dir);
@@ -473,7 +489,7 @@ fn resolve_target_paths(state: &AppState, target_id: &str) -> Option<TargetPaths
         }
     }
 
-    if let Ok(store) = state.store.try_lock() {
+    { let store = state.store.lock().await;
         if let Ok(items) = store.list_queue_items() {
             if let Some(item) = items.iter().find(|q| q.target_id == target_id) {
                 let corpus_dir = PathBuf::from(&item.corpus_dir);
@@ -529,7 +545,7 @@ async fn recommend_engine(
         agg.history().last().map(|a| a.plateau_secs).unwrap_or(0)
     };
 
-    let corpus_size = resolve_target_paths(&state, &target_id)
+    let corpus_size = resolve_target_paths(&state, &target_id).await
         .map(|p| count_corpus_files(&p.corpus_dir))
         .unwrap_or(0);
 
@@ -656,7 +672,7 @@ async fn run_synthesis(
         .unwrap_or(DEFAULT_MAX_SEEDS)
         .clamp(1, MAX_SEEDS_LIMIT);
 
-    let Some(paths) = resolve_target_paths(&state, &target_id) else {
+    let Some(paths) = resolve_target_paths(&state, &target_id).await else {
         return api_error(
             StatusCode::NOT_FOUND,
             format!("unknown target: {target_id}"),
@@ -680,8 +696,58 @@ async fn run_synthesis(
         ts_ms: i64::try_from(now_ms()).unwrap_or(i64::MAX),
     });
 
-    let (resolved_provider_id, resolved_model, env_vars) =
+    let (mut resolved_provider_id, resolved_model, mut env_vars) =
         build_env_plan(&state, &engine, body.provider_id.as_deref(), body.model.as_deref());
+
+    if engine == "llm_g2fuzz" {
+        let has_base_url = env_vars
+            .iter()
+            .any(|(k, v)| k == "ARENA_LLM_BASE_URL" && !v.trim().is_empty());
+        if !has_base_url {
+            if let Some(pid) = body.provider_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                if let Some(p) = state
+                    .provider_store
+                    .list_status()
+                    .into_iter()
+                    .find(|p| p.id == pid && (!p.requires_key || p.configured))
+                {
+                    resolved_provider_id = Some(p.id.clone());
+                    env_vars.push(("ARENA_LLM_BASE_URL".to_string(), p.base_url));
+                    env_vars.push(("ARENA_LLM_PROTOCOL".to_string(), protocol_label(p.protocol).to_string()));
+                }
+            }
+        }
+        if !env_vars.iter().any(|(k, v)| k == "ARENA_LLM_BASE_URL" && !v.trim().is_empty()) {
+            state.record_diagnostic(
+                arena_core::DiagnosticLevel::Warn,
+                "synthesis",
+                "run",
+                Some(target_id.clone()),
+                Some(400),
+                "No configured LLM provider found for llm_g2fuzz",
+                body.provider_id.clone(),
+            );
+            return api_error(
+                StatusCode::BAD_REQUEST,
+                "No configured LLM provider found for llm_g2fuzz. Select a provider or configure one in Providers.",
+            );
+        }
+        if resolved_model.as_deref().map(str::trim).filter(|s| !s.is_empty()).is_none() {
+            state.record_diagnostic(
+                arena_core::DiagnosticLevel::Warn,
+                "synthesis",
+                "run",
+                Some(target_id.clone()),
+                Some(400),
+                "No model selected for llm_g2fuzz",
+                resolved_provider_id.clone(),
+            );
+            return api_error(
+                StatusCode::BAD_REQUEST,
+                "No model selected for llm_g2fuzz. Choose a model from the provider list.",
+            );
+        }
+    }
 
     type ProviderEnvRef<'a> = (&'a str, Option<&'a str>, Option<&'a str>, Option<&'a str>);
     let provider_env: Option<ProviderEnvRef<'_>> =
@@ -744,7 +810,18 @@ async fn run_synthesis(
 
     let (bridge_output, error) = match bridge_result {
         Ok(value) => (serde_json::to_value(value).ok(), None),
-        Err(e) => (None, Some(e.to_string())),
+        Err(e) => {
+            state.record_diagnostic(
+                arena_core::DiagnosticLevel::Error,
+                "synthesis",
+                "run",
+                Some(target_id.clone()),
+                Some(502),
+                format!("synthesis bridge failed: {e}"),
+                resolved_model.clone(),
+            );
+            (None, Some(e.to_string()))
+        }
     };
 
     state.broadcast(WsServerMsg::SynthesisProgress {
@@ -775,7 +852,9 @@ async fn run_synthesis(
     let status: &'static str = if error.is_some() { "failed" } else { "complete" };
 
     let record = SynthesisRunRecord {
+        id: run_id.clone(),
         run_id: run_id.clone(),
+        created_at_ms: i64::try_from(started_at_ms).unwrap_or(0),
         target_id: target_id.clone(),
         engine: engine.clone(),
         status,
