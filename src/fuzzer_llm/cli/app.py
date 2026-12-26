@@ -125,6 +125,7 @@ from fuzzer_llm.cli.wave_o_cmd import register_wave_o_cmds
 from fuzzer_llm.cli.wave_p_cmd import register_wave_p_cmds
 from fuzzer_llm.cli.wave_q_cmd import register_wave_q_cmds
 from fuzzer_llm.cli.wave_r_cmd import register_wave_r_cmds
+from fuzzer_llm.cli.wave_s_cmd import register_wave_s_cmds
 from fuzzer_llm.cli.workflow_cmd import (
     build_recipes_command,
     compile_check_command,
@@ -241,6 +242,7 @@ register_wave_o_cmds(app)
 register_wave_p_cmds(app)
 register_wave_q_cmds(app)
 register_wave_r_cmds(app)
+register_wave_s_cmds(app)
 
 
 def main() -> None:

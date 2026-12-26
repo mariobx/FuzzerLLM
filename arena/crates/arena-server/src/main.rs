@@ -16,6 +16,7 @@ mod forecast_routes;
 mod genealogy_routes;
 mod ensemble_routes;
 mod slo_routes;
+mod triage_routes;
 mod stats_routes;
 mod energy_routes;
 mod forensics_routes;

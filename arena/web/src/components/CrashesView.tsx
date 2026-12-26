@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { PatchPreviewPanel } from "./PatchPreviewPanel";
 import { CrashClustersPanel } from "./CrashClustersPanel";
+import { CrashTriageBar } from "./CrashTriageBar";
 import type { ReactNode } from "react";
 import type { ColumnDef } from "@tanstack/react-table";
 import {
@@ -1030,6 +1031,7 @@ export function CrashesView({ isReplay }: CrashesViewProps) {
           </div>
         </div>
       </ContextStrip>
+        <CrashTriageBar crashes={crashes} />
         <details className="arena-glass rounded-[12px] px-3 py-2"><summary className="cursor-pointer text-xs font-medium text-[var(--text-secondary)]">Semantic Crash Clusters</summary><div className="mt-2"><CrashClustersPanel targetId={selectedTargetId} /></div></details>
 
       {loadError ? (

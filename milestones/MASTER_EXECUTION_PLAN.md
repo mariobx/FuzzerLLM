@@ -214,6 +214,16 @@ testable components that do not execute untrusted targets.
 - [x] M618
 - [x] M619
 
+## Phase 17: Wave S (M628 to M635, AFL++ Hit-Count Bitmap, Crash Priority Queue, SimHash Corpus Clusterer, Build-System Flag Matrix, Triage Routes, CrashTriageBar, Wave S CLI, and Self-Fuzz v10)
+- [x] M628
+- [x] M629
+- [x] M630
+- [x] M631
+- [x] M632
+- [x] M633
+- [x] M634
+- [x] M635
+
 ## Explicitly Cut or Deferred
 
 * Cut (7): `M499` (KVM/Nyx VM snapshots), `M498` (LibAFL crate rewrite), `M483` (SymCC/QSYM LLVM passes), `M507` (networked MBFuzzer), `M504` (DUALLM), `M496` (LibAFLGo paper comparison), `M490` (IssueMut).
