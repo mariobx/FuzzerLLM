@@ -116,6 +116,7 @@ from fuzzer_llm.cli.wave25_cmd import (
     stat_compare_command,
     verify_c_patch_command,
 )
+from fuzzer_llm.cli.wave_i_cmd import register_wave_i_cmds
 from fuzzer_llm.cli.workflow_cmd import (
     build_recipes_command,
     compile_check_command,
@@ -223,6 +224,7 @@ app.command("coverage-ceiling")(coverage_ceiling_command)
 app.command("campaign-report")(campaign_report_command)
 register_verify_cmd(app)
 register_evolve_cmd(app)
+register_wave_i_cmds(app)
 
 
 def main() -> None:

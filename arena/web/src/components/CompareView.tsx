@@ -19,6 +19,7 @@ import {
   StatusBadge,
 } from "./primitives";
 import { DataTable } from "./DataTable";
+import { StatSigBadge } from "./StatSigBadge";
 import {
   TokenEChart,
   escapeTooltipHtml,
@@ -891,6 +892,7 @@ function TargetsPanel({
             </Button>
           </div>
         </ContextStrip>
+        <div className="px-3 pt-1"><StatSigBadge label="Coverage Significance" sampleA={(workers ?? []).map((w) => w.cov_edges)} sampleB={(workers ?? []).map((w) => (w.execs_per_sec > 0 ? w.cov_edges : 0))} /></div>
         {coverageError ? (
           <p className="mt-2 text-xs text-[var(--text-muted)]">
             {coverageError}

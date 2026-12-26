@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 
 import { DataTable } from "./DataTable";
+import { RemediationAdvisorPanel } from "./RemediationAdvisorPanel";
 import {
   ContextStrip,
   EmptyState,
@@ -488,6 +489,7 @@ export function OverviewView({
       <ContextStrip tabId="overview" />
 
       <div className="space-y-3 p-3">
+        <RemediationAdvisorPanel targetId={selectedTargetId} />
         {isScoped ? (
           <div className="arena-glass rounded-[12px] px-3 py-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">

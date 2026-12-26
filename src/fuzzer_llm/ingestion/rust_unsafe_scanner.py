@@ -176,6 +176,26 @@ def _strip_line_comment(line: str) -> str:
     return line
 
 
+_SAFE_FILE_SET_LEN_RE = re.compile(
+    r"(?:File::set_len|File::create|File::open|OpenOptions|tempfile"
+    r"|\b(?:file|f|tmp_file)\s*\.\s*set_len\s*\(|fs::File::set_len)",
+    re.IGNORECASE,
+)
+
+
+def has_unsafe_set_len(code: str) -> bool:
+    """Return True when set_len appears outside safe std::fs::File usage."""
+    matches = list(_SET_LEN_RE.finditer(code))
+    if not matches:
+        return False
+    has_unsafe_kw = "unsafe" in code
+    for match in matches:
+        window = code[max(0, match.start() - 80) : match.end()]
+        if has_unsafe_kw or not _SAFE_FILE_SET_LEN_RE.search(window):
+            return True
+    return False
+
+
 def _detect_primitives(code: str) -> list[UnsafePrimitive]:
     """Detect which unsafe primitives appear in a code snippet."""
     found: list[UnsafePrimitive] = []
@@ -187,7 +207,7 @@ def _detect_primitives(code: str) -> list[UnsafePrimitive]:
         found.append("from_raw_parts")
     if _GET_UNCHECKED_RE.search(code):
         found.append("get_unchecked")
-    if _SET_LEN_RE.search(code):
+    if has_unsafe_set_len(code):
         found.append("set_len")
     if _PTR_OFFSET_RE.search(code) or _AS_PTR_RE.search(code):
         found.append("ptr_offset")
