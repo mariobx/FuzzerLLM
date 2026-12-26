@@ -168,6 +168,31 @@ temporary directories and synthetic input files.
 - **M594**: Offline Typer CLI subcommands for metamorphic-harness and coverage-frontier
 - **M595**: Integration tests and security matrix verification
 
+## Phase 13: Wave O (M596 to M603)
+
+Wave O extends grammar-based fuzzing and offline crash analysis with deterministic,
+testable components that do not execute untrusted targets.
+
+- M596: Define shared Wave O contracts, result schemas, and offline safety boundaries.
+- M597: Add seed corpus feature extraction and structural normalization.
+- M598: Implement CFG grammar inference and inferred grammar validation.
+- M599: Add grammar-based seed generation and corpus expansion utilities.
+- M600: Implement crash stack trace parsing and normalized signature extraction.
+- M601: Add offline crash root cause classification and structured reporting.
+- M602: Register offline CLI commands for grammar inference and crash classification.
+- M603: Complete Wave O regression tests, documentation, and final integration checks.
+
+## Phase 13: Wave O (M596 to M603, Rust Dict Mutator, STADS Chao1 Forecast, Corpus-to-CFG Inferer, CVSS/CWE Root-Cause Classifier, Forecast Routes, Forecast Card, Wave O CLI, and Self-Fuzz v6)
+
+- [x] M596
+- [x] M597
+- [x] M598
+- [x] M599
+- [x] M600
+- [x] M601
+- [x] M602
+- [x] M603
+
 ## Explicitly Cut or Deferred
 
 * Cut (7): `M499` (KVM/Nyx VM snapshots), `M498` (LibAFL crate rewrite), `M483` (SymCC/QSYM LLVM passes), `M507` (networked MBFuzzer), `M504` (DUALLM), `M496` (LibAFLGo paper comparison), `M490` (IssueMut).

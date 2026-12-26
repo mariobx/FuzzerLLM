@@ -9,6 +9,8 @@ pub mod cmplog_i2s;
 pub mod corpus;
 pub mod corpus_distill;
 pub mod corpus_entropy;
+pub mod campaign_scorecard;
+pub mod dict_mutator;
 pub mod stack_dedup;
 pub mod coverage;
 pub mod engines;
@@ -35,6 +37,8 @@ pub use corpus::*;
 #[allow(ambiguous_glob_reexports)]
 pub use corpus_distill::*;
 pub use corpus_entropy::{analyze_corpus_bloat, CorpusBloatReport, SeedEfficiency};
+pub use campaign_scorecard::*;
+pub use dict_mutator::*;
 pub use stack_dedup::*;
 pub use coverage::*;
 pub use engines::*;
