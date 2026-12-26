@@ -63,7 +63,7 @@ app = typer.Typer()
 # ---------------------------------------------------------------------------
 
 
-@app.command("grade-harness")
+@app.command("grade-harness-v1")
 def grade_harness_command(
     harness_file: Path = ARG_HARNESS_FILE,
     json_mode: bool = OPT_JSON,

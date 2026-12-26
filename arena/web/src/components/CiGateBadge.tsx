@@ -8,6 +8,21 @@ export interface CiGateBadgeProps {
   plateauSecs?: number;
 }
 
+type Verdict = "PASS" | "WARN" | "FAIL";
+
+interface GateData {
+  verdict: Verdict;
+  passedRules: number;
+  totalRules: number;
+  summary: string;
+}
+
+const VERDICT_CLASSES: Record<Verdict, string> = {
+  PASS: "bg-emerald-500/15 text-emerald-300 border-emerald-500/30",
+  WARN: "bg-amber-500/15 text-amber-300 border-amber-500/30",
+  FAIL: "bg-red-500/15 text-red-300 border-red-500/30",
+};
+
 export function CiGateBadge({
   criticalCrashes,
   highCrashes,
@@ -15,10 +30,7 @@ export function CiGateBadge({
   stabilityPct,
   plateauSecs = 0,
 }: CiGateBadgeProps): React.ReactElement {
-  const [data, setData] = useState<
-    | { verdict: "PASS" | "WARN" | "FAIL"; passedRules: number; totalRules: number; summary: string }
-    | undefined
-  >(undefined);
+  const [data, setData] = useState<GateData | undefined>(undefined);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -37,35 +49,37 @@ export function CiGateBadge({
         },
       }),
       signal: controller.signal,
-    }).then((res) => res.json()).catch(() => {});
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((raw: unknown) => {
+        if (controller.signal.aborted || !raw || typeof raw !== "object") return;
+        const json = raw as Record<string, unknown>;
+        const passedRules = Number(json.passed_rules ?? json.passedRules ?? 0);
+        const totalRules = Number(
+          json.total_rules ?? json.totalRules ?? (Array.isArray(json.rules) ? json.rules.length : 0),
+        );
+        const rawVerdict = String(json.verdict ?? "").toUpperCase();
+        const verdict: Verdict = rawVerdict === "FAIL" ? "FAIL" : rawVerdict === "WARN" ? "WARN" : "PASS";
+        const summary = String(json.summary ?? "");
+        setData({ verdict, passedRules, totalRules, summary });
+      })
+      .catch(() => undefined);
 
     return () => controller.abort();
   }, [criticalCrashes, highCrashes, lineCoveragePct, stabilityPct, plateauSecs]);
 
-  const criticalThreshold = 1;
-  const highThreshold = 5;
-  const coverageMin = 60;
-  const isFail = criticalCrashes >= criticalThreshold || highCrashes >= highThreshold;
-  const isWarn = !isFail && lineCoveragePct < coverageMin;
-
-  const verdict: "PASS" | "WARN" | "FAIL" = data?.verdict ?? (isFail ? "FAIL" : isWarn ? "WARN" : "PASS");
-  const bg = {
-    PASS: "bg-emerald-500/15 text-emerald-300 border-emerald-500/30",
-    WARN: "bg-amber-500/15 text-amber-300 border-amber-500/30",
-    FAIL: "bg-red-500/15 text-red-300 border-red-500/30",
-  }[verdict];
+  const verdict: Verdict =
+    data?.verdict ??
+    (criticalCrashes >= 1 || highCrashes >= 5 ? "FAIL" : lineCoveragePct < 60 ? "WARN" : "PASS");
 
   return (
     <div className="arena-glass rounded-[12px] px-4 py-2.5 w-full flex flex-wrap items-center justify-between gap-3 border border-[var(--border-subtle)]">
-      <span className="text-sm font-semibold">CI Policy Gate</span>
-      <span className={`px-2 py-0.5 rounded-full text-xs ${bg}`}>{verdict}</span>
+      <span className="text-sm font-semibold text-[var(--text-primary)]">CI Policy Gate</span>
+      <span className={`px-2 py-0.5 rounded-full text-xs border ${VERDICT_CLASSES[verdict]}`}>{verdict}</span>
       <div className="flex items-center gap-3">
-        {data && (
-          <>
-            <span className="text-xs text-[var(--text-secondary)]">{data.passedRules}/{data.totalRules} rules</span>
-            <span className="text-xs text-[var(--text-secondary)] truncate max-w-[250px]">{data.summary}</span>
-          </>
-        )}
+        {data && <span className="text-xs text-[var(--text-secondary)]">Rules {data.passedRules}/{data.totalRules}</span>}
+        <span className="text-xs text-[var(--text-secondary)]">Cov {lineCoveragePct}%</span>
+        <span className="text-xs text-[var(--text-secondary)]">Stability {stabilityPct}%</span>
       </div>
     </div>
   );

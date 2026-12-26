@@ -78,29 +78,19 @@ interface BarProps {
 function WeightBar({ label, pct }: BarProps): React.ReactElement {
   const clamped = Math.max(0, Math.min(100, pct));
   return (
-    <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-      <div
-        style={{
-          flex: 1,
-          height: 8,
-          background: "var(--bg-surface)",
-          border: "1px solid var(--border-subtle)",
-          borderRadius: 4,
-          overflow: "hidden",
-        }}
-      >
+    <div className="flex flex-col gap-1">
+      <div className="flex items-baseline justify-between gap-2">
+        <span className="text-[11px] font-medium text-[var(--text-primary)]">{label}</span>
+        <span className="font-mono text-[11px] tabular-nums text-[var(--text-secondary)]">
+          {clamped.toFixed(0)}%
+        </span>
+      </div>
+      <div className="h-2 overflow-hidden rounded-full bg-white/[0.06]">
         <div
-          style={{
-            height: "100%",
-            width: `${clamped}%`,
-            background: "var(--chart-cov)",
-            transition: "width 500ms ease",
-          }}
+          className="h-full rounded-full bg-emerald-500/75 transition-[width] duration-500 ease-out"
+          style={{ width: `${clamped}%` }}
         />
       </div>
-      <span style={{ fontSize: 12, color: "var(--text-muted)", minWidth: 90, textAlign: "right" }}>
-        {label} {clamped.toFixed(0)}%
-      </span>
     </div>
   );
 }
@@ -121,47 +111,22 @@ export function EnsembleStrategyCard({
   const wGrammar = weights.grammar * 100;
 
   return (
-    <div
-      style={{
-        background: "var(--bg-surface)",
-        border: "1px solid var(--border-subtle)",
-        borderRadius: 12,
-        padding: 16,
-        display: "flex",
-        flexDirection: "column",
-        gap: 12,
-      }}
-    >
-      <h3 style={{ margin: 0, fontSize: 14, fontWeight: 600, color: "var(--text-primary)" }}>
-        Ensemble Strategy Advisor
-      </h3>
-
-      <div style={{ display: "flex", gap: 8 }}>
-        <span
-          style={{
-            fontSize: 12,
-            padding: "2px 8px",
-            borderRadius: 6,
-            border: "1px solid var(--border-subtle)",
-            color: "var(--text-secondary)",
-          }}
-        >
-          {phase}
-        </span>
-        <span
-          style={{
-            fontSize: 12,
-            padding: "2px 8px",
-            borderRadius: 6,
-            border: "1px solid var(--border-subtle)",
-            color: "var(--accent-primary)",
-          }}
-        >
-          {schedule}
-        </span>
+    <div className="arena-glass flex w-full flex-col gap-3 rounded-[12px] border border-[var(--border-subtle)] px-4 py-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="text-xs font-semibold text-[var(--text-primary)]">
+          Ensemble Strategy Advisor
+        </h3>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="rounded-md border border-emerald-500/30 bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-300">
+            {phase}
+          </span>
+          <span className="rounded-md border border-[var(--border-subtle)] bg-white/[0.06] px-2 py-0.5 text-[11px] font-medium text-[var(--accent-primary)]">
+            {schedule}
+          </span>
+        </div>
       </div>
 
-      <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+      <div className="grid grid-cols-2 gap-2.5 md:grid-cols-4">
         <WeightBar label="Havoc" pct={wHavoc} />
         <WeightBar label="I2S" pct={wI2S} />
         <WeightBar label="Dict" pct={wDict} />
@@ -169,21 +134,14 @@ export function EnsembleStrategyCard({
       </div>
 
       {plateauSecs > 0 && (
-        <div
-          style={{
-            paddingTop: 8,
-            borderTop: "1px solid var(--border-subtle)",
-            display: "flex",
-            justifyContent: "space-between",
-            fontSize: 12,
-          }}
-        >
-          <span style={{ color: "var(--text-muted)" }}>Plateau</span>
+        <div className="flex items-center justify-between border-t border-[var(--border-subtle)] pt-2 text-[11px]">
+          <span className="text-[var(--text-secondary)]">Plateau</span>
           <span
-            style={{
-              color: wGrammar >= 45 ? "var(--accent-primary)" : "var(--text-secondary)",
-              fontWeight: wGrammar >= 45 ? 600 : 400,
-            }}
+            className={
+              wGrammar >= 45
+                ? "font-mono font-semibold tabular-nums text-[var(--accent-primary)]"
+                : "font-mono tabular-nums text-[var(--text-secondary)]"
+            }
           >
             +{plateauSecs}s
           </span>

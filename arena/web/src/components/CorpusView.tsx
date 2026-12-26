@@ -938,6 +938,7 @@ export function CorpusView({ targets, isReplay }: CorpusViewProps) {
     [],
   );
 
+  const cminSeeds = useMemo(() => unifiedPage.seeds.map((s) => ({ seed_id: s.target_id + ":" + s.filename, size_bytes: s.size_bytes })), [unifiedPage.seeds]);
   const unifiedKpis = useMemo(() => {
     const seeds = unifiedPage.seeds;
     const totalBytes = seeds.reduce((sum, seed) => sum + seed.size_bytes, 0);
@@ -1109,7 +1110,7 @@ export function CorpusView({ targets, isReplay }: CorpusViewProps) {
             />
           </div>
 
-          <CorpusCminCard seeds={unifiedPage.seeds.map((s) => ({ seed_id: s.target_id + ":" + s.filename, size_bytes: s.size_bytes }))} targetLabel="All Targets" />
+          <CorpusCminCard seeds={cminSeeds} targetLabel="All Targets" />
 
           <GlassCard className="arena-glass p-4">
             <div className="mb-2 text-xs font-semibold text-[var(--text-secondary)]">

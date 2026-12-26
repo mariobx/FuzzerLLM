@@ -59,7 +59,7 @@ class CleanHarnessTests(unittest.TestCase):
         d = g.to_dict()
         self.assertEqual(d["language"], "rust")
         self.assertEqual(set(d), {
-            "language", "total_score", "letter_grade",
+            "language", "total_score", "letter_grade", "grade",
             "dimensions", "repair_hints", "passed",
         })
         md = g.to_markdown()

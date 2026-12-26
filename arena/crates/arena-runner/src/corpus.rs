@@ -380,14 +380,14 @@ pub async fn minimize_corpus_in_bwrap(
         && binary_path.as_ref().map(|p| p.is_file()).unwrap_or(false)
         && check_bwrap_available().is_ok();
 
-    if use_libfuzzer_merge {
+    if let (true, Some(ref bin)) = (use_libfuzzer_merge, binary_path) {
         return minimize_libfuzzer_merge(
             target,
             _lane,
             source_root,
             work_dir,
             limits,
-            &binary_path.unwrap(),
+            bin,
             before_result,
         )
         .await;

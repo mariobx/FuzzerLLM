@@ -306,6 +306,33 @@ pub struct PythonBridge {
     cfg: PythonBridgeConfig,
 }
 
+async fn spawn_with_retry(
+        cmd: &mut Command,
+        bin_path: &std::path::Path,
+    ) -> Result<tokio::process::Child, RunnerError> {
+        for attempt in 0..6u64 {
+            match cmd.spawn() {
+                Ok(child) => return Ok(child),
+                Err(e) => {
+                    let is_busy = e.raw_os_error() == Some(26)
+                        || e.kind() == std::io::ErrorKind::ExecutableFileBusy;
+                    if is_busy && attempt < 5 {
+                        tokio::time::sleep(Duration::from_millis(15 * (attempt + 1))).await;
+                        continue;
+                    }
+                    return Err(RunnerError::BridgeError(format!(
+                        "failed to spawn bridge {:?}: {}",
+                        bin_path, e
+                    )));
+                }
+            }
+        }
+        Err(RunnerError::BridgeError(format!(
+            "failed to spawn bridge {:?}: exhausted retries",
+            bin_path
+        )))
+    }
+
 impl PythonBridge {
     pub fn new(cfg: PythonBridgeConfig) -> Self {
         Self { cfg }
@@ -346,12 +373,8 @@ impl PythonBridge {
             cmd.env(k, v);
         }
 
-        let mut child = cmd.spawn().map_err(|e| {
-            RunnerError::BridgeError(format!(
-                "failed to spawn bridge {:?}: {}",
-                self.cfg.bin_path, e
-            ))
-        })?;
+        let mut child =
+            spawn_with_retry(&mut cmd, &self.cfg.bin_path).await?;
 
         let mut stdin = child.stdin.take().ok_or_else(|| {
             RunnerError::BridgeError("bridge stdin was not piped".to_string())

@@ -55,13 +55,19 @@ def _find_first_existing(directory: Path, names: tuple[str, ...]) -> Path | None
     return None
 
 
+def _read_bounded(path: Path, max_bytes: int = 1_048_576) -> str:
+    """Read up to *max_bytes* from *path*, decoding as UTF-8 with replacement."""
+    with open(path, "rb") as f:
+        raw = f.read(max_bytes)
+    return raw.decode("utf-8", errors="replace")
+
 def _detect_cmake(src_dir: Path) -> BuildSystemInfo | None:
     manifest = src_dir / "CMakeLists.txt"
     if not manifest.is_file():
         return None
     targets: list[str] = []
     try:
-        content = manifest.read_text(encoding="utf-8")
+        content = _read_bounded(manifest)
     except (OSError, UnicodeDecodeError):
         content = ""
     for match in _CMAKE_TARGET_RE.finditer(content):
@@ -84,7 +90,7 @@ def _detect_meson(src_dir: Path) -> BuildSystemInfo | None:
         return None
     targets: list[str] = []
     try:
-        content = manifest.read_text(encoding="utf-8")
+        content = _read_bounded(manifest)
     except (OSError, UnicodeDecodeError):
         content = ""
     for match in _MESON_TARGET_RE.finditer(content):
@@ -133,7 +139,7 @@ def _detect_cargo(src_dir: Path) -> BuildSystemInfo | None:
         return None
     targets: list[str] = []
     try:
-        content = manifest.read_text(encoding="utf-8")
+        content = _read_bounded(manifest)
     except (OSError, UnicodeDecodeError):
         content = ""
     name_match = _CARGO_NAME_RE.search(content)
@@ -160,7 +166,7 @@ def _detect_go(src_dir: Path) -> BuildSystemInfo | None:
         return None
     targets: list[str] = []
     try:
-        content = manifest.read_text(encoding="utf-8")
+        content = _read_bounded(manifest)
     except (OSError, UnicodeDecodeError):
         content = ""
     for match in _GO_MODULE_RE.finditer(content):
@@ -185,7 +191,7 @@ def _detect_npm(src_dir: Path) -> BuildSystemInfo | None:
     main = ""
     exports = ""
     try:
-        data = json.loads(manifest.read_text(encoding="utf-8"))
+        data = json.loads(_read_bounded(manifest))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         data = None
     if isinstance(data, dict):
@@ -219,7 +225,7 @@ def _detect_gradle(src_dir: Path) -> BuildSystemInfo | None:
     project_name = ""
     if settings is not None:
         try:
-            content = settings.read_text(encoding="utf-8")
+            content = _read_bounded(settings)
         except (OSError, UnicodeDecodeError):
             content = ""
         match = _GRADLE_SETTINGS_NAME_RE.search(content)
@@ -244,7 +250,7 @@ def _detect_swiftpm(src_dir: Path) -> BuildSystemInfo | None:
         return None
     targets: list[str] = []
     try:
-        content = manifest.read_text(encoding="utf-8")
+        content = _read_bounded(manifest)
     except (OSError, UnicodeDecodeError):
         content = ""
     for match in _SWIFTPM_LIB_RE.finditer(content):

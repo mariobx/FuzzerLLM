@@ -186,8 +186,11 @@ def load_snapshot_from_sqlite(
     resolved_label = label or db_path.stem
     snapshot = _empty_snapshot(resolved_label)
 
+    if not db_path.is_file():
+        return snapshot
+
     try:
-        conn = sqlite3.connect(str(db_path))
+        conn = sqlite3.connect(f"file:{db_path.resolve()}?mode=ro", uri=True)
     except (sqlite3.Error, OSError):
         return snapshot
 

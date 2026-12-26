@@ -1282,7 +1282,6 @@ export function SeedSynthesisView({ targets, isReplay }: SeedSynthesisViewProps)
         </>
       )}
 
-      <EnsembleStrategyCard elapsedSecs={300} hasGrammar={true} />
       <ByokProvidersDialog
         open={providersOpen}
         onOpenChange={(next) => {

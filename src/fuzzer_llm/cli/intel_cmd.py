@@ -112,7 +112,9 @@ OPT_MAX_COV_DROP = typer.Option(
 def _load_crashes(path: Path) -> list[RawCrashInput]:
     """Load crashes from a JSON file or Arena SQLite DB."""
     if path.suffix in (".sqlite3", ".db"):
-        conn = sqlite3.connect(str(path))
+        if not path.is_file():
+            raise FileNotFoundError(str(path))
+        conn = sqlite3.connect(f"file:{path.resolve()}?mode=ro", uri=True)
         try:
             cur = conn.execute(
                 "SELECT crash_id, error_kind, stack_trace, "
