@@ -4,6 +4,7 @@ export interface SloWatchdogBannerProps {
   execsPerSec: number
   stabilityPct: number
   rssMb: number
+  ramTotalMb?: number
   plateauSecs?: number
 }
 
@@ -11,52 +12,60 @@ export function SloWatchdogBanner({
   execsPerSec,
   stabilityPct,
   rssMb,
+  ramTotalMb,
   plateauSecs = 0
 }: SloWatchdogBannerProps): React.ReactElement {
-  const isHealthy =
-    stabilityPct >= 85 && rssMb <= 4096 && plateauSecs <= 600
+  const hasTotal = typeof ramTotalMb === 'number' && ramTotalMb > 0
+  const memOk = hasTotal ? rssMb / (ramTotalMb as number) < 0.92 : rssMb <= 4096
+  const memLabel = hasTotal
+    ? `${(rssMb / 1024).toFixed(1)} / ${((ramTotalMb as number) / 1024).toFixed(1)} GB (${Math.round(
+        (rssMb / (ramTotalMb as number)) * 100
+      )}%)`
+    : `${Math.round(rssMb)} MB`
 
+  const isHealthy = stabilityPct >= 85 && memOk && plateauSecs <= 600
   const statusText = isHealthy ? 'Healthy' : 'SLO Alert'
-  const bgClass = isHealthy
-    ? 'bg-success/10 text-success border-success/20'
-    : 'bg-warning/10 text-warning border-warning/20'
-  
-  const actionHint = isHealthy
-    ? undefined
-    : stabilityPct < 70 ? 'Audit harness determinism'
-      : rssMb > 2560 ? 'Throttle workers'
-      : undefined
+  const pillColor = isHealthy ? 'var(--chart-cov)' : 'var(--accent-primary)'
+
+  const statCell = (label: string, value: string): React.ReactElement => (
+    <div className="flex flex-col gap-0.5 min-w-0">
+      <span className="text-[10px] uppercase tracking-wide text-text-muted truncate">{label}</span>
+      <span
+        className="text-base font-medium text-text-primary truncate"
+        style={{ fontVariantNumeric: 'tabular-nums' }}
+      >
+        {value}
+      </span>
+    </div>
+  )
 
   return (
-    <div className="arena-glass rounded-[12px] p-3 w-full max-w-xl border bg-white">
-      <div className="flex items-center justify-between mb-2">
+    <div
+      className="arena-glass rounded-[12px] p-4 w-full"
+      style={{
+        border: '1px solid var(--border-subtle)',
+        background: 'var(--bg-surface)'
+      }}
+    >
+      <div className="flex items-center justify-between mb-3 gap-3">
         <h4 className="font-semibold text-sm text-text-primary">Campaign SLO Watchdog</h4>
-        <span className={`inline-block px-2 py-0.5 rounded-full text-xs font-medium ${bgClass}`}>
+        <span
+          className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium border"
+          style={{
+            color: pillColor,
+            borderColor: pillColor,
+            background: 'transparent'
+          }}
+        >
           {statusText}
         </span>
       </div>
 
-      <div className="flex items-center space-x-6">
-        <div>
-          <div className="text-[10px] uppercase text-text-muted tracking-tight">Throughput</div>
-          <div className="text-lg font-medium fontVariantNumeric: tabular-nums">{execsPerSec} exec/s</div>
-        </div>
-
-        <div>
-          <div className="text-[10px] uppercase text-text-muted tracking-tight">Stability</div>
-          <div className="text-lg font-medium fontVariantNumeric: tabular-nums">{stabilityPct}%</div>
-        </div>
-
-        <div>
-          <div className="text-[10px] uppercase text-text-muted tracking-tight">Peak RSS</div>
-          <div className="text-lg font-medium fontVariantNumeric: tabular-nums">{rssMb} MB</div>
-        </div>
-
-        {!isHealthy && actionHint && (
-          <div className={`ml-auto text-xs px-2 py-1 rounded border ${bgClass}`}>
-            {actionHint}
-          </div>
-        )}
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+        {statCell('Throughput', `${execsPerSec} exec/s`)}
+        {statCell('Stability', `${stabilityPct}%`)}
+        {statCell('Host / Worker Memory', memLabel)}
+        {statCell('Plateau', `${plateauSecs}s`)}
       </div>
     </div>
   )

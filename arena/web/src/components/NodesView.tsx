@@ -757,7 +757,7 @@ export function NodesView({ targets, isReplay }: NodesViewProps) {
         ]}
       />
 
-      <SloWatchdogBanner execsPerSec={localHost?.execs_per_sec ?? 0} stabilityPct={99.0} rssMb={localHost?.ram_used_mb ?? 0} />
+      <SloWatchdogBanner execsPerSec={localHost?.execs_per_sec ?? 0} stabilityPct={99.0} rssMb={localHost?.ram_used_mb ?? 0} ramTotalMb={localHost?.ram_total_mb ?? 0} />
 
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-2">
