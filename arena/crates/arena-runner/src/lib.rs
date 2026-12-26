@@ -5,6 +5,7 @@ pub const RUNNER_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub mod bridge;
 pub mod corpus;
+pub mod corpus_distill;
 pub mod coverage;
 pub mod engines;
 pub mod ensemble;
@@ -20,6 +21,7 @@ pub mod war_room;
 
 pub use bridge::*;
 pub use corpus::*;
+pub use corpus_distill::*;
 pub use coverage::*;
 pub use engines::*;
 pub use ensemble::*;

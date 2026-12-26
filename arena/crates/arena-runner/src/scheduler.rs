@@ -733,6 +733,9 @@ async fn run_worker_loop(
         let worker_id = ctx.worker_id.clone();
         async move {
             let mut interval = tokio::time::interval(std::time::Duration::from_secs(1));
+                let mut rss_monitor = crate::rss_leak::RollingRssLeakMonitor::default();
+                let mut leak_active = false;
+                let poll_start = std::time::Instant::now();
             interval.tick().await;
             loop {
                 interval.tick().await;
@@ -742,6 +745,20 @@ async fn run_worker_loop(
                         let mut telem = telemetry.lock().await;
                         telem.rss_mb = rss;
                         telem.cpu_pct = cpu;
+                        if rss > 0.0 {
+                        let sample = crate::rss_leak::RssSample {
+                        timestamp_sec: poll_start.elapsed().as_secs_f64(),
+                        rss_mb: rss,
+                        execs: telem.total_execs,
+                        };
+                        let report = rss_monitor.record(sample);
+                        if report.leaking && !leak_active {
+                        telem.leak_count = telem.leak_count.saturating_add(1);
+                        leak_active = true;
+                        } else if !report.leaking {
+                        leak_active = false;
+                        }
+                        }
                     }
                 }
                 {

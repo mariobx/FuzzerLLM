@@ -41,8 +41,19 @@ Phase 3 exit gate: full 9-language tests, self-fuzzing FuzzerLLM itself, ablatio
 
 ## Phase 4: Wave E (rust-glass UI, M516 to M523) and Wave F (SOTA Frontier, M524 to M531)
 
-- [ ] Wave E (`M516` to `M523`): rust-glass interactive UI layer.
-- [ ] Wave F (`M524` to `M531`): SOTA frontier research integration.
+- [x] Wave E (`M516` to `M523`): rust-glass interactive UI layer.
+- [x] Wave F (`M524` to `M531`): SOTA frontier research integration.
+
+## Phase 5: Wave G (M532 to M539, Academic SOTA and Live Forensics Surfacing)
+
+- [ ] M532: Wave G milestone.
+- [ ] M533: Wave G milestone.
+- [ ] M534: Wave G milestone.
+- [ ] M535: Wave G milestone.
+- [ ] M536: Wave G milestone.
+- [ ] M537: Wave G milestone.
+- [ ] M538: Wave G milestone.
+- [ ] M539: Wave G milestone.
 
 ## Explicitly Cut or Deferred
 

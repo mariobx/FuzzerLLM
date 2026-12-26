@@ -20,6 +20,7 @@ class RepairLoopResult:
     initial_diagnosis: RuntimeDiagnosis
     final_diagnosis: RuntimeDiagnosis
     improved: bool
+    stopped_reason: str = ""
     history: list[dict[str, object]] = field(default_factory=list)
 
 
@@ -61,6 +62,8 @@ def run_smoke_repair_loop(
     attempts = 0
     current_result = initial_result
     current_diagnosis = initial_diagnosis
+    stopped_reason = ""
+    seen_signatures: set[tuple[str, str]] = set()
 
     while current_diagnosis.needs_repair and attempts < max_repairs:
         raw_log = raw_log_fn(current_result) if raw_log_fn is not None else ""
@@ -77,6 +80,14 @@ def run_smoke_repair_loop(
                 triage_summary = enrich_with_lsp_context(triage, lsp_client, src_dir)
                 triage_section = f"--- compiler triage ---\n{triage_summary}"
 
+        # Oscillation guard: detect a repeated meaningful triage signature and stop.
+        guard_signature = (triage_category, triage_symbol)
+        if triage_category != "unknown" or triage_symbol:
+            if guard_signature in seen_signatures:
+                stopped_reason = f"oscillation_detected:{triage_category}:{triage_symbol}"
+                break
+            seen_signatures.add(guard_signature)
+
         mutation_plan = build_coverage_mutation_plan(
             current_result,
             raw_log=raw_log,
@@ -91,6 +102,7 @@ def run_smoke_repair_loop(
 
         repaired = repair_fn(bundle_path, current_result, current_diagnosis, repair_block)
         if not repaired:
+            stopped_reason = "repair_declined"
             break
 
         attempts += 1
@@ -110,6 +122,14 @@ def run_smoke_repair_loop(
         current_result = final_result
         current_diagnosis = diagnose_smoke_result(current_result)
 
+    if not stopped_reason:
+        if current_diagnosis.needs_repair:
+            stopped_reason = "max_repairs_reached"
+        elif attempts == 0:
+            stopped_reason = "no_repair_needed"
+        else:
+            stopped_reason = "repaired"
+
     improved = (
         (current_result.status == "passed_with_cov" and initial_result.status != "passed_with_cov")
         or current_result.cov_edges > initial_result.cov_edges
@@ -124,5 +144,6 @@ def run_smoke_repair_loop(
         initial_diagnosis=initial_diagnosis,
         final_diagnosis=current_diagnosis,
         improved=improved,
+        stopped_reason=stopped_reason,
         history=history,
     )
