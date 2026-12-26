@@ -193,6 +193,17 @@ testable components that do not execute untrusted targets.
 - [x] M602
 - [x] M603
 
+## Phase 14: Wave P (M604 to M611, Seed Genealogy DAG, Diff/ReDoS Oracle, Compile Repair Planner, Attack Surface Map, Genealogy Routes, CorpusHealthCard, Wave P CLI, and Self-Fuzz v7)
+
+- [x] M604
+- [x] M605
+- [x] M606
+- [x] M607
+- [x] M608
+- [x] M609
+- [x] M610
+- [x] M611
+
 ## Explicitly Cut or Deferred
 
 * Cut (7): `M499` (KVM/Nyx VM snapshots), `M498` (LibAFL crate rewrite), `M483` (SymCC/QSYM LLVM passes), `M507` (networked MBFuzzer), `M504` (DUALLM), `M496` (LibAFLGo paper comparison), `M490` (IssueMut).

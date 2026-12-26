@@ -13,6 +13,7 @@ mod mopt_routes;
 mod bandit_routes;
 mod dedup_routes;
 mod forecast_routes;
+mod genealogy_routes;
 mod stats_routes;
 mod energy_routes;
 mod forensics_routes;
