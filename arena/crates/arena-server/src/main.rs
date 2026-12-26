@@ -9,6 +9,7 @@ mod providers_routes;
 mod queue_routes;
 mod routes;
 mod advisor_routes;
+mod stats_routes;
 mod energy_routes;
 mod forensics_routes;
 mod patch_routes;

@@ -175,12 +175,25 @@ def rank_repository_fused(repo_report: Any) -> list[RoiFusionBreakdown]:
     targets = getattr(repo_report, "targets", []) or []
     for target in targets:
         try:
-            file_path = getattr(target, "file_path", "") or ""
-            language = getattr(target, "language", "unknown") or "unknown"
-            try:
-                base_roi = float(getattr(target, "roi_score", 0.0) or 0.0)
-            except Exception:
-                base_roi = 0.0
+            if isinstance(target, dict):
+                file_path = target.get("file_path", "") or ""
+                language = target.get("language", "unknown") or "unknown"
+                try:
+                    base_roi = float(
+                        target.get("roi_score", target.get("base_roi", 0.0)) or 0.0
+                    )
+                except Exception:
+                    base_roi = 0.0
+            else:
+                file_path = getattr(target, "file_path", "") or ""
+                language = getattr(target, "language", "unknown") or "unknown"
+                try:
+                    roi_value = getattr(target, "roi_score", None)
+                    if roi_value is None:
+                        roi_value = getattr(target, "base_roi", None)
+                    base_roi = float(roi_value if roi_value is not None else 0.0)
+                except Exception:
+                    base_roi = 0.0
 
             source = ""
             if file_path:

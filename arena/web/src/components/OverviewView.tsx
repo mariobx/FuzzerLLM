@@ -12,6 +12,7 @@ import {
 
 import { DataTable } from "./DataTable";
 import { RemediationAdvisorPanel } from "./RemediationAdvisorPanel";
+import { MoptWeightsCard } from "./MoptWeightsCard";
 import {
   ContextStrip,
   EmptyState,
@@ -489,7 +490,7 @@ export function OverviewView({
       <ContextStrip tabId="overview" />
 
       <div className="space-y-3 p-3">
-        <RemediationAdvisorPanel targetId={selectedTargetId} />
+        <div className="grid grid-cols-1 gap-3 lg:grid-cols-2"><RemediationAdvisorPanel targetId={selectedTargetId} /><MoptWeightsCard /></div>
         {isScoped ? (
           <div className="arena-glass rounded-[12px] px-3 py-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">

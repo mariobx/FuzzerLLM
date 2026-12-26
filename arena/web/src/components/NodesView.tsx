@@ -320,7 +320,8 @@ function formatNumber(value: number, digits = 0): string {
   if (!Number.isFinite(value)) {
     return "0";
   }
-  return value.toLocaleString(undefined, {
+  const safe = Object.is(value, -0) || Math.abs(value) < 1e-9 ? 0 : value;
+  return safe.toLocaleString(undefined, {
     minimumFractionDigits: digits,
     maximumFractionDigits: digits,
   });

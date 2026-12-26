@@ -1,4 +1,4 @@
-# FuzzerLLM Master Execution Plan (61 Active Milestones)
+# FuzzerLLM Master Execution Plan (69 Active Milestones)
 
 Status: Approved and locked via `/grill-me`.
 Baseline: Arena v3 (`M407` to `M440`) verified and committed at Checkpoint 0 (`1020/1020` pytest, `293/293` cargo tests, `0` clippy warnings, `0` TypeScript errors, `16/16` headless Brave visual shots clean).
@@ -76,6 +76,17 @@ Phase 3 exit gate: full 9-language tests, self-fuzzing FuzzerLLM itself, ablatio
 - [x] M553: Wave I milestone.
 - [x] M554: Wave I milestone.
 - [x] M555: Wave I milestone.
+
+## Phase 8: Wave J (M556 to M563, MOpt PSO, CFG Grammar Fuzzer, Repro Bundler, Coverage CI Gate, Grader v2, and Studio Polish)
+
+- [x] M556: Wave J milestone.
+- [x] M557: Wave J milestone.
+- [x] M558: Wave J milestone.
+- [x] M559: Wave J milestone.
+- [x] M560: Wave J milestone.
+- [x] M561: Wave J milestone.
+- [x] M562: Wave J milestone.
+- [x] M563: Wave J milestone.
 
 ## Explicitly Cut or Deferred
 
