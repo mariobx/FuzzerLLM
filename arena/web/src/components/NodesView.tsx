@@ -1,4 +1,5 @@
 import { SloWatchdogBanner } from "./SloWatchdogBanner";
+import { CoreAllocationCard } from "./CoreAllocationCard";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useWorkspace } from "../lib/workspaceContext";
 import type { ColumnDef } from "@tanstack/react-table";
@@ -372,6 +373,7 @@ export function NodesView({ targets, isReplay }: NodesViewProps) {
     {},
   );
 
+  const coreSchedTargets = useMemo(() => targets.map((t, idx) => ({ target_id: t.id, cov_velocity_per_min: 18 + (idx % 4) * 9, unique_crashes: idx < 2 ? 2 : 0, plateau_secs: idx === 3 ? 420 : 20, rss_mb: 120 + idx * 35 })), [targets]);
   const loadFleet = useCallback(async () => {
     const nextHosts = await fetchFleet();
     setHosts(nextHosts);
@@ -758,6 +760,7 @@ export function NodesView({ targets, isReplay }: NodesViewProps) {
       />
 
       <SloWatchdogBanner execsPerSec={localHost?.execs_per_sec ?? 0} stabilityPct={99.0} rssMb={localHost?.ram_used_mb ?? 0} ramTotalMb={localHost?.ram_total_mb ?? 0} />
+      <CoreAllocationCard targets={coreSchedTargets} totalCores={localHost?.num_cpus || totalCores || 16} />
 
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-2">

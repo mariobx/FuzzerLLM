@@ -3,6 +3,10 @@
 
 pub const RUNNER_VERSION: &str = env!("CARGO_PKG_VERSION");
 
+pub mod core_scheduler;
+
+pub mod branch_solver_hints;
+
 pub mod bridge;
 pub mod bandit_allocator;
 pub mod cmplog_i2s;
@@ -89,3 +93,5 @@ pub use corpus_cmin::{distill_corpus_cmin, CminReport, CminSeed, CminTieBreak};
 pub use frame_mutator::{detect_frame_format, mutate_frame, FrameFormat, FrameMutationConfig, FrameMutationPreview};
 pub use dict_auto_miner::{format_afl_dict_bytes, mine_dictionary_tokens, DictMineReport, MinedDictEntry};
 pub use anomaly_detector::{detect_telemetry_anomalies, AnomalyAlert, AnomalyReport, TelemetryTick};
+pub use branch_solver_hints::{solve_branch_hints, BranchOp, BranchPatchHint, BranchPredicate};
+pub use core_scheduler::{allocate_cores, CoreAllocation, TargetSchedInput};

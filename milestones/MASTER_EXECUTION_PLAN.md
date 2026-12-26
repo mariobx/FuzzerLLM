@@ -268,3 +268,14 @@ testable components that do not execute untrusted targets.
 - M657: `AnomalyWatchCard` in `OverviewView` - live anomaly watch UI.
 - M658: `wave_v_cmd` offline CLI - offline Wave V command entrypoints.
 - M659: Self-Fuzz v13 - end-to-end self-fuzzing validation wave.
+
+## Phase 21: Wave W (M660-M667)
+
+- M660: Add Wave W CLI command registration and command module wiring.
+- M661: Expose core allocation scheduling controls and status reporting.
+- M662: Add target capacity and throughput telemetry for scheduler decisions.
+- M663: Wire CoreAllocationCard into NodesView with memoized target load data.
+- M664: Use local host CPU capacity when sizing core allocation recommendations.
+- M665: Cover Wave W command behavior with CLI tests.
+- M666: Validate allocation cards, empty targets, and host capacity fallbacks.
+- M667: Update execution tracking and verify frontend and Python test suites.

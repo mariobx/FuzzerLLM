@@ -20,6 +20,7 @@ mod triage_routes;
 mod taint_grammar_routes;
 mod cmin_frame_routes;
 mod anomaly_dict_routes;
+mod solver_sched_routes;
 mod stats_routes;
 mod energy_routes;
 mod forensics_routes;
