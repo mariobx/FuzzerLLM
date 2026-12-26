@@ -257,3 +257,14 @@ testable components that do not execute untrusted targets.
 - M649: 1-to-1 rust-glass Fresnel CSS upgrade and CorpusCminCard.
 - M650: wave_u_cmd offline CLI.
 - M651: Self-Fuzz v12.
+
+## Phase 20: Wave V (M652-M659)
+
+- M652: `dict_auto_miner` - automatic dictionary mining and minimization.
+- M653: EWMA/CUSUM `anomaly_detector` - streaming telemetry anomaly detection.
+- M654: `harness_determinism_audit` - harness determinism and reproducibility audit.
+- M655: `smart_seed_synthesizer` - structure-aware seed synthesis.
+- M656: `anomaly_dict_routes` - API routes for anomalies and mined dictionaries.
+- M657: `AnomalyWatchCard` in `OverviewView` - live anomaly watch UI.
+- M658: `wave_v_cmd` offline CLI - offline Wave V command entrypoints.
+- M659: Self-Fuzz v13 - end-to-end self-fuzzing validation wave.

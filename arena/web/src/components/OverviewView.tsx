@@ -14,6 +14,7 @@ import { DataTable } from "./DataTable";
 import { RemediationAdvisorPanel } from "./RemediationAdvisorPanel";
 import { MoptWeightsCard } from "./MoptWeightsCard";
 import { CampaignForecastCard } from "./CampaignForecastCard";
+import AnomalyWatchCard from "./AnomalyWatchCard";
 import {
   ContextStrip,
   EmptyState,
@@ -492,6 +493,7 @@ export function OverviewView({
 
       <div className="space-y-3 p-3">
         <div className="grid grid-cols-1 gap-3 lg:grid-cols-3"><RemediationAdvisorPanel targetId={selectedTargetId} /><MoptWeightsCard targetId={selectedTargetId} /><CampaignForecastCard totalExecs={scopedAggregate?.total_execs ?? 0} observedEdges={scopedAggregate?.cov_edges ?? 0} /></div>
+        <AnomalyWatchCard ticks={activeSeries.map((pt, idx) => ({ elapsed_secs: pt.t ?? idx * 20, execs_per_sec: pt.execs_per_sec, cov_edges: pt.cov_edges, rss_mb: scopedWorkers.reduce((s, w) => s + (w.rss_mb ?? 0), 0), stability_pct: pt.stability_pct, timeout_count: scopedWorkers.reduce((s, w) => s + (Number(Reflect.get(w, "timeout_count") ?? Reflect.get(w, "timeouts") ?? 0)), 0) }))} />
         {isScoped ? (
           <div className="arena-glass rounded-[12px] px-3 py-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
