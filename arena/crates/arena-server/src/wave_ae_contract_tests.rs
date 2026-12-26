@@ -140,6 +140,20 @@ async fn all_wave_s_to_ad_analytics_routes_return_200_in_replay_mode() {
                 "stale_after_secs": 3600
             }),
         ),
+        (
+            "/api/v1/targets/reprioritize",
+            serde_json::json!({
+                "targets": [{
+                    "target_id": "t0",
+                    "static_priority": 80.0,
+                    "cov_velocity_per_min": 12.0,
+                    "unique_crashes": 1,
+                    "open_blockers": 2,
+                    "total_execs": 1000,
+                    "plateau_secs": 0
+                }]
+            }),
+        ),
     ];
 
     for (uri, body) in routes {

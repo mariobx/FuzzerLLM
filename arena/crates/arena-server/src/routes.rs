@@ -276,6 +276,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .merge(crate::seq_entropic_routes::seq_entropic_router())
         .merge(crate::wave_ad_routes::wave_ad_router())
         .merge(crate::wave_af_routes::wave_af_router())
+        .merge(crate::wave_ag_routes::wave_ag_router())
         .layer(middleware::from_fn_with_state(
             state.clone(),
             auth::require_auth_middleware,

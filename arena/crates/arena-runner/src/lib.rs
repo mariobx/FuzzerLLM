@@ -62,6 +62,7 @@ pub mod crash_exploitability;
 pub mod rare_branch_mask;
 pub mod compcov_progress;
 pub mod seed_pruner;
+pub mod target_prioritizer;
 
 pub use bridge::*;
 pub use bandit_allocator::*;
@@ -131,3 +132,4 @@ pub use crash_exploitability::{score_crash_exploitability, CrashTriageInput, Cra
 pub use rare_branch_mask::{compute_rare_branch_mask, BranchSeedObs, RareBranchMaskConfig, RareBranchMaskReport};
 pub use compcov_progress::{score_compcov_progress, CompCovKind, CompCovObservation, CompCovProgressReport, CompCovSeedScore};
 pub use seed_pruner::{compute_prune_plan, PrunePlanReport, SeedCoverageRecord, SeedPruneDecision};
+pub use target_prioritizer::{reprioritize_targets, PrioritizedTarget, TargetLiveSignal, TargetReprioritizeReport, MAX_REPRIORITIZE_TARGETS};

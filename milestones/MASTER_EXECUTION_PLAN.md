@@ -395,3 +395,12 @@ Verification:
   Wave AF CLI wiring.
 - M735: app.py registration of `register_wave_af_cmds` and general hardening
   of the Wave AF surface.
+
+## Phase 31: Wave AG (M736-M741)
+
+- M736: `arena-runner` `target_prioritizer.rs` live signal based target reprioritization.
+- M737: `arena-server` `wave_ag_routes.rs` exposing `/api/v1/targets/reprioritize`.
+- M738: `function_fuzzability.py` static function-level fuzzability scoring.
+- M739: `wave_ag_cmd.py` CLI commands for fuzzability audit and target prioritization.
+- M740: `test_wave_ag_self_fuzz.py` self-fuzz regression coverage.
+- M741: Murmur top-15 fuzzability audit delivering ranked function targets.

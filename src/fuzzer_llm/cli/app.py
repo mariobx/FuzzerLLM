@@ -121,6 +121,7 @@ from fuzzer_llm.cli.wave_ab_cmd import register_wave_ab_cmds
 from fuzzer_llm.cli.wave_ac_cmd import register_wave_ac_cmds
 from fuzzer_llm.cli.wave_ad_cmd import register_wave_ad_cmds
 from fuzzer_llm.cli.wave_af_cmd import register_wave_af_cmds
+from fuzzer_llm.cli.wave_ag_cmd import register_wave_ag_cmds
 from fuzzer_llm.cli.wave_i_cmd import register_wave_i_cmds
 from fuzzer_llm.cli.wave_j_cmd import register_wave_j_cmds
 from fuzzer_llm.cli.wave_l_cmd import register_wave_l_cmds
@@ -267,6 +268,7 @@ register_wave_ab_cmds(app)
 register_wave_ac_cmds(app)
 register_wave_ad_cmds(app)
 register_wave_af_cmds(app)
+register_wave_ag_cmds(app)
 
 
 def main() -> None:
