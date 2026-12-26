@@ -3,7 +3,9 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
+from fuzzer_llm.verification.compiler_triage import enrich_with_lsp_context, triage_compiler_stderr
 from fuzzer_llm.verification.coverage_feedback import build_coverage_mutation_plan
 from fuzzer_llm.verification.runtime_feedback import RuntimeDiagnosis, diagnose_smoke_result
 from fuzzer_llm.verification.smoke_runner import SmokeResult
@@ -28,6 +30,17 @@ def _bucket_changed(initial: RuntimeDiagnosis, final: RuntimeDiagnosis) -> bool:
     return initial.bucket in repairable and final.bucket in accepted
 
 
+def _error_text(result: SmokeResult, raw_log: str) -> str:
+    """Return the best available compiler/runtime error text for triage."""
+    if raw_log:
+        return raw_log
+    stderr = getattr(result, "stderr", "") or ""
+    if stderr:
+        return str(stderr)
+    error = getattr(result, "error", "") or ""
+    return str(error)
+
+
 def run_smoke_repair_loop(
     bundle_dir: Path,
     *,
@@ -35,6 +48,9 @@ def run_smoke_repair_loop(
     verify_fn: Callable[[Path], SmokeResult],
     max_repairs: int = 2,
     raw_log_fn: Callable[[SmokeResult], str] | None = None,
+    language: str = "c",
+    lsp_client: Any | None = None,
+    src_dir: Path | None = None,
 ) -> RepairLoopResult:
     """Run a closed-loop smoke-verify → diagnose → LLM-repair → re-verify cycle."""
     bundle_path = Path(bundle_dir)
@@ -48,6 +64,19 @@ def run_smoke_repair_loop(
 
     while current_diagnosis.needs_repair and attempts < max_repairs:
         raw_log = raw_log_fn(current_result) if raw_log_fn is not None else ""
+
+        triage_category = "unknown"
+        triage_symbol = ""
+        triage_section = ""
+        error_text = _error_text(current_result, raw_log)
+        if error_text:
+            triage = triage_compiler_stderr(error_text, language=language)
+            triage_category = triage.category
+            triage_symbol = triage.symbol
+            if triage.category != "unknown" or triage.root_cause_excerpt:
+                triage_summary = enrich_with_lsp_context(triage, lsp_client, src_dir)
+                triage_section = f"--- compiler triage ---\n{triage_summary}"
+
         mutation_plan = build_coverage_mutation_plan(
             current_result,
             raw_log=raw_log,
@@ -56,6 +85,9 @@ def run_smoke_repair_loop(
         repair_block = mutation_plan.prompt_block
         if repair_block:
             repair_block = f"{repair_block}\n\n--- runtime feedback ---\n{current_diagnosis.repair_prompt_block}"
+
+        if triage_section:
+            repair_block = f"{triage_section}\n\n{repair_block}" if repair_block else triage_section
 
         repaired = repair_fn(bundle_path, current_result, current_diagnosis, repair_block)
         if not repaired:
@@ -71,6 +103,8 @@ def run_smoke_repair_loop(
                 "execs": final_result.execs,
                 "bucket": current_diagnosis.bucket,
                 "repair_block": repair_block,
+                "triage_category": triage_category,
+                "triage_symbol": triage_symbol,
             }
         )
         current_result = final_result

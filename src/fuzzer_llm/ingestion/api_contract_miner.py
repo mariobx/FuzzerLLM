@@ -13,6 +13,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
+from fuzzer_llm.ingestion.stateful_graph import ApiGraph
+
 __all__ = [
     "ContractKind",
     "ApiContract",
@@ -20,6 +22,7 @@ __all__ = [
     "ContractMiningReport",
     "mine_api_contracts_from_source",
     "mine_api_contracts_in_directory",
+    "seed_api_graph_from_contracts",
 ]
 
 ContractKind = Literal[
@@ -396,50 +399,74 @@ def mine_api_contracts_in_directory(
     *,
     max_files: int = 200,
 ) -> ContractMiningReport:
-    """Scan a directory tree for source files and aggregate contracts."""
-    all_contracts: list[ApiContract] = []
-    all_pairs: list[LifecyclePair] = []
-    all_hints: list[str] = []
+    """Scan a directory tree for source files and mine API contracts."""
+    contracts: list[ApiContract] = []
+    lifecycle_pairs: list[LifecyclePair] = []
     files_scanned = 0
-    dominant_lang = "c"
+    languages: set[str] = set()
 
-    def _walk(d: Path) -> None:
-        nonlocal files_scanned, dominant_lang
+    for path in sorted(root_dir.rglob("*")):
         if files_scanned >= max_files:
-            return
-        try:
-            entries = sorted(d.iterdir())
-        except OSError:
-            return
-        for entry in entries:
-            if files_scanned >= max_files:
-                return
-            if entry.is_dir():
-                if entry.name in _IGNORED_DIRS:
-                    continue
-                _walk(entry)
-            elif entry.is_file() and entry.suffix.lower() in _SOURCE_EXTS:
-                files_scanned += 1
-                try:
-                    text = entry.read_text(encoding="utf-8", errors="replace")
-                except OSError:
-                    continue
-                lang = _detect_language(str(entry))
-                report = mine_api_contracts_from_source(
-                    text, language=lang, file_path=str(entry)
-                )
-                all_contracts.extend(report.contracts)
-                all_pairs.extend(report.lifecycle_pairs)
-                all_hints.extend(report.harness_preamble_hints)
-                if files_scanned == 1:
-                    dominant_lang = lang
+            break
+        if not path.is_file() or path.suffix.lower() not in _SOURCE_EXTS:
+            continue
+        if any(part in _IGNORED_DIRS for part in path.parts):
+            continue
 
-    _walk(root_dir)
+        try:
+            source_text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+
+        language = _detect_language(str(path))
+        report = mine_api_contracts_from_source(
+            source_text,
+            language=language,
+            file_path=str(path),
+        )
+        contracts.extend(report.contracts)
+        lifecycle_pairs.extend(report.lifecycle_pairs)
+        languages.add(language)
+        files_scanned += 1
+
+    report_language = (
+        next(iter(languages)) if len(languages) == 1 else "mixed"
+    )
+    hints = _synthesize_hints(report_language, contracts, lifecycle_pairs)
 
     return ContractMiningReport(
-        language=dominant_lang,
+        language=report_language,
         files_scanned=files_scanned,
-        contracts=all_contracts,
-        lifecycle_pairs=all_pairs,
-        harness_preamble_hints=all_hints,
+        contracts=contracts,
+        lifecycle_pairs=lifecycle_pairs,
+        harness_preamble_hints=hints,
     )
+
+
+def seed_api_graph_from_contracts(
+    report: ContractMiningReport,
+    graph: ApiGraph | None = None,
+) -> ApiGraph:
+    """Seed a stateful API graph with edges implied by lifecycle contracts."""
+    graph = graph or ApiGraph()
+
+    for pair in report.lifecycle_pairs:
+        graph.add_edge(pair.init_func, pair.destroy_func, weight=1.5)
+        for contract in report.contracts:
+            if (
+                contract.function_name.startswith(pair.prefix)
+                and contract.function_name
+                not in (pair.init_func, pair.destroy_func, "<unknown>")
+            ):
+                graph.add_edge(
+                    pair.init_func,
+                    contract.function_name,
+                    weight=1.5,
+                )
+                graph.add_edge(
+                    contract.function_name,
+                    pair.destroy_func,
+                    weight=1.5,
+                )
+
+    return graph

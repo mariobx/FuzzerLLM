@@ -49,6 +49,7 @@ class SymbolNode(BaseModel):
     has_unsafe: bool = False
     complexity_proxy: int = 1
     loc: int = 1
+    lsp_resolved: bool = False
 
 
 class UsageSnippet(BaseModel):
@@ -65,3 +66,4 @@ class CodeKnowledgeGraph(BaseModel):
     call_edges: list[tuple[str, str]] = Field(default_factory=list)
     usage_snippets: dict[str, list[UsageSnippet]] = Field(default_factory=dict)
     helper_context: dict[str, str] = Field(default_factory=dict)
+    lsp_backend: str = ""

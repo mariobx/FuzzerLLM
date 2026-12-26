@@ -168,6 +168,10 @@ def _kotlin_swift_findings(
             "mocked_target",
             rf"(?m)\b(?:mockk|spyk|Mockito\.mock)\s*(?:<[^>]*>)?\s*\([^)]*\b{escaped}\b",
         ),
+        (
+            "mocked_target",
+            r"(?m)\b(?:mockk|spyk)\s*<[^>]+>\s*\(",
+        ),
     )
     for rule, pattern in patterns:
         for match in re.finditer(pattern, stripped):

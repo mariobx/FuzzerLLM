@@ -8,7 +8,17 @@ from typing import Any
 
 from fuzzer_llm.backends.base import EmittedFile, LanguageBackend
 from fuzzer_llm.ir.harness_spec import HarnessSpec
-from fuzzer_llm.ir.static_checks import StaticAuditReport
+from fuzzer_llm.ir.static_checks import (
+    StaticAuditReport,
+    StaticCheckStep,
+    ValidationIssue,
+)
+from fuzzer_llm.verification.fake_def_guard import check_fake_definitions
+
+_CODE_SUFFIXES = frozenset(
+    {".py", ".c", ".cc", ".cpp", ".rs", ".go", ".js", ".ts", ".kt", ".swift"}
+)
+_NON_CODE_NAMES = frozenset({"build.sh", "Dockerfile", "project.yaml"})
 
 
 def _write_emitted_file(staging_dir: Path, ef: EmittedFile) -> None:
@@ -22,6 +32,36 @@ def _write_emitted_file(staging_dir: Path, ef: EmittedFile) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(ef.content, encoding="utf-8")
     target.chmod(0o755 if ef.executable else 0o644)
+
+
+def _is_harness_code_file(ef: EmittedFile) -> bool:
+    path = Path(ef.rel_path)
+    if path.name in _NON_CODE_NAMES:
+        return False
+    return path.suffix in _CODE_SUFFIXES
+
+
+def _fake_def_guard_step(spec: HarnessSpec, emitted: list[EmittedFile]) -> StaticCheckStep:
+    issues: list[ValidationIssue] = []
+    for ef in emitted:
+        if not _is_harness_code_file(ef):
+            continue
+        report = check_fake_definitions(spec.language, ef.content, spec.target_callable)
+        for finding in report.findings:
+            severity = getattr(finding, "severity", "error")
+            kind = getattr(finding, "kind", "fake_def")
+            line = getattr(finding, "line", 0)
+            issues.append(
+                ValidationIssue(
+                    severity="error" if severity == "error" else "warning",
+                    code=kind or "fake_def_guard",
+                    message=f"{ef.rel_path}: {finding.message}",
+                    line=line,
+                )
+            )
+    any_error = any(i.severity == "error" for i in issues)
+    status = "failed" if any_error else ("warning" if issues else "passed")
+    return StaticCheckStep(name="fake_def_guard", status=status, issues=issues)
 
 
 def verify_spec_statically(
@@ -78,6 +118,8 @@ def verify_spec_statically(
                 )
                 existing_issue_keys.update((i.code, i.message) for i in novel_issues)
                 existing_step_keys.add(step_key)
+
+        merged_steps.append(_fake_def_guard_step(spec, emitted))
         report.steps = merged_steps
 
         error_count = sum(1 for s in report.steps if s.status == "failed")

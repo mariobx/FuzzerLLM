@@ -6,12 +6,13 @@ metamorphic testing harnesses across multiple programming languages.
 
 from __future__ import annotations
 
+import ast
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
-OracleKind = Literal["roundtrip", "idempotence", "differential", "commutativity", "monotonicity"]
+OracleKind = Literal["roundtrip", "round_trip", "idempotence", "differential", "commutativity", "monotonicity"]
 OracleLanguage = Literal["python", "c", "rust", "go"]
 
 
@@ -469,7 +470,7 @@ def _generate_go_harness(spec: MetamorphicOracleSpec) -> str:
 def synthesize_metamorphic_harness(spec: MetamorphicOracleSpec) -> GeneratedOracleHarness:
     """Synthesize a metamorphic oracle harness for the given spec."""
     language = spec.language
-    oracle_kind = spec.oracle_kind
+    oracle_kind = normalize_oracle_kind(spec.oracle_kind)
 
     if language == "python":
         code = _generate_python_harness(spec)
@@ -520,3 +521,57 @@ def write_oracle_harness(harness: GeneratedOracleHarness, out_dir: Path) -> Path
     with open(target_path, "w", encoding="utf-8") as f:
         f.write(harness.code)
     return target_path
+
+
+def normalize_oracle_kind(kind: str) -> str:
+    """Normalize oracle kind aliases (e.g. 'round_trip' -> 'roundtrip')."""
+    if kind == "round_trip":
+        return "roundtrip"
+    return kind
+
+
+def validate_oracle_harness_syntax(
+    harness: GeneratedOracleHarness,
+) -> tuple[bool, list[str]]:
+    """Validate generated oracle harness syntax and structural sanity."""
+    errors: list[str] = []
+    code: str = harness.code
+    if not code or not code.strip():
+        return False, ["empty harness code"]
+
+    if harness.language.lower() == "python":
+        try:
+            tree = ast.parse(code)
+        except SyntaxError as exc:
+            return False, [f"syntax error: {exc}"]
+        else:
+            top_defs = {
+                node.name
+                for node in tree.body
+                if isinstance(node, ast.FunctionDef)
+            }
+            primary = getattr(harness, "primary_func", None)
+            if primary and primary in top_defs and '# fake stub' in code:
+                errors.append(f"stub function {primary!r} shadows target")
+            for name in top_defs:
+                if name.startswith("test_") and primary and primary in name:
+                    continue
+                if '# fake stub' in code and name == primary:
+                    errors.append(f"fake stub for {name!r}")
+        return (len(errors) == 0), errors
+
+    # C / Rust / Go checks: balanced braces and non-empty content.
+    depth = 0
+    for ch in code:
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth < 0:
+                errors.append("unbalanced closing brace")
+                break
+    if depth != 0:
+        errors.append("unbalanced braces")
+    if not code.strip():
+        errors.append("empty harness code")
+    return (len(errors) == 0), errors

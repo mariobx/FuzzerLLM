@@ -439,7 +439,13 @@ def _build_helper_context(
     return "\n\n".join(sections)[:_MAX_HELPER_CONTEXT_CHARS]
 
 
-def build_ckg(src_dir: Path, files: list[SourceFile]) -> CodeKnowledgeGraph:
+def build_ckg(
+    src_dir: Path,
+    files: list[SourceFile],
+    *,
+    use_lsp: bool = False,
+    lsp_client_factory: object = None,
+) -> CodeKnowledgeGraph:
     """Build a static Code Knowledge Graph across all discovered source files."""
     graph = CodeKnowledgeGraph(src_dir=str(src_dir))
     file_lines_map: dict[str, list[str]] = {}
@@ -472,11 +478,23 @@ def build_ckg(src_dir: Path, files: list[SourceFile]) -> CodeKnowledgeGraph:
     outgoing: dict[str, list[str]] = defaultdict(list)
     snippets_by_target: dict[str, list[UsageSnippet]] = defaultdict(list)
 
+    lsp_overrides: dict[tuple[str, str, int], str] = {}
+    if use_lsp:
+        from fuzzer_llm.ingestion.ckg_lsp_bridge import disambiguate_calls_via_lsp
+
+        lsp_overrides = disambiguate_calls_via_lsp(
+            graph, src_dir, all_raw_calls, by_name, file_lines_map,
+            lsp_client_factory=lsp_client_factory,
+        )
+
     for caller_tid, callee_name, cline, is_test in all_raw_calls:
         caller_sym = graph.symbols.get(caller_tid)
         if caller_sym is None:
             continue
         targets = by_name.get(callee_name, [])
+        override = lsp_overrides.get((caller_tid, callee_name, cline))
+        if override is not None:
+            targets = [override]
         for callee_tid in targets:
             if callee_tid == caller_tid:
                 continue

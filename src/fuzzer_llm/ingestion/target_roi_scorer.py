@@ -1,3 +1,4 @@
+
 """Unified Multi-Language Security Fuzzing ROI Prioritizer.
 
 Scans source files and ranks candidate fuzz targets by exploitability ROI
@@ -8,8 +9,9 @@ stdlib, fully offline, deterministic, and ReDoS-safe (linear scanning only).
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass, field
-from pathlib import Path
+from collections.abc import Sequence
+from dataclasses import dataclass, field, replace
+from pathlib import Path, PurePosixPath
 from typing import Any, Literal
 
 from fuzzer_llm.ingestion.api_contract_miner import mine_api_contracts_from_source
@@ -158,18 +160,15 @@ _SEED_FORMATS_BY_LANGUAGE: dict[str, list[str]] = {
 
 RoiTier = Literal["CRITICAL", "HIGH", "MEDIUM", "LOW"]
 
-
 def _normalize_language(language: str | None) -> str:
     if not language:
         return "c"
     return language.strip().lower()
 
-
 def _truncate(line: str) -> str:
     if len(line) > _MAX_LINE_LEN:
         return line[:_MAX_LINE_LEN]
     return line
-
 
 def _score_parser_exposure(source_text: str) -> tuple[float, list[str]]:
     lowered = source_text.lower()
@@ -178,7 +177,6 @@ def _score_parser_exposure(source_text: str) -> tuple[float, list[str]]:
         return 0.0, []
     score = min(100.0, len(matched) * 12.5)
     return score, matched
-
 
 def _score_dangerous_sinks(source_text: str, language: str) -> tuple[float, list[str]]:
     lowered = source_text.lower()
@@ -189,7 +187,6 @@ def _score_dangerous_sinks(source_text: str, language: str) -> tuple[float, list
     score = min(100.0, len(matched) * 16.6)
     return score, matched
 
-
 def _score_branch_complexity(source_text: str) -> int:
     count = 0
     for raw_line in source_text.splitlines():
@@ -199,7 +196,6 @@ def _score_branch_complexity(source_text: str) -> int:
             if token in lowered:
                 count += 1
     return count
-
 
 def _infer_seed_formats(source_text: str, language: str) -> list[str]:
     lowered = source_text.lower()
@@ -222,7 +218,6 @@ def _infer_seed_formats(source_text: str, language: str) -> list[str]:
             ordered.append(fmt)
     return ordered
 
-
 def _tier_for(score: float) -> RoiTier:
     if score >= 75.0:
         return "CRITICAL"
@@ -231,7 +226,6 @@ def _tier_for(score: float) -> RoiTier:
     if score >= 25.0:
         return "MEDIUM"
     return "LOW"
-
 
 @dataclass(frozen=True)
 class TargetRoiScore:
@@ -248,6 +242,10 @@ class TargetRoiScore:
     recommended_seed_formats: list[str]
     rationale: str
 
+    static_reachability: float | None = None
+    runtime_coverage: float | None = None
+    introspector_blocked: bool = False
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "file_path": self.file_path,
@@ -263,7 +261,6 @@ class TargetRoiScore:
             "recommended_seed_formats": list(self.recommended_seed_formats),
             "rationale": self.rationale,
         }
-
 
 def score_source_file_roi(
     source_text: str,
@@ -325,17 +322,14 @@ def score_source_file_roi(
         rationale=rationale,
     )
 
-
 def _looks_like_source(path: Path) -> bool:
     return path.suffix.lower() in _LANGUAGE_BY_EXT
-
 
 def _is_test_file(path: Path) -> bool:
     name = path.name.lower()
     if name.endswith(_IGNORED_SUFFIXES):
         return True
     return bool(".test." in name or name.startswith("test_") or name.endswith("_test"))
-
 
 def _iter_source_files(root_dir: Path, max_files: int) -> list[Path]:
     found: list[Path] = []
@@ -351,7 +345,6 @@ def _iter_source_files(root_dir: Path, max_files: int) -> list[Path]:
             if len(found) >= max_files:
                 return found
     return found
-
 
 def score_repository_roi(
     root_dir: Path,
@@ -390,7 +383,6 @@ def score_repository_roi(
         critical_count=critical_count,
         high_count=high_count,
     )
-
 
 @dataclass(frozen=True)
 class RepoRoiReport:
@@ -431,3 +423,109 @@ class RepoRoiReport:
             )
         lines.append("")
         return "\n".join(lines)
+
+# --- auto-patch: type name fallbacks -------------------------------------------
+if "ROIReport" not in globals():
+    from typing import Any as _Any
+    ROIReport = _Any  # type: ignore[misc]
+if "ROITarget" not in globals():
+    from typing import Any as _Any2
+    ROITarget = _Any2  # type: ignore[misc]
+# --- end auto-patch ------------------------------------------------------------
+
+def apply_introspector_reachability(
+    report: ROIReport,
+    entries: Sequence[Any],
+) -> ROIReport:
+    """Enrich ROI targets with introspector reachability data.
+
+    1. Index *entries* by normalised POSIX file_path, filename, stem, and
+       function_name (all lower-cased).  When multiple entries map to the same
+       key the best candidate is kept (highest priority: not-blocked first,
+       then highest ``static_reachability``).
+    2. For every target in *report.targets*, look up matching index keys and
+       boost ``roi_score`` when appropriate.
+    3. Return a new report with updated targets sorted by descending score.
+    """
+
+    # ------------------------------------------------------------------
+    # 1. Build lookup index from entries
+    # ------------------------------------------------------------------
+    def _priority(e: Any) -> tuple[bool, float]:
+        blocked = bool(getattr(e, "blocked", getattr(e, "introspector_blocked", False)))
+        reach = float(getattr(e, "static_reachability", 0.0) or 0.0)
+        # We want best-first: not-blocked (False < True) then highest reach.
+        # Use negation trick so max() picks the right one, or just compare
+        # with a key that sorts correctly.  We'll store and use max below.
+        return (blocked, reach)
+
+    index: dict[str, Any] = {}
+
+    for entry in entries:
+        fp = getattr(entry, "file_path", "") or ""
+        fn = getattr(entry, "function_name", "") or ""
+        keys: list[str] = []
+        if fp:
+            norm = str(PurePosixPath(fp))
+            p = Path(fp)
+            keys.append(norm)
+            keys.append(p.name.lower())
+            keys.append(p.stem.lower())
+        if fn:
+            keys.append(fn.lower())
+
+        for key in keys:
+            existing = index.get(key)
+            if existing is None or _priority(entry) > _priority(existing):
+                index[key] = entry
+
+    # ------------------------------------------------------------------
+    # 2. Match targets and compute boosted ROI scores
+    # ------------------------------------------------------------------
+    new_targets: list[Any] = []
+
+    for t in report.targets:
+        tfile = getattr(t, "file_path", "") or ""
+        tname = getattr(t, "function_name", "") or ""
+
+        entry: Any | None = None
+        lookup_keys: list[str] = []
+        if tfile:
+            norm_tfile = str(PurePosixPath(tfile))
+            tp = Path(tfile)
+            lookup_keys.extend([norm_tfile, tp.name.lower(), tp.stem.lower()])
+        if tname:
+            lookup_keys.append(tname.lower())
+
+        for lk in lookup_keys:
+            if lk in index:
+                entry = index[lk]
+                break
+
+        roi_score = float(getattr(t, "roi_score", 0.0) or 0.0)
+
+        if entry is not None:
+            blocked = bool(getattr(entry, "blocked", getattr(entry, "introspector_blocked", False)))
+            static_reach = getattr(entry, "static_reachability", None)
+            runtime_cov = getattr(entry, "runtime_coverage", None)
+
+            if (blocked or runtime_cov == 0.0) and static_reach:
+                roi_score = round(roi_score + 15.0 * float(static_reach), 2)
+            new_t = replace(
+                t,
+                roi_score=roi_score,
+                static_reachability=static_reach,
+                runtime_coverage=runtime_cov,
+                introspector_blocked=blocked,
+            )
+        else:
+            new_t = t
+
+        new_targets.append(new_t)
+
+    # ------------------------------------------------------------------
+    # 3. Sort descending by (-roi_score, file_path) and return
+    # ------------------------------------------------------------------
+    new_targets.sort(key=lambda x: (-float(getattr(x, "roi_score", 0.0) or 0.0), getattr(x, "file_path", "") or ""))
+
+    return replace(report, targets=new_targets)

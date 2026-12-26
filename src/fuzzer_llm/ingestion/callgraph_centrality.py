@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
-Language = Literal["python", "c", "cpp", "rust", "go"]
+Language = Literal["python", "c", "cpp", "rust", "go", "kotlin", "swift"]
 
 SUPPORTED_EXTENSIONS: tuple[str, ...] = (
     ".py",
@@ -25,6 +25,9 @@ SUPPORTED_EXTENSIONS: tuple[str, ...] = (
     ".cpp",
     ".rs",
     ".go",
+    ".kt",
+    ".kts",
+    ".swift",
 )
 
 SKIP_DIRS: frozenset[str] = frozenset(
@@ -67,6 +70,37 @@ C_DANGEROUS_SINKS: tuple[str, ...] = (
     "exec.Command",
 )
 
+KOTLIN_DANGEROUS_SINKS: tuple[str, ...] = (
+    "Runtime.getRuntime",
+    "exec",
+    "ProcessBuilder",
+    "System.load",
+    "System.loadLibrary",
+    "Class.forName",
+    "ObjectInputStream",
+    "readObject",
+    "Unsafe",
+    "setAccessible",
+    "eval",
+    "Arrays.copyOf",
+)
+
+SWIFT_DANGEROUS_SINKS: tuple[str, ...] = (
+    "UnsafeMutablePointer",
+    "UnsafePointer",
+    "UnsafeRawPointer",
+    "UnsafeMutableRawPointer",
+    "unsafeBitCast",
+    "withUnsafeBytes",
+    "withUnsafeMutableBytes",
+    "withUnsafePointer",
+    "withUnsafeMutablePointer",
+    "memcpy",
+    "strcpy",
+    "system",
+    "popen",
+)
+
 PAGERANK_DAMPING: float = 0.85
 PAGERANK_ITERATIONS: int = 15
 
@@ -82,6 +116,8 @@ _CONTROL_KEYWORDS: set[str] = {
     "sizeof",
     "do",
     "try",
+    "func",
+    "fun",
 }
 
 
@@ -374,6 +410,124 @@ def _analyze_textual(
     return functions
 
 
+def _analyze_kotlin(
+    file_path: Path,
+    source: str,
+    all_qualnames: set[str],
+) -> list[FunctionNode]:
+    """Extract functions from Kotlin source using regex heuristics."""
+    functions: list[FunctionNode] = []
+    file_rel = str(file_path)
+
+    function_pattern = re.compile(
+        r"\bfun\s+(?:[A-Za-z_][\w<>.\s]*\.)?([A-Za-z_]\w*)\s*\(",
+        re.MULTILINE,
+    )
+
+    for match in function_pattern.finditer(source):
+        name = match.group(1)
+        if name in _CONTROL_KEYWORDS:
+            continue
+        line_start = source.count("\n", 0, match.start()) + 1
+        body_start = source.find("{", match.start())
+
+        if body_start == -1:
+            body = ""
+        else:
+            body_end = _find_matching_brace(source, body_start)
+            body = source[body_start:body_end] if body_end != -1 else source[body_start:]
+
+        complexity = 1
+        for keyword in ("if", "for", "while", "when", "catch"):
+            complexity += len(re.findall(rf"\b{keyword}\b", body))
+
+        complexity += len(re.findall(r"&&", body))
+        complexity += len(re.findall(r"\|\|", body))
+
+        detected_sinks: list[str] = []
+        for sink in KOTLIN_DANGEROUS_SINKS:
+            if re.search(rf"\b{re.escape(sink)}\b", body):
+                detected_sinks.append(sink)
+
+        raw_calls = re.findall(r"\b([A-Za-z_]\w*)\s*\(", body)
+        callees = _extract_textual_callees(raw_calls, all_qualnames, file_rel)
+
+        functions.append(
+            FunctionNode(
+                qualname=f"{file_rel}::{name}",
+                name=name,
+                file_path=file_rel,
+                language="kotlin",
+                line_start=line_start,
+                cyclomatic_complexity=complexity,
+                dangerous_sinks=detected_sinks,
+                callees=callees,
+                _raw_call_names=raw_calls,
+            )
+        )
+
+    return functions
+
+
+def _analyze_swift(
+    file_path: Path,
+    source: str,
+    all_qualnames: set[str],
+) -> list[FunctionNode]:
+    """Extract functions from Swift source using regex heuristics."""
+    functions: list[FunctionNode] = []
+    file_rel = str(file_path)
+
+    function_pattern = re.compile(
+        r"\bfunc\s+([A-Za-z_]\w*)\s*(?:<[^>]*>)?\s*\(",
+        re.MULTILINE,
+    )
+
+    for match in function_pattern.finditer(source):
+        name = match.group(1)
+        if name in _CONTROL_KEYWORDS:
+            continue
+        line_start = source.count("\n", 0, match.start()) + 1
+        body_start = source.find("{", match.start())
+
+        if body_start == -1:
+            body = ""
+        else:
+            body_end = _find_matching_brace(source, body_start)
+            body = source[body_start:body_end] if body_end != -1 else source[body_start:]
+
+        complexity = 1
+        for keyword in ("if", "for", "while", "switch", "case", "catch", "guard"):
+            complexity += len(re.findall(rf"\b{keyword}\b", body))
+
+        complexity += len(re.findall(r"&&", body))
+        complexity += len(re.findall(r"\|\|", body))
+
+        detected_sinks: list[str] = []
+        for sink in SWIFT_DANGEROUS_SINKS:
+            if re.search(rf"\b{re.escape(sink)}\b", body):
+                detected_sinks.append(sink)
+
+        raw_calls = re.findall(r"\b([A-Za-z_]\w*)\s*\(", body)
+        callees = _extract_textual_callees(raw_calls, all_qualnames, file_rel)
+
+        functions.append(
+            FunctionNode(
+                qualname=f"{file_rel}::{name}",
+                name=name,
+                file_path=file_rel,
+                language="swift",
+                line_start=line_start,
+                cyclomatic_complexity=complexity,
+                dangerous_sinks=detected_sinks,
+                callees=callees,
+                _raw_call_names=raw_calls,
+            )
+        )
+
+    return functions
+
+
 def _find_matching_brace(source: str, open_index: int) -> int:
     """Return the index of the closing brace matching the brace at open_index."""
     depth = 0
@@ -399,6 +553,11 @@ def _extract_textual_callees(
 
     for callee_short in raw_calls:
         for qualname in all_qualnames:
+            if qualname == f"{file_rel}::{callee_short}":
+                if qualname not in seen:
+                    callees.append(qualname)
+                    seen.add(qualname)
+                continue
             if _short_name(qualname) == callee_short and qualname not in seen:
                 callees.append(qualname)
                 seen.add(qualname)
@@ -406,225 +565,271 @@ def _extract_textual_callees(
     return callees
 
 
-def _build_call_graph(nodes: list[FunctionNode]) -> None:
-    """Populate caller relationships and compute centrality metrics."""
-    by_qualname: dict[str, FunctionNode] = {node.qualname: node for node in nodes}
+def _language_for_file(path: Path) -> Language | None:
+    """Determine language from file extension."""
+    suffix = path.suffix.lower()
+    if suffix == ".py":
+        return "python"
+    if suffix in (".c", ".h"):
+        return "c"
+    if suffix in (".cc", ".cpp"):
+        return "cpp"
+    if suffix == ".rs":
+        return "rust"
+    if suffix == ".go":
+        return "go"
+    if suffix in (".kt", ".kts"):
+        return "kotlin"
+    if suffix == ".swift":
+        return "swift"
+    return None
 
-    for node in nodes:
-        node.callers = []
 
-    for node in nodes:
-        for callee_qualname in node.callees:
-            if callee_qualname in by_qualname:
-                by_qualname[callee_qualname].callers.append(node.qualname)
+def _extract_file_functions(
+    file_path: Path,
+    source: str,
+    all_qualnames: set[str],
+) -> list[FunctionNode]:
+    """Extract functions from a single file based on its language."""
+    language = _language_for_file(file_path)
+    if language is None:
+        return []
+    if language == "python":
+        return _analyze_python(file_path, source, all_qualnames)
+    if language in ("c", "cpp", "rust", "go"):
+        return _analyze_textual(file_path, source, language, all_qualnames, C_DANGEROUS_SINKS)
+    if language == "kotlin":
+        return _analyze_kotlin(file_path, source, all_qualnames)
+    if language == "swift":
+        return _analyze_swift(file_path, source, all_qualnames)
+    return []
 
-    _compute_pagerank(nodes)
-    _compute_reachability(nodes)
-    _compute_roi_scores(nodes)
 
+def _compute_pagerank(
+    nodes: dict[str, FunctionNode],
+    edges: dict[str, list[str]],
+) -> None:
+    """Compute PageRank over function nodes, storing results on the nodes."""
+    n = len(nodes)
+    if n == 0:
+        return
 
-def _compute_pagerank(nodes: list[FunctionNode]) -> None:
-    """Run deterministic PageRank over the call graph."""
-    by_qualname: dict[str, FunctionNode] = {node.qualname: node for node in nodes}
-    node_ids = list(by_qualname.keys())
-    index_map = {qid: i for i, qid in enumerate(node_ids)}
-    n = len(node_ids)
-
-    pagerank = [1.0 / n] * n if n > 0 else []
+    rank: dict[str, float] = {q: 1.0 / n for q in nodes}
 
     for _ in range(PAGERANK_ITERATIONS):
-        new_pagerank = [0.0] * n
-        for i, qid in enumerate(node_ids):
-            node = by_qualname[qid]
-            out_degree = len(node.callees)
-            if out_degree == 0:
-                new_pagerank[i] += pagerank[i]
-            else:
-                contribution = pagerank[i] / out_degree
-                for callee in node.callees:
-                    if callee in index_map:
-                        new_pagerank[index_map[callee]] += contribution
+        new_rank: dict[str, float] = {q: (1.0 - PAGERANK_DAMPING) / n for q in nodes}
+        dangling_sum = 0.0
 
-        for i in range(n):
-            new_pagerank[i] = (1 - PAGERANK_DAMPING) / n + PAGERANK_DAMPING * new_pagerank[i]
-
-        pagerank = new_pagerank
-
-    for i, qid in enumerate(node_ids):
-        by_qualname[qid].pagerank = pagerank[i]
-
-
-def _compute_reachability(nodes: list[FunctionNode]) -> None:
-    """Compute downstream reachability depth and sink counts via BFS."""
-    by_qualname: dict[str, FunctionNode] = {node.qualname: node for node in nodes}
-
-    for node in nodes:
-        visited: set[str] = set()
-        queue: deque[str] = deque()
-        max_depth = 0
-        sink_count = 0
-
-        for callee in node.callees:
-            if callee in by_qualname and callee not in visited:
-                queue.append(callee)
-                visited.add(callee)
-
-        while queue:
-            level_size = len(queue)
-            for _ in range(level_size):
-                current = queue.popleft()
-                current_node = by_qualname.get(current)
-                if current_node is None:
-                    continue
-
-                if current_node.dangerous_sinks:
-                    sink_count += len(current_node.dangerous_sinks)
-
-                for callee in current_node.callees:
-                    if callee in by_qualname and callee not in visited:
-                        visited.add(callee)
-                        queue.append(callee)
-
-            max_depth += 1
-
-        node.reachability_depth = max_depth
-        node._blocked_sink_count = sink_count  # type: ignore[attr-defined]
-
-
-def _compute_roi_scores(nodes: list[FunctionNode]) -> None:
-    """Compute the fuzzing ROI score for each function."""
-    for node in nodes:
-        sink_count = getattr(node, "_blocked_sink_count", 0)
-        score = (
-            node.cyclomatic_complexity
-            + len(node.dangerous_sinks)
-            + sink_count
-            + node.pagerank
-        )
-        node.fuzz_roi_score = round(score, 3)
-
-
-def _identify_frontier_blockers(nodes: list[FunctionNode]) -> list[BlockerCandidate]:
-    """Identify functions that block high-risk downstream execution."""
-    by_qualname: dict[str, FunctionNode] = {node.qualname: node for node in nodes}
-    blockers: list[BlockerCandidate] = []
-
-    for node in nodes:
-        if node.cyclomatic_complexity >= 2 and (
-            node.reachability_depth >= 1
-        ):
-            sink_count = getattr(node, "_blocked_sink_count", 0)
-            if sink_count < 1:
+        for qualname, callees in edges.items():
+            if qualname not in nodes:
                 continue
-            reason = (
-                f"High complexity ({node.cyclomatic_complexity}) blocks "
-                f"{node.reachability_depth} downstream levels including "
-                f"{sink_count} dangerous sinks"
+            if not callees:
+                dangling_sum += rank.get(qualname, 0.0)
+                continue
+            share = PAGERANK_DAMPING * rank.get(qualname, 0.0) / len(callees)
+            for callee in callees:
+                if callee in new_rank:
+                    new_rank[callee] += share
+
+        dangling_share = PAGERANK_DAMPING * dangling_sum / n
+        for q in new_rank:
+            new_rank[q] += dangling_share
+
+        rank = new_rank
+
+    for qualname, node in nodes.items():
+        node.pagerank = rank.get(qualname, 0.0)
+
+
+def _compute_roi_scores(nodes: dict[str, FunctionNode]) -> None:
+    """Compute fuzz ROI scores combining complexity, sinks, and centrality."""
+    for node in nodes.values():
+        node.fuzz_roi_score = (
+            (node.pagerank * 10.0)
+            + (len(node.dangerous_sinks) * 3.0)
+            + (node.cyclomatic_complexity * 0.5)
+        )
+
+
+def _compute_reachability(nodes: dict[str, FunctionNode]) -> None:
+    """Compute reachability depth via BFS from entry points (no callers)."""
+    roots = [q for q, node in nodes.items() if not node.callers]
+    if not roots:
+        roots = list(nodes.keys())
+
+    visited: set[str] = set()
+    queue: deque[tuple[str, int]] = deque((q, 0) for q in roots)
+    while queue:
+        qualname, depth = queue.popleft()
+        if qualname in visited:
+            continue
+        visited.add(qualname)
+        node = nodes.get(qualname)
+        if node is None:
+            continue
+        if depth < node.reachability_depth or node.reachability_depth == 0:
+            node.reachability_depth = depth
+        for callee in node.callees:
+            if callee in nodes and callee not in visited:
+                queue.append((callee, depth + 1))
+
+
+def _find_frontier_blockers(nodes: dict[str, FunctionNode]) -> list[BlockerCandidate]:
+    """Identify functions that block high-risk downstream execution."""
+    # Map each node to the set of sink-bearing nodes reachable from it.
+    reachable_sinks: dict[str, set[str]] = {}
+    reachable_nodes: dict[str, set[str]] = {}
+
+    for qualname in nodes:
+        seen: set[str] = set()
+        stack = [qualname]
+        while stack:
+            current = stack.pop()
+            if current in seen:
+                continue
+            seen.add(current)
+            node = nodes.get(current)
+            if node is None:
+                continue
+            for callee in node.callees:
+                if callee in nodes and callee not in seen:
+                    stack.append(callee)
+
+        reachable_nodes[qualname] = seen - {qualname}
+        sink_set = {
+            q
+            for q in seen
+            if q in nodes and nodes[q].dangerous_sinks
+        }
+        reachable_sinks[qualname] = sink_set
+
+    blockers: list[BlockerCandidate] = []
+    for qualname, node in nodes.items():
+        if node.dangerous_sinks:
+            continue
+        downstream_nodes = reachable_nodes.get(qualname, set())
+        downstream_sinks = reachable_sinks.get(qualname, set())
+        if not downstream_sinks:
+            continue
+
+        # A frontier blocker is a node whose immediate callees cover the sinks
+        # and which is relatively close to its callers.
+        blockers.append(
+            BlockerCandidate(
+                qualname=qualname,
+                file_path=node.file_path,
+                line_start=node.line_start,
+                blocked_downstream_count=len(downstream_nodes),
+                blocked_sink_count=len(downstream_sinks),
+                reason=(
+                    f"Blocks {len(downstream_sinks)} sink(s) across "
+                    f"{len(downstream_nodes)} downstream function(s)"
+                ),
             )
-            blockers.append(
-                BlockerCandidate(
-                    qualname=node.qualname,
-                    file_path=node.file_path,
-                    line_start=node.line_start,
-                    blocked_downstream_count=node.reachability_depth,
-                    blocked_sink_count=sink_count,
-                    reason=reason,
-                )
-            )
+        )
 
     blockers.sort(
-        key=lambda b: (
-            b.blocked_sink_count,
-            b.blocked_downstream_count,
-            by_qualname[b.qualname].cyclomatic_complexity,
-        ),
-        reverse=True,
+        key=lambda b: (-b.blocked_sink_count, -b.blocked_downstream_count, b.qualname)
     )
-
     return blockers
 
 
-def build_callgraph_report(root_dir: Path, *, max_files: int = 300) -> CallGraphReport:
-    """Build a call graph report from a directory of source files."""
-    root_dir = Path(root_dir).resolve()
-    files = _iter_source_files(root_dir, max_files)
+def prioritize_frontier_blockers(
+    report: CallGraphReport,
+    *,
+    max_items: int = 8,
+) -> list[BlockerCandidate]:
+    """Rank frontier blockers using hybrid centrality scoring.
 
-    nodes: list[FunctionNode] = []
-    all_qualnames: set[str] = set()
+    Combines blocked sink count, blocked downstream count, and PageRank
+    centrality of the blocker itself to prioritize frontier candidates.
+    """
+    pagerank_by_name: dict[str, float] = {
+        node.qualname: node.pagerank for node in report.ranked_targets
+    }
 
-    for file_path in files:
+    def _score(blocker: BlockerCandidate) -> float:
+        return (
+            (blocker.blocked_sink_count * 3.0)
+            + (blocker.blocked_downstream_count * 1.0)
+            + (pagerank_by_name.get(blocker.qualname, 0.0) * 10.0)
+        )
+
+    return sorted(
+        report.frontier_blockers,
+        key=lambda b: (-_score(b), b.qualname),
+    )[:max_items]
+
+
+def build_callgraph_report(
+    root_dir: str | Path,
+    *,
+    max_files: int = 5000,
+    max_targets: int = 50,
+) -> CallGraphReport:
+    """Build a full call graph report for the source tree at root_dir."""
+    root_path = Path(root_dir)
+    if not root_path.exists():
+        return CallGraphReport(
+            root_dir=str(root_path),
+            files_scanned=0,
+            total_functions=0,
+            total_edges=0,
+        )
+
+    source_files = _iter_source_files(root_path, max_files)
+
+    # First pass: read all sources.
+    sources: dict[Path, str] = {}
+    for path in source_files:
         try:
-            source = file_path.read_text(encoding="utf-8", errors="replace")
-        except (OSError, UnicodeDecodeError):
+            sources[path] = path.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
             continue
 
-        suffix = file_path.suffix
-        if suffix == ".py":
-            for node in _analyze_python(file_path, source, all_qualnames):
-                nodes.append(node)
-                all_qualnames.add(node.qualname)
-        elif suffix in (".c", ".h"):
-            for node in _analyze_textual(
-                file_path, source, "c", all_qualnames, C_DANGEROUS_SINKS
-            ):
-                nodes.append(node)
-                all_qualnames.add(node.qualname)
-        elif suffix in (".cc", ".cpp"):
-            for node in _analyze_textual(
-                file_path, source, "cpp", all_qualnames, C_DANGEROUS_SINKS
-            ):
-                nodes.append(node)
-                all_qualnames.add(node.qualname)
-        elif suffix == ".rs":
-            for node in _analyze_textual(
-                file_path, source, "rust", all_qualnames, C_DANGEROUS_SINKS
-            ):
-                nodes.append(node)
-                all_qualnames.add(node.qualname)
-        elif suffix == ".go":
-            for node in _analyze_textual(
-                file_path, source, "go", all_qualnames, C_DANGEROUS_SINKS
-            ):
-                nodes.append(node)
-                all_qualnames.add(node.qualname)
+    # Collect all qualnames first so textual callers can resolve.
+    preliminary_nodes: list[FunctionNode] = []
+    for path, source in sources.items():
+        preliminary_nodes.extend(_extract_file_functions(path, source, set()))
 
-    by_short: dict[str, list[str]] = {}
-    for node in nodes:
-        by_short.setdefault(_short_name(node.qualname), []).append(node.qualname)
+    all_qualnames: set[str] = {node.qualname for node in preliminary_nodes}
 
-    for node in nodes:
-        resolved: list[str] = []
-        seen: set[str] = set()
-        for callee_short in node._raw_call_names:
-            candidates = by_short.get(callee_short)
-            if not candidates:
-                continue
-            match = None
-            for candidate in candidates:
-                if candidate == node.qualname:
-                    continue
-                if candidate.startswith(node.file_path + "::"):
-                    match = candidate
-                    break
-            if match is None:
-                match = candidates[0]
-            if match not in seen:
-                resolved.append(match)
-                seen.add(match)
-        node.callees = resolved
+    # Second pass: resolve callees now that we know all qualnames.
+    all_nodes: list[FunctionNode] = []
+    for path, source in sources.items():
+        all_nodes.extend(_extract_file_functions(path, source, all_qualnames))
 
-    _build_call_graph(nodes)
+    nodes_by_qualname: dict[str, FunctionNode] = {
+        node.qualname: node for node in all_nodes
+    }
 
-    ranked_targets = sorted(nodes, key=lambda n: n.fuzz_roi_score, reverse=True)
-    frontier_blockers = _identify_frontier_blockers(nodes)
+    # Build edges and callers.
+    edges: dict[str, list[str]] = {}
+    for qualname, node in nodes_by_qualname.items():
+        edges[qualname] = list(dict.fromkeys(node.callees))
+        for callee in edges[qualname]:
+            callee_node = nodes_by_qualname.get(callee)
+            if callee_node is not None and qualname not in callee_node.callers:
+                callee_node.callers.append(qualname)
 
-    total_edges = sum(len(node.callees) for node in nodes)
+    total_edges = sum(len(c) for c in edges.values())
+
+    _compute_pagerank(nodes_by_qualname, edges)
+    _compute_reachability(nodes_by_qualname)
+    _compute_roi_scores(nodes_by_qualname)
+
+    ranked = sorted(
+        nodes_by_qualname.values(),
+        key=lambda n: (-n.fuzz_roi_score, n.qualname),
+    )[:max_targets]
+
+    blockers = _find_frontier_blockers(nodes_by_qualname)
 
     return CallGraphReport(
-        root_dir=str(root_dir),
-        files_scanned=len(files),
-        total_functions=len(nodes),
+        root_dir=str(root_path),
+        files_scanned=len(sources),
+        total_functions=len(nodes_by_qualname),
         total_edges=total_edges,
-        ranked_targets=ranked_targets,
-        frontier_blockers=frontier_blockers,
+        ranked_targets=ranked,
+        frontier_blockers=blockers,
     )

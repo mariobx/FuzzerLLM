@@ -18,6 +18,7 @@ __all__ = [
     "BanditScheduleReport",
     "compute_target_reward",
     "allocate_bandit_cores",
+    "compute_fox_control_weight",
 ]
 
 
@@ -35,6 +36,8 @@ class TargetTelemetryState:
     crashes_found: int
     static_roi_score: float = 1.0
     pulls: int = 1
+    distance_progress: float = 0.0
+    fishfuzz_score: float = 0.0
 
 
 @dataclass
@@ -103,6 +106,33 @@ class BanditScheduleReport:
         return "\n".join(lines)
 
 
+def compute_fox_control_weight(
+    distance_progress: float,
+    plateau_secs: float,
+    fishfuzz_score: float = 0.0,
+) -> float:
+    """Compute the bounded FOX stochastic control weight.
+
+    The returned weight is strictly finite and non-negative.  Non-finite
+    inputs, or a non-finite/negative computed weight, yield ``0.0``.
+    """
+    if not (
+        math.isfinite(distance_progress)
+        and math.isfinite(plateau_secs)
+        and math.isfinite(fishfuzz_score)
+    ):
+        return 0.0
+
+    distance_term = 0.75 * math.log1p(max(0.0, distance_progress))
+    fishfuzz_term = 0.5 * math.log1p(max(0.0, fishfuzz_score))
+    plateau_factor = math.exp(-max(0.0, plateau_secs) / 300.0)
+    weight = (distance_term + fishfuzz_term) * plateau_factor
+
+    if not math.isfinite(weight) or weight < 0.0:
+        return 0.0
+    return weight
+
+
 def compute_target_reward(state: TargetTelemetryState) -> float:
     """Compute a strictly finite, non-negative reward score for a target.
 
@@ -111,6 +141,7 @@ def compute_target_reward(state: TargetTelemetryState) -> float:
       - Crash bonus: ``2.0 * log1p(crashes_found)``
       - Static ROI: ``0.5 * log1p(max(0.0, static_roi_score))``
       - Plateau decay penalty: ``exp(-plateau_secs / 300.0)``
+      - FOX control weight when directed progress/FishFuzz priority exists.
     """
     edge_term = math.log1p(max(0, state.recent_edge_gain))
     crash_term = 2.0 * math.log1p(max(0, state.crashes_found))
@@ -118,6 +149,12 @@ def compute_target_reward(state: TargetTelemetryState) -> float:
     plateau_factor = math.exp(-max(0.0, state.plateau_secs) / 300.0)
 
     reward = (edge_term + crash_term + roi_term) * plateau_factor
+    if state.distance_progress > 0.0 or state.fishfuzz_score > 0.0:
+        reward += compute_fox_control_weight(
+            state.distance_progress,
+            state.plateau_secs,
+            state.fishfuzz_score,
+        )
     if not math.isfinite(reward) or reward < 0.0:
         return 0.0
     return reward

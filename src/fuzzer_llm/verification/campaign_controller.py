@@ -36,6 +36,12 @@ ControlActionKind = Literal[
     "HOLD",
 ]
 
+# Fields the bandit telemetry state may or may not accept (resilient during
+# parallel wave builds where TargetTelemetryState is being extended).
+_TELEMETRY_FIELDS: frozenset[str] = frozenset(
+    getattr(TargetTelemetryState, "__dataclass_fields__", {})
+)
+
 
 @dataclass(frozen=True)
 class TargetCampaignInput:
@@ -54,6 +60,8 @@ class TargetCampaignInput:
     samples: list[CoverageSample] = field(default_factory=list)
     static_roi_score: float = 1.0
     pulls: int = 1
+    distance_progress: float = 0.0
+    fishfuzz_score: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -128,6 +136,28 @@ class CampaignControlPlan:
         return "\n".join(lines)
 
 
+def _build_telemetry_state(t: TargetCampaignInput) -> TargetTelemetryState:
+    """Build a TargetTelemetryState, forwarding new optional fields only if accepted."""
+    extra: dict[str, Any] = {}
+    if "distance_progress" in _TELEMETRY_FIELDS:
+        extra["distance_progress"] = t.distance_progress
+    if "fishfuzz_score" in _TELEMETRY_FIELDS:
+        extra["fishfuzz_score"] = t.fishfuzz_score
+    return TargetTelemetryState(
+        target_id=t.target_id,
+        current_cores=t.current_cores,
+        execs_total=t.execs_total,
+        execs_per_sec=t.execs_per_sec,
+        cov_edges=t.cov_edges,
+        recent_edge_gain=t.recent_edge_gain,
+        plateau_secs=t.plateau_secs,
+        crashes_found=t.crashes_found,
+        static_roi_score=t.static_roi_score,
+        pulls=t.pulls,
+        **extra,
+    )
+
+
 def compute_campaign_control_plan(
     targets: list[TargetCampaignInput],
     *,
@@ -153,19 +183,7 @@ def compute_campaign_control_plan(
 
     # --- Build telemetry states for bandit scheduler ---
     telemetry_states: list[TargetTelemetryState] = [
-        TargetTelemetryState(
-            target_id=t.target_id,
-            current_cores=t.current_cores,
-            execs_total=t.execs_total,
-            execs_per_sec=t.execs_per_sec,
-            cov_edges=t.cov_edges,
-            recent_edge_gain=t.recent_edge_gain,
-            plateau_secs=t.plateau_secs,
-            crashes_found=t.crashes_found,
-            static_roi_score=t.static_roi_score,
-            pulls=t.pulls,
-        )
-        for t in targets
+        _build_telemetry_state(t) for t in targets
     ]
 
     # --- Bandit core allocation ---
@@ -277,6 +295,10 @@ def compute_campaign_control_plan(
                     ),
                 )
             )
+
+    # --- Boost candidate prioritization: higher fishfuzz_score first (stable tie-break) ---
+    fishfuzz_by_id: dict[str, float] = {t.target_id: t.fishfuzz_score for t in targets}
+    boost_candidates.sort(key=lambda tid: -fishfuzz_by_id.get(tid, 0.0))
 
     # --- SYNC_CORPUS across peers ---
     if len(targets) >= 2:

@@ -1,7 +1,9 @@
 """Static analysis of fuzz entry points for FuzzIntrospector-style blocker detection."""
 from __future__ import annotations
 
+import json
 import re
+from collections.abc import Callable
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
@@ -112,3 +114,181 @@ def analyze_fuzz_blockers(symbol: Any) -> BlockerReport:
         "low" if count == 0 else "medium" if count <= 2 else "high"
     )
     return BlockerReport(blockers=blockers, difficulty=difficulty)
+
+
+def _truncate(text: str, limit: int) -> str:
+    text = text or ""
+    if len(text) <= limit:
+        return text
+    return text[:limit] + "…[truncated]"
+
+
+def _preview_bytes(payload: bytes, limit: int = 200) -> str:
+    safe = bytes(0x20 if 0x20 <= byte < 0x7F else 0x2E for byte in payload)
+    text = safe.decode("utf-8", errors="replace")
+    text = _truncate(text, limit)
+    return text.replace("\n", "\\n").replace("\r", "\\r")
+
+
+def _extract_candidate_bytes(raw_response: str) -> bytes:
+    """Best-effort extraction of candidate bytes from an LLM response.
+
+    Tries a JSON object with ``"payload_hex"`` (hex decoded) or ``"payload"``
+    (UTF-8 encoded), then the body of the first fenced code block, and finally
+    the stripped raw response encoded as UTF-8.
+    """
+    if raw_response is None:
+        return b""
+
+    stripped = raw_response.strip()
+
+    # 1. JSON object with payload_hex or payload.
+    json_text = stripped
+    if not json_text.startswith("{"):
+        brace_start = json_text.find("{")
+        if brace_start != -1:
+            json_text = json_text[brace_start:]
+    if json_text.startswith("{"):
+        try:
+            data = json.loads(json_text)
+        except (json.JSONDecodeError, ValueError):
+            data = None
+        if isinstance(data, dict):
+            if isinstance(data.get("payload_hex"), str):
+                try:
+                    return bytes.fromhex(data["payload_hex"].strip().replace(" ", "").replace(":", ""))
+                except ValueError:
+                    pass
+            if data.get("payload") is not None:
+                payload = data["payload"]
+                if isinstance(payload, str):
+                    return payload.encode("utf-8")
+                if isinstance(payload, list):
+                    return bytes(int(v) & 0xFF for v in payload if str(v).strip().isdigit())
+
+    # 2. First fenced code block body.
+    match = re.search(r"```(?:\w+)?\s*(.*?)```", stripped, re.DOTALL)
+    if match:
+        body = match.group(1).strip("\n").strip()
+        if body:
+            return body.encode("utf-8")
+
+    # 3. Fall back to the stripped raw response.
+    return stripped.encode("utf-8")
+
+
+def _render_failing_witnesses(failing_witnesses: list[bytes], limit: int = 5) -> str:
+    if not failing_witnesses:
+        return "(none)"
+    rendered = []
+    for index, payload in enumerate(failing_witnesses[:limit], start=1):
+        hex_repr = payload.hex()
+        preview = _preview_bytes(payload)
+        rendered.append(f"    {index}. hex={hex_repr} preview={preview!r}")
+    if len(failing_witnesses) > limit:
+        rendered.append(f"    … and {len(failing_witnesses) - limit} more")
+    return "\n".join(rendered)
+
+
+def solve_semantic_blocker_iteratively(
+    blocker: FuzzBlocker | str,
+    code_slice: str,
+    failing_witnesses: list[bytes],
+    llm_call: Callable[[str], str],
+    *,
+    validator_fn: Callable[[bytes], bool] | None = None,
+    max_iterations: int = 3,
+) -> SemanticSolveResult:
+    """Iteratively drive an LLM to synthesize a payload that satisfies a blocker."""
+    if isinstance(blocker, FuzzBlocker):
+        blocker_summary = f"[{blocker.category}] {blocker.evidence} ({blocker.recommendation})"
+    else:
+        blocker_summary = str(blocker)
+
+    bounded_code = _truncate(code_slice, 4000)
+    bounded_witnesses = failing_witnesses[:5]
+
+    iterations_used = 0
+    history: list[SemanticSolveIteration] = []
+
+    for i in range(1, max(1, max_iterations) + 1):
+        failing_block = _render_failing_witnesses(bounded_witnesses)
+        prior_feedback = "\n".join(f"- Iteration {it.iteration}: {it.feedback}" for it in history)
+
+        prompt = (
+            "You are helping a fuzzer escape a semantic constraint.\n"
+            f"BLOCKER: {blocker_summary}\n"
+            f"CODE SLICE:\n```\n{bounded_code}\n```\n"
+            f"RECOMMENDATION: {blocker.recommendation if isinstance(blocker, FuzzBlocker) else ''}\n"
+            f"FAILING WITNESSES (must NOT satisfy the constraint):\n{failing_block}\n"
+        )
+        if prior_feedback:
+            prompt += f"\nPRIOR FAILED ATTEMPTS:\n{prior_feedback}\n"
+        prompt += (
+            "\nReturn a single byte payload (as hex, or inside a fenced code block) that is "
+            "likely to satisfy the constraint. Keep the payload minimal."
+        )
+
+        try:
+            raw = llm_call(prompt)
+        except Exception as exc:  # noqa: BLE001 - treat any failure as a failed iteration
+            history.append(
+                SemanticSolveIteration(
+                    iteration=i,
+                    prompt_excerpt=_truncate(prompt, 500),
+                    raw_response=_truncate(str(exc), 500),
+                    satisfied=False,
+                    feedback=f"llm_call raised: {exc}",
+                )
+            )
+            iterations_used = i
+            continue
+
+        candidate = _extract_candidate_bytes(raw)
+        ok = bool(validator_fn(candidate)) if validator_fn is not None else bool(candidate)
+
+        if ok:
+            return SemanticSolveResult(
+                blocker_summary=blocker_summary,
+                solved=True,
+                iterations_used=i,
+                winning_payload_hex=candidate.hex(),
+                iterations=history,
+            )
+
+        history.append(
+            SemanticSolveIteration(
+                iteration=i,
+                prompt_excerpt=_truncate(prompt, 500),
+                raw_response=_truncate(raw, 500),
+                candidate_bytes_hex=candidate.hex(),
+                satisfied=False,
+                feedback="Validator rejected candidate.",
+            )
+        )
+        bounded_witnesses.append(candidate)
+        iterations_used = i
+
+    return SemanticSolveResult(
+        blocker_summary=blocker_summary,
+        solved=False,
+        iterations_used=iterations_used if iterations_used else len(history),
+        iterations=history,
+    )
+
+
+class SemanticSolveIteration(BaseModel):
+    iteration: int
+    prompt_excerpt: str
+    raw_response: str
+    candidate_bytes_hex: str = ""
+    satisfied: bool = False
+    feedback: str = ""
+
+
+class SemanticSolveResult(BaseModel):
+    blocker_summary: str
+    solved: bool
+    iterations_used: int
+    winning_payload_hex: str = ""
+    iterations: list[SemanticSolveIteration] = Field(default_factory=list)

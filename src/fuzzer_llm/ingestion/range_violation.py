@@ -2,12 +2,13 @@
 
 Combines RamFuzz (ASE 2026) spatial valid-range violation discovery with
 HLPFuzz (USENIX Security 2025) hybrid centrality branch-constraint extraction
-across C/C++, Python, Go, Rust, and JS/TS.
+across C/C++, Python, Go, Rust, JS/TS, Kotlin, and Swift.
 """
 
 from __future__ import annotations
 
 import ast
+import os
 import re
 import struct
 from dataclasses import dataclass
@@ -46,6 +47,9 @@ _SUPPORTED_EXTS = {
     ".rs",
     ".js",
     ".ts",
+    ".kt",
+    ".kts",
+    ".swift",
 }
 
 
@@ -110,6 +114,10 @@ def _detect_language(ext: str) -> str:
         return "rust"
     if ext in (".js", ".ts"):
         return "js_ts"
+    if ext in (".kt", ".kts"):
+        return "kotlin"
+    if ext == ".swift":
+        return "swift"
     return "unknown"
 
 
@@ -121,7 +129,10 @@ def _compute_centrality(lines: list[str]) -> float:
         stripped = line.strip()
         if not stripped or stripped.startswith("//") or stripped.startswith("#"):
             continue
-        if any(kw in stripped for kw in ("if ", "else", "for ", "while ", "switch", "match ", "case ")):
+        if any(
+            kw in stripped
+            for kw in ("if ", "else", "for ", "while ", "switch", "match ", "case ")
+        ):
             branch_count += 1
         if re.search(r"\w+\s*\(", stripped):
             call_count += 1
@@ -133,14 +144,19 @@ def _compute_centrality(lines: list[str]) -> float:
 
 
 def _extract_function_name_c_like(lines: list[str], line_idx: int) -> str:
-    """Walk backwards to find the enclosing function name for C/C++/Go/Rust/JS/TS."""
+    """Walk backwards to find the enclosing function name for C-like languages."""
     func_re = re.compile(
         r"^\s*(?:static\s+|extern\s+|inline\s+|export\s+|pub\s+|fn\s+|func\s+|function\s+)?"
         r"(?:\w+\s+)*\w+\s*\("
     )
     for i in range(line_idx, -1, -1):
         line = lines[i].strip()
-        if not line or line.startswith("//") or line.startswith("/*") or line.startswith("*"):
+        if (
+            not line
+            or line.startswith("//")
+            or line.startswith("/*")
+            or line.startswith("*")
+        ):
             continue
         m = func_re.match(line)
         if m:
@@ -165,10 +181,17 @@ def _extract_function_name_python(tree: ast.AST, line_no: int) -> str:
     best_name = "<module>"
     best_depth = -1
     for node in ast.walk(tree):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.lineno <= line_no <= (node.end_lineno or node.lineno):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and (
+            node.lineno <= line_no <= (node.end_lineno or node.lineno)
+        ):
             depth = 0
             for parent in ast.walk(tree):
-                if isinstance(parent, (ast.FunctionDef, ast.AsyncFunctionDef)) and parent.lineno <= node.lineno and (parent.end_lineno or parent.lineno) >= (node.end_lineno or node.lineno):
+                if (
+                    isinstance(parent, (ast.FunctionDef, ast.AsyncFunctionDef))
+                    and parent.lineno <= node.lineno
+                    and (parent.end_lineno or parent.lineno)
+                    >= (node.end_lineno or node.lineno)
+                ):
                     depth += 1
             if depth > best_depth:
                 best_depth = depth
@@ -176,12 +199,16 @@ def _extract_function_name_python(tree: ast.AST, line_no: int) -> str:
     return best_name
 
 
-def _analyze_c_cpp(lines: list[str], file_path: Path, language: str) -> list[RangeViolationHint]:
+def _analyze_c_cpp(
+    lines: list[str], file_path: Path, language: str
+) -> list[RangeViolationHint]:
     hints: list[RangeViolationHint] = []
     centrality = _compute_centrality(lines)
     rel_file = str(file_path)
 
-    memcpy_re = re.compile(r"\b(memcpy|memmove|strcpy|strncpy|sprintf|snprintf|read|recv)\s*\(")
+    memcpy_re = re.compile(
+        r"\b(memcpy|memmove|strcpy|strncpy|sprintf|snprintf|read|recv)\s*\("
+    )
     malloc_arith_re = re.compile(r"\b(malloc|calloc|realloc)\s*\([^)]*[\*\+]")
     cast_re = re.compile(r"\((?:size_t|unsigned|uint\d+_t)\)\s*\w+")
     neg_check_re = re.compile(r"\w+\s*<\s*0\b")
@@ -191,7 +218,12 @@ def _analyze_c_cpp(lines: list[str], file_path: Path, language: str) -> list[Ran
 
     for idx, line in enumerate(lines):
         stripped = line.strip()
-        if not stripped or stripped.startswith("//") or stripped.startswith("/*") or stripped.startswith("*"):
+        if (
+            not stripped
+            or stripped.startswith("//")
+            or stripped.startswith("/*")
+            or stripped.startswith("*")
+        ):
             continue
         func = _extract_function_name_c_like(lines, idx)
         line_no = idx + 1
@@ -294,7 +326,9 @@ def _analyze_c_cpp(lines: list[str], file_path: Path, language: str) -> list[Ran
     return hints
 
 
-def _analyze_python(tree: ast.AST, lines: list[str], file_path: Path, language: str) -> list[RangeViolationHint]:
+def _analyze_python(
+    tree: ast.AST, lines: list[str], file_path: Path, language: str
+) -> list[RangeViolationHint]:
     hints: list[RangeViolationHint] = []
     centrality = _compute_centrality(lines)
     rel_file = str(file_path)
@@ -312,6 +346,7 @@ def _analyze_python(tree: ast.AST, lines: list[str], file_path: Path, language: 
                 func_name = node.func.id
             elif isinstance(node.func, ast.Attribute):
                 func_name = node.func.attr
+
             if func_name in ("unpack", "unpack_from", "pack", "pack_into"):
                 hints.append(
                     RangeViolationHint(
@@ -344,7 +379,15 @@ def _analyze_python(tree: ast.AST, lines: list[str], file_path: Path, language: 
                 )
             if func_name in ("startswith", "endswith"):
                 for arg in node.args:
-                    if isinstance(arg, ast.Constant) and isinstance(arg.value, bytes):
+                    if isinstance(arg, ast.Constant) and isinstance(
+                        arg.value, (str, bytes)
+                    ):
+                        value = arg.value
+                        literal = (
+                            value.decode("latin-1")
+                            if isinstance(value, bytes)
+                            else value
+                        )
                         hints.append(
                             RangeViolationHint(
                                 file=rel_file,
@@ -352,16 +395,61 @@ def _analyze_python(tree: ast.AST, lines: list[str], file_path: Path, language: 
                                 function=func,
                                 language=language,
                                 hazard_kind="magic_branch_guard",
-                                risk_score=7.5,
+                                risk_score=7.8,
                                 centrality_score=centrality,
                                 expression=expr,
-                                boundary_values=[repr(arg.value)],
-                                rationale=f"Magic bytes guard {repr(arg.value)}",
+                                boundary_values=[literal],
+                                rationale=f"Magic byte guard comparing against '{literal}'",
                             )
                         )
+            if func_name in ("bytearray", "bytes") and node.args:
+                arg = node.args[0]
+                if not (
+                    isinstance(arg, ast.Constant)
+                    and isinstance(arg.value, (str, bytes))
+                ):
+                    hints.append(
+                        RangeViolationHint(
+                            file=rel_file,
+                            line=line_no,
+                            function=func,
+                            language=language,
+                            hazard_kind="unchecked_alloc",
+                            risk_score=7.9,
+                            centrality_score=centrality,
+                            expression=expr,
+                            boundary_values=["0", "1", "65535", "65536", "0x7fffffff"],
+                            rationale="Allocation size derived from a dynamic value",
+                        )
+                    )
+
+        if isinstance(node, ast.Subscript) and isinstance(node.slice, ast.Slice):
+            hints.append(
+                RangeViolationHint(
+                    file=rel_file,
+                    line=line_no,
+                    function=func,
+                    language=language,
+                    hazard_kind="unsafe_slice",
+                    risk_score=8.1,
+                    centrality_score=centrality,
+                    expression=expr,
+                    boundary_values=["0", "-1", "1", "len-1", "len", "len+1"],
+                    rationale="Slice bounds may exceed the source buffer",
+                )
+            )
+
         if isinstance(node, ast.Compare):
-            for comp in node.comparators:
-                if isinstance(comp, ast.Constant) and isinstance(comp.value, bytes):
+            for comparator in node.comparators:
+                literal: str | None = None
+                if isinstance(comparator, ast.Constant):
+                    if isinstance(comparator.value, str) and len(comparator.value) >= 4:
+                        literal = comparator.value
+                    elif isinstance(comparator.value, int) and abs(
+                        comparator.value
+                    ) >= 0x10000:
+                        literal = hex(comparator.value)
+                if literal is not None:
                     hints.append(
                         RangeViolationHint(
                             file=rel_file,
@@ -372,487 +460,474 @@ def _analyze_python(tree: ast.AST, lines: list[str], file_path: Path, language: 
                             risk_score=7.5,
                             centrality_score=centrality,
                             expression=expr,
-                            boundary_values=[repr(comp.value)],
-                            rationale=f"Magic bytes comparison {repr(comp.value)}",
+                            boundary_values=[literal],
+                            rationale=f"Branch compares against magic constant {literal}",
                         )
                     )
-                if isinstance(comp, ast.Constant) and isinstance(comp.value, int):
-                    hex_str = hex(comp.value)
-                    if len(hex_str) >= 6:
-                        hints.append(
-                            RangeViolationHint(
-                                file=rel_file,
-                                line=line_no,
-                                function=func,
-                                language=language,
-                                hazard_kind="magic_branch_guard",
-                                risk_score=7.5,
-                                centrality_score=centrality,
-                                expression=expr,
-                                boundary_values=[hex_str],
-                                rationale=f"Hex magic constant {hex_str}",
-                            )
-                        )
-        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.LShift):
-            hints.append(
-                RangeViolationHint(
-                    file=rel_file,
-                    line=line_no,
-                    function=func,
-                    language=language,
-                    hazard_kind="integer_overflow",
-                    risk_score=8.0,
-                    centrality_score=centrality,
-                    expression=expr,
-                    boundary_values=["0", "0x7fffffff", "0xffffffff"],
-                    rationale="Left shift that may overflow integer range",
-                )
-            )
-        if isinstance(node, ast.Subscript):
-            if isinstance(node.slice, ast.Slice):
+                    break
+
+    return hints
+
+
+RegexRule = tuple[
+    re.Pattern[str],
+    HazardKind,
+    float,
+    list[str],
+    str,
+]
+
+
+def _analyze_rules(
+    lines: list[str],
+    file_path: Path,
+    language: str,
+    rules: list[RegexRule],
+) -> list[RangeViolationHint]:
+    hints: list[RangeViolationHint] = []
+    centrality = _compute_centrality(lines)
+    rel_file = str(file_path)
+
+    for idx, line in enumerate(lines):
+        stripped = line.strip()
+        if (
+            not stripped
+            or stripped.startswith("//")
+            or stripped.startswith("/*")
+            or stripped.startswith("*")
+            or stripped.startswith("#")
+        ):
+            continue
+        func = _extract_function_name_c_like(lines, idx)
+        for pattern, kind, risk, boundaries, rationale in rules:
+            if pattern.search(stripped):
                 hints.append(
                     RangeViolationHint(
                         file=rel_file,
-                        line=line_no,
+                        line=idx + 1,
                         function=func,
                         language=language,
-                        hazard_kind="unsafe_slice",
-                        risk_score=7.0,
+                        hazard_kind=kind,
+                        risk_score=risk,
                         centrality_score=centrality,
-                        expression=expr,
-                        boundary_values=["0", "len-1", "len", "len+1"],
-                        rationale="Slice indexing with potential out-of-bounds",
+                        expression=stripped,
+                        boundary_values=list(boundaries),
+                        rationale=rationale,
                     )
                 )
-            elif isinstance(node.slice, ast.Constant) and isinstance(node.slice.value, int):
+    return hints
+
+
+def _analyze_go(
+    lines: list[str], file_path: Path, language: str
+) -> list[RangeViolationHint]:
+    rules: list[RegexRule] = [
+        (
+            re.compile(r"\bcopy\s*\("),
+            "buffer_bounds",
+            8.7,
+            ["0", "1", "len-1", "len", "len+1"],
+            "Go slice copy depends on overlapping or undersized slice lengths",
+        ),
+        (
+            re.compile(r"\bmake\s*\(\s*\[\]"),
+            "unchecked_alloc",
+            8.1,
+            ["0", "1", "65536", "0x7fffffff", "0x100000000"],
+            "Slice allocation size may be derived from untrusted input",
+        ),
+        (
+            re.compile(r"\w+\s*\[[^\]]*:[^\]]*\]"),
+            "unsafe_slice",
+            8.5,
+            ["0", "-1", "len-1", "len", "len+1"],
+            "Slice bounds may exceed the backing buffer",
+        ),
+        (
+            re.compile(
+                r"\b(?:uint8|uint16|uint32|uint64|uintptr|int8|int16)\s*\("
+            ),
+            "signed_unsigned_cast",
+            8.3,
+            ["-1", "0", "127", "128", "255", "256", "0xffffffff"],
+            "Narrowing or signed/unsigned integer conversion may wrap",
+        ),
+        (
+            re.compile(r"\b(?:LittleEndian|BigEndian)\.[A-Za-z0-9]+\s*\("),
+            "integer_overflow",
+            7.9,
+            ["0", "0x7fffffff", "0xffffffff", "0xffffffffffffffff"],
+            "Fixed-width binary decoding should be checked at integer boundaries",
+        ),
+    ]
+    hints = _analyze_rules(lines, file_path, language, rules)
+    hex_magic_re = re.compile(r"==\s*(0x[0-9a-fA-F]{4,})")
+    string_magic_re = re.compile(r'==\s*"([^"\n]{4,})"')
+    centrality = _compute_centrality(lines)
+    for idx, line in enumerate(lines):
+        stripped = line.strip()
+        if stripped.startswith("//"):
+            continue
+        for pattern in (hex_magic_re, string_magic_re):
+            match = pattern.search(stripped)
+            if match:
+                literal = match.group(1)
                 hints.append(
                     RangeViolationHint(
-                        file=rel_file,
-                        line=line_no,
-                        function=func,
+                        file=str(file_path),
+                        line=idx + 1,
+                        function=_extract_function_name_c_like(lines, idx),
                         language=language,
-                        hazard_kind="buffer_bounds",
-                        risk_score=7.5,
+                        hazard_kind="magic_branch_guard",
+                        risk_score=7.8,
                         centrality_score=centrality,
-                        expression=expr,
-                        boundary_values=["0", "len-1", "len", "len+1"],
-                        rationale="Byte/integer indexing with potential out-of-bounds",
+                        expression=stripped,
+                        boundary_values=[literal],
+                        rationale=f"Magic branch guard against {literal}",
                     )
                 )
     return hints
 
 
-def _analyze_go(lines: list[str], file_path: Path, language: str) -> list[RangeViolationHint]:
-    hints: list[RangeViolationHint] = []
+def _analyze_rust(
+    lines: list[str], file_path: Path, language: str
+) -> list[RangeViolationHint]:
+    rules: list[RegexRule] = [
+        (
+            re.compile(
+                r"\b(?:get_unchecked|from_raw_parts|from_raw_parts_mut|"
+                r"copy_nonoverlapping|set_len)\b"
+            ),
+            "buffer_bounds",
+            9.2,
+            ["0", "1", "len-1", "len", "len+1"],
+            "Unchecked pointer or slice operation can violate Rust bounds invariants",
+        ),
+        (
+            re.compile(r"\w+\s*\[[^\]]*:[^\]]*\]"),
+            "unsafe_slice",
+            8.7,
+            ["0", "len-1", "len", "len+1"],
+            "Rust slice indexing can panic when bounds exceed the buffer",
+        ),
+        (
+            re.compile(r"\.unwrap\s*\(\s*\)"),
+            "null_deref",
+            7.7,
+            ["0", "1", "null"],
+            "Unwrap on attacker-controlled optional or result values can abort",
+        ),
+        (
+            re.compile(r"\b(?:with_capacity|vec!\s*\[)[^\n]*"),
+            "unchecked_alloc",
+            8.0,
+            ["0", "1", "65536", "0x7fffffff", "0xffffffff"],
+            "Allocation capacity may be controlled by input size",
+        ),
+        (
+            re.compile(r"\bas\s+(?:u8|u16|u32|u64|usize|i8|i16)\b"),
+            "signed_unsigned_cast",
+            8.5,
+            ["-1", "0", "127", "128", "255", "256"],
+            "Rust as-cast can truncate or wrap integer values",
+        ),
+        (
+            re.compile(r"\bfrom_(?:le|be|ne)_bytes\b"),
+            "integer_overflow",
+            7.9,
+            ["0", "0x7fffffff", "0xffffffff", "0xffffffffffffffff"],
+            "Decoded fixed-width integer requires boundary testing",
+        ),
+    ]
+    hints = _analyze_rules(lines, file_path, language, rules)
+    hex_magic_re = re.compile(r"==\s*(0x[0-9a-fA-F]{4,})")
     centrality = _compute_centrality(lines)
-    rel_file = str(file_path)
-
-    unsafe_ptr_re = re.compile(r"\bunsafe\.Pointer\b")
-    copy_re = re.compile(r"\bcopy\s*\(")
-    make_byte_re = re.compile(r"\bmake\s*\(\s*\[\]byte\s*,")
-    slice_re = re.compile(r"\w+\s*\[\s*\w+\s*:\s*\w+\s*\]")
-    bytes_equal_re = re.compile(r"\bbytes\.(Equal|HasPrefix|HasSuffix)\s*\(")
-    magic_literal_re = re.compile(r'"([^"]+)"')
-
     for idx, line in enumerate(lines):
         stripped = line.strip()
-        if not stripped or stripped.startswith("//"):
+        if stripped.startswith("//"):
             continue
-        func = _extract_function_name_c_like(lines, idx)
-        line_no = idx + 1
-
-        if unsafe_ptr_re.search(stripped):
+        match = hex_magic_re.search(stripped)
+        if match:
+            literal = match.group(1)
             hints.append(
                 RangeViolationHint(
-                    file=rel_file,
-                    line=line_no,
-                    function=func,
-                    language=language,
-                    hazard_kind="buffer_bounds",
-                    risk_score=9.0,
-                    centrality_score=centrality,
-                    expression=stripped,
-                    boundary_values=["0", "1", "len-1", "len", "len+1"],
-                    rationale="unsafe.Pointer bypasses bounds checking",
-                )
-            )
-        if copy_re.search(stripped):
-            hints.append(
-                RangeViolationHint(
-                    file=rel_file,
-                    line=line_no,
-                    function=func,
-                    language=language,
-                    hazard_kind="buffer_bounds",
-                    risk_score=8.5,
-                    centrality_score=centrality,
-                    expression=stripped,
-                    boundary_values=["0", "1", "len-1", "len", "len+1"],
-                    rationale="copy() with potential size mismatch",
-                )
-            )
-        if make_byte_re.search(stripped):
-            hints.append(
-                RangeViolationHint(
-                    file=rel_file,
-                    line=line_no,
-                    function=func,
-                    language=language,
-                    hazard_kind="unchecked_alloc",
-                    risk_score=8.0,
-                    centrality_score=centrality,
-                    expression=stripped,
-                    boundary_values=["0", "0x7fffffff", "0xffffffff"],
-                    rationale="make([]byte, n) with unchecked size",
-                )
-            )
-        if slice_re.search(stripped):
-            hints.append(
-                RangeViolationHint(
-                    file=rel_file,
-                    line=line_no,
-                    function=func,
-                    language=language,
-                    hazard_kind="unsafe_slice",
-                    risk_score=7.5,
-                    centrality_score=centrality,
-                    expression=stripped,
-                    boundary_values=["0", "len-1", "len", "len+1"],
-                    rationale="Slice indexing with potential out-of-bounds",
-                )
-            )
-        if bytes_equal_re.search(stripped):
-            m = magic_literal_re.search(stripped)
-            literal = m.group(1) if m else ""
-            hints.append(
-                RangeViolationHint(
-                    file=rel_file,
-                    line=line_no,
-                    function=func,
+                    file=str(file_path),
+                    line=idx + 1,
+                    function=_extract_function_name_c_like(lines, idx),
                     language=language,
                     hazard_kind="magic_branch_guard",
-                    risk_score=7.5,
+                    risk_score=7.8,
                     centrality_score=centrality,
                     expression=stripped,
-                    boundary_values=[literal] if literal else [],
-                    rationale="bytes.Equal/HasPrefix magic guard",
+                    boundary_values=[literal],
+                    rationale=f"Hex magic constant guard {literal}",
                 )
             )
     return hints
 
 
-def _analyze_rust(lines: list[str], file_path: Path, language: str) -> list[RangeViolationHint]:
-    hints: list[RangeViolationHint] = []
-    centrality = _compute_centrality(lines)
-    rel_file = str(file_path)
-
-    unsafe_block_re = re.compile(r"\bunsafe\s*\{")
-    get_unchecked_re = re.compile(r"\.get_unchecked\s*\(")
-    from_raw_re = re.compile(r"\bfrom_raw_parts\s*\(")
-    as_usize_re = re.compile(r"\bas\s+usize\b")
-    starts_with_re = re.compile(r"\.starts_with\s*\(\s*b\"([^\"]+)\"")
-
-    for idx, line in enumerate(lines):
-        stripped = line.strip()
-        if not stripped or stripped.startswith("//"):
-            continue
-        func = _extract_function_name_c_like(lines, idx)
-        line_no = idx + 1
-
-        if unsafe_block_re.search(stripped):
-            hints.append(
-                RangeViolationHint(
-                    file=rel_file,
-                    line=line_no,
-                    function=func,
-                    language=language,
-                    hazard_kind="buffer_bounds",
-                    risk_score=9.0,
-                    centrality_score=centrality,
-                    expression=stripped,
-                    boundary_values=["0", "1", "len-1", "len", "len+1"],
-                    rationale="unsafe block bypasses Rust bounds checking",
-                )
-            )
-        if get_unchecked_re.search(stripped):
-            hints.append(
-                RangeViolationHint(
-                    file=rel_file,
-                    line=line_no,
-                    function=func,
-                    language=language,
-                    hazard_kind="buffer_bounds",
-                    risk_score=8.8,
-                    centrality_score=centrality,
-                    expression=stripped,
-                    boundary_values=["0", "len-1", "len", "len+1"],
-                    rationale="get_unchecked skips bounds verification",
-                )
-            )
-        if from_raw_re.search(stripped):
-            hints.append(
-                RangeViolationHint(
-                    file=rel_file,
-                    line=line_no,
-                    function=func,
-                    language=language,
-                    hazard_kind="buffer_bounds",
-                    risk_score=8.5,
-                    centrality_score=centrality,
-                    expression=stripped,
-                    boundary_values=["0", "1", "len-1", "len", "len+1"],
-                    rationale="from_raw_parts with unchecked length",
-                )
-            )
-        if as_usize_re.search(stripped):
-            hints.append(
-                RangeViolationHint(
-                    file=rel_file,
-                    line=line_no,
-                    function=func,
-                    language=language,
-                    hazard_kind="signed_unsigned_cast",
-                    risk_score=8.0,
-                    centrality_score=centrality,
-                    expression=stripped,
-                    boundary_values=["-1", "-2147483648", "0"],
-                    rationale="as usize cast may wrap negative values",
-                )
-            )
-        m = starts_with_re.search(stripped)
-        if m:
-            hints.append(
-                RangeViolationHint(
-                    file=rel_file,
-                    line=line_no,
-                    function=func,
-                    language=language,
-                    hazard_kind="magic_branch_guard",
-                    risk_score=7.5,
-                    centrality_score=centrality,
-                    expression=stripped,
-                    boundary_values=[m.group(1)],
-                    rationale=f"starts_with magic bytes guard '{m.group(1)}'",
-                )
-            )
-    return hints
+def _analyze_js_ts(
+    lines: list[str], file_path: Path, language: str
+) -> list[RangeViolationHint]:
+    rules: list[RegexRule] = [
+        (
+            re.compile(r"\bBuffer\.alloc(?:Unsafe)?\s*\("),
+            "unchecked_alloc",
+            8.4,
+            ["0", "1", "65535", "65536", "0x7fffffff"],
+            "Buffer allocation size may be attacker controlled",
+        ),
+        (
+            re.compile(
+                r"\b(?:readUInt|readInt|readFloat|readDouble)"
+                r"(?:8|16|32|LE|BE|LE32|BE32|LE16|BE16)?\w*\s*\("
+            ),
+            "buffer_bounds",
+            8.7,
+            ["0", "1", "len-1", "len", "len+1", "0x7fffffff", "0xffffffff"],
+            "Buffer read can exceed input length or produce boundary integers",
+        ),
+        (
+            re.compile(r"\.(?:subarray|slice)\s*\("),
+            "unsafe_slice",
+            8.2,
+            ["0", "-1", "1", "len-1", "len", "len+1"],
+            "Buffer slice offsets may be negative or exceed the buffer",
+        ),
+        (
+            re.compile(r"\b(?:new\s+DataView|\.setUint\w*|\.getUint\w*)\b"),
+            "integer_overflow",
+            7.9,
+            ["0", "255", "256", "0x7fffffff", "0xffffffff"],
+            "DataView access and conversion should be tested at type boundaries",
+        ),
+        (
+            re.compile(r"\|\s*0\b"),
+            "signed_unsigned_cast",
+            8.1,
+            ["-1", "0", "0x7fffffff", "0x80000000", "0xffffffff"],
+            "JavaScript bitwise coercion converts values to signed 32-bit integers",
+        ),
+        (
+            re.compile(r"(?:==|===)\s*0x[0-9a-fA-F]{4,}"),
+            "magic_branch_guard",
+            7.8,
+            ["0x7fffffff", "0xffffffff"],
+            "Branch compares against a hexadecimal magic constant",
+        ),
+    ]
+    return _analyze_rules(lines, file_path, language, rules)
 
 
-def _analyze_js_ts(lines: list[str], file_path: Path, language: str) -> list[RangeViolationHint]:
-    hints: list[RangeViolationHint] = []
-    centrality = _compute_centrality(lines)
-    rel_file = str(file_path)
+def _kotlin_swift_rules() -> list[RegexRule]:
+    return [
+        (
+            re.compile(r"\bUnsafeMutablePointer\b"),
+            "buffer_bounds",
+            9.2,
+            ["0", "1", "len-1", "len", "len+1"],
+            "UnsafeMutablePointer access can bypass language bounds checks",
+        ),
+        (
+            re.compile(r"\bUnsafeRawPointer\b"),
+            "buffer_bounds",
+            9.2,
+            ["0", "1", "len-1", "len", "len+1"],
+            "UnsafeRawPointer access can read or write outside the input allocation",
+        ),
+        (
+            re.compile(r"\bunsafeBitCast\b"),
+            "signed_unsigned_cast",
+            8.8,
+            ["-1", "0", "0x7fffffff", "0x80000000", "0xffffffff"],
+            "unsafeBitCast reinterprets bits without a value range conversion",
+        ),
+        (
+            re.compile(r"\bsubList\s*\("),
+            "unsafe_slice",
+            8.7,
+            ["0", "-1", "1", "len-1", "len", "len+1"],
+            "subList range endpoints may be inverted or outside the collection",
+        ),
+        (
+            re.compile(r"\bcopyOfRange\s*\("),
+            "unsafe_slice",
+            8.7,
+            ["0", "-1", "1", "len-1", "len", "len+1"],
+            "copyOfRange endpoints may produce invalid or oversized ranges",
+        ),
+        (
+            re.compile(r"\bslice\s*\("),
+            "unsafe_slice",
+            8.5,
+            ["0", "-1", "1", "len-1", "len", "len+1"],
+            "slice bounds may exceed the source collection or buffer",
+        ),
+        (
+            re.compile(r"\badvanced\s*\(\s*by\s*:"),
+            "buffer_bounds",
+            8.6,
+            ["0", "1", "-1", "len-1", "len", "len+1"],
+            "Advancing an index or pointer by an unchecked offset can cross bounds",
+        ),
+        (
+            re.compile(r"\btoInt\s*\(\s*\)"),
+            "integer_overflow",
+            8.3,
+            ["-2147483649", "-2147483648", "2147483647", "2147483648", "0xffffffff"],
+            "toInt() can truncate a wider or unsigned integer to 32 bits",
+        ),
+    ]
 
-    alloc_unsafe_re = re.compile(r"\bBuffer\.allocUnsafe\s*\(")
-    data_view_re = re.compile(r"\bnew\s+DataView\s*\(")
-    subarray_re = re.compile(r"\.subarray\s*\(")
-    eval_re = re.compile(r"\b(eval|Function)\s*\(")
 
-    for idx, line in enumerate(lines):
-        stripped = line.strip()
-        if not stripped or stripped.startswith("//") or stripped.startswith("/*") or stripped.startswith("*"):
-            continue
-        func = _extract_function_name_c_like(lines, idx)
-        line_no = idx + 1
+def _analyze_kotlin(
+    lines: list[str], file_path: Path, language: str = "kotlin"
+) -> list[RangeViolationHint]:
+    return _analyze_rules(lines, file_path, language, _kotlin_swift_rules())
 
-        if alloc_unsafe_re.search(stripped):
-            hints.append(
-                RangeViolationHint(
-                    file=rel_file,
-                    line=line_no,
-                    function=func,
-                    language=language,
-                    hazard_kind="unchecked_alloc",
-                    risk_score=8.5,
-                    centrality_score=centrality,
-                    expression=stripped,
-                    boundary_values=["0", "0x7fffffff", "0xffffffff"],
-                    rationale="Buffer.allocUnsafe with unchecked size",
-                )
-            )
-        if data_view_re.search(stripped):
-            hints.append(
-                RangeViolationHint(
-                    file=rel_file,
-                    line=line_no,
-                    function=func,
-                    language=language,
-                    hazard_kind="buffer_bounds",
-                    risk_score=8.0,
-                    centrality_score=centrality,
-                    expression=stripped,
-                    boundary_values=["0", "1", "len-1", "len", "len+1"],
-                    rationale="DataView with potential out-of-bounds access",
-                )
-            )
-        if subarray_re.search(stripped):
-            hints.append(
-                RangeViolationHint(
-                    file=rel_file,
-                    line=line_no,
-                    function=func,
-                    language=language,
-                    hazard_kind="unsafe_slice",
-                    risk_score=7.5,
-                    centrality_score=centrality,
-                    expression=stripped,
-                    boundary_values=["0", "len-1", "len", "len+1"],
-                    rationale="TypedArray.subarray with potential out-of-bounds",
-                )
-            )
-        if eval_re.search(stripped):
-            hints.append(
-                RangeViolationHint(
-                    file=rel_file,
-                    line=line_no,
-                    function=func,
-                    language=language,
-                    hazard_kind="buffer_bounds",
-                    risk_score=8.8,
-                    centrality_score=centrality,
-                    expression=stripped,
-                    boundary_values=["0", "1", "len-1", "len", "len+1"],
-                    rationale="eval/Function with untrusted input",
-                )
-            )
-    return hints
+
+def _analyze_swift(
+    lines: list[str], file_path: Path, language: str = "swift"
+) -> list[RangeViolationHint]:
+    return _analyze_rules(lines, file_path, language, _kotlin_swift_rules())
 
 
 def analyze_file_range_hazards(
-    file_path: Path,
-    source_root: Path | None = None,
+    file_path: str | Path, root_dir: str | Path
 ) -> list[RangeViolationHint]:
-    """Analyze a single source file for range-violation and branch-constraint hazards."""
-    ext = file_path.suffix.lower()
-    language = _detect_language(ext)
-    if language == "unknown":
+    """Analyze one supported source file and return its range-violation hints."""
+    path = Path(file_path)
+    if not path.exists():
+        candidate = Path(root_dir) / path
+        if candidate.exists():
+            path = candidate
+    if not path.is_file():
+        return []
+
+    ext = path.suffix.lower()
+    detected = _detect_language(ext)
+    if ext not in _SUPPORTED_EXTS or detected == "unknown":
         return []
 
     try:
-        text = file_path.read_text(encoding="utf-8", errors="replace")
+        text = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return []
-
     lines = text.splitlines()
 
-    if language == "python":
+    if detected == "c_cpp":
+        language = "c" if ext in (".c", ".h") else "cpp"
+        return _analyze_c_cpp(lines, path, language)
+    if detected == "python":
         try:
-            tree = ast.parse(text, filename=str(file_path))
-        except SyntaxError:
+            tree = ast.parse(text, filename=str(path))
+        except (SyntaxError, ValueError):
             return []
-        return _analyze_python(tree, lines, file_path, language)
-
-    if language == "c_cpp":
-        return _analyze_c_cpp(lines, file_path, language)
-    if language == "go":
-        return _analyze_go(lines, file_path, language)
-    if language == "rust":
-        return _analyze_rust(lines, file_path, language)
-    if language == "js_ts":
-        return _analyze_js_ts(lines, file_path, language)
-
+        return _analyze_python(tree, lines, path, "python")
+    if detected == "go":
+        return _analyze_go(lines, path, "go")
+    if detected == "rust":
+        return _analyze_rust(lines, path, "rust")
+    if detected == "js_ts":
+        return _analyze_js_ts(
+            lines, path, "ts" if ext == ".ts" else "js"
+        )
+    if detected == "kotlin":
+        return _analyze_kotlin(lines, path, "kotlin")
+    if detected == "swift":
+        return _analyze_swift(lines, path, "swift")
     return []
 
 
-def _synthesize_priority_seeds(hints: list[RangeViolationHint]) -> list[bytes]:
-    """Synthesize deduplicated boundary/magic seed bytes from top hints."""
-    seeds: list[bytes] = []
-    seen: set[bytes] = set()
+def _boundary_seed_candidates(value: str) -> list[bytes]:
+    token = value.strip()
+    if not token:
+        return []
 
-    def _add_seed(b: bytes) -> None:
-        if b not in seen:
-            seen.add(b)
-            seeds.append(b)
+    candidates: list[bytes] = []
+    number: int | None = None
+    try:
+        if token.lower().startswith(("0x", "-0x")):
+            number = int(token, 16)
+        elif re.fullmatch(r"[-+]?\d+", token):
+            number = int(token, 10)
+    except ValueError:
+        number = None
 
-    # Standard boundary integers
-    _add_seed(struct.pack("<i", 0))
-    _add_seed(struct.pack("<i", -1))
-    _add_seed(struct.pack("<I", 0x7FFFFFFF))
-    _add_seed(struct.pack("<I", 0xFFFFFFFF))
-    _add_seed(struct.pack("<Q", 0x100000000))
-
-    for hint in hints:
-        for bv in hint.boundary_values:
+    if number is not None:
+        formats: list[str] = []
+        if -(1 << 31) <= number < (1 << 31):
+            formats.append("<i")
+        if 0 <= number < (1 << 32):
+            formats.append("<I")
+        if -(1 << 63) <= number < (1 << 63):
+            formats.append("<q")
+        if 0 <= number < (1 << 64):
+            formats.append("<Q")
+        for fmt in formats:
             try:
-                if bv.startswith("0x"):
-                    val = int(bv, 16)
-                    if val <= 0xFFFFFFFF:
-                        _add_seed(struct.pack("<I", val))
-                    else:
-                        _add_seed(struct.pack("<Q", val))
-                elif bv.lstrip("-").isdigit():
-                    val = int(bv)
-                    if -0x80000000 <= val <= 0x7FFFFFFF:
-                        _add_seed(struct.pack("<i", val))
-                    else:
-                        _add_seed(struct.pack("<q", val))
-                elif bv.startswith("b'") or bv.startswith('b"') or bv.startswith('"'):
-                    raw = bv[1:-1].encode("utf-8", errors="replace")
-                    _add_seed(raw)
-            except (ValueError, struct.error):
+                packed = struct.pack(fmt, number)
+            except struct.error:
                 continue
-    return seeds
+            if packed not in candidates:
+                candidates.append(packed)
+        return candidates
 
-
-def _synthesize_dictionary_tokens(hints: list[RangeViolationHint]) -> list[str]:
-    """Generate AFL++/libFuzzer dictionary token lines from discovered magic guards and boundaries."""
-    tokens: list[str] = []
-    seen: set[str] = set()
-
-    def _add_token(t: str) -> None:
-        if t not in seen:
-            seen.add(t)
-            tokens.append(t)
-
-    for hint in hints:
-        if hint.hazard_kind == "magic_branch_guard":
-            for bv in hint.boundary_values:
-                if bv:
-                    _add_token(f'"{bv}"')
-        if hint.hazard_kind in ("buffer_bounds", "integer_overflow", "unchecked_alloc"):
-            for bv in hint.boundary_values:
-                if bv.lstrip("-").isdigit() or bv.startswith("0x"):
-                    _add_token(f'"{bv}"')
-    return tokens
+    if len(token) <= 128 and "\n" not in token and "\r" not in token:
+        try:
+            encoded = token.encode("utf-8")
+        except UnicodeEncodeError:
+            encoded = token.encode("latin-1", errors="ignore")
+        if encoded:
+            candidates.append(encoded)
+    return candidates
 
 
 def analyze_project_range_violations(
-    source_root: Path,
-    *,
-    max_files: int = 200,
-    max_hints: int = 100,
+    root_dir: str | Path,
 ) -> TargetRangeProfile:
-    """Walk a source tree, collect range-violation hints, and build a target profile."""
-    all_hints: list[RangeViolationHint] = []
-    files_scanned = 0
+    """Analyze all supported source files below root_dir into a target profile."""
+    root = Path(root_dir)
+    files: list[Path] = []
 
-    for path in sorted(source_root.rglob("*")):
-        if not path.is_file():
-            continue
-        if path.suffix.lower() not in _SUPPORTED_EXTS:
-            continue
-        parts = set(path.parts)
-        if parts & _SKIP_DIRS:
-            continue
-        if any(part in _SKIP_DIRS for part in path.parts):
-            continue
-        if files_scanned >= max_files:
+    if root.is_dir():
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = sorted(
+                name for name in dirnames if name not in _SKIP_DIRS
+            )
+            for filename in sorted(filenames):
+                path = Path(dirpath) / filename
+                if path.suffix.lower() in _SUPPORTED_EXTS:
+                    files.append(path)
+    files.sort()
+
+    hints: list[RangeViolationHint] = []
+    for path in files:
+        hints.extend(analyze_file_range_hazards(path, root))
+
+    priority_seeds: list[bytes] = []
+    seen_seeds: set[bytes] = set()
+    tokens: set[str] = set()
+    for hint in hints:
+        for value in hint.boundary_values:
+            token = value.strip()
+            if token:
+                tokens.add(token)
+            for seed in _boundary_seed_candidates(value):
+                if seed not in seen_seeds:
+                    seen_seeds.add(seed)
+                    priority_seeds.append(seed)
+                    if len(priority_seeds) >= 128:
+                        break
+            if len(priority_seeds) >= 128:
+                break
+        if len(priority_seeds) >= 128:
             break
-        files_scanned += 1
-        hints = analyze_file_range_hazards(path, source_root)
-        all_hints.extend(hints)
-
-    # Rank by -(risk_score * (0.5 + 0.5 * centrality_score))
-    all_hints.sort(key=lambda h: -(h.risk_score * (0.5 + 0.5 * h.centrality_score)))
-    all_hints = all_hints[:max_hints]
-
-    priority_seeds = _synthesize_priority_seeds(all_hints)
-    dictionary_tokens = _synthesize_dictionary_tokens(all_hints)
 
     return TargetRangeProfile(
-        source_root=str(source_root),
-        files_scanned=files_scanned,
-        hints=all_hints,
+        source_root=str(root),
+        files_scanned=len(files),
+        hints=hints,
         priority_seeds=priority_seeds,
-        dictionary_tokens=dictionary_tokens,
+        dictionary_tokens=sorted(tokens)[:256],
     )

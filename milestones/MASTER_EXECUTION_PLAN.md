@@ -32,12 +32,17 @@ Phase 2 (`M441` to `M465`) verified and ready for Checkpoint 2 commit.
 
 ## Phase 3: Core AI, Solvers, Oracles, AutoCodeRover, and Full 9-Language Parity (26 Milestones)
 
-* Wave A (`M474` to `M481`): Hybrid LSP (`clangd`, `rust-analyzer`, `gopls`, `pyright`) plus tree-sitter CKG, Kotlin/Swift tree-sitter CKG, wired `fake_def_guard.py` + Kotlin/Swift rules, HarnessAgent multi-agent Planner/Coder/Compiler-Triage loop, PromeFuzz API knowledge graph, FuzzSlice + Lyso SARIF alarm slicing and verification.
-* Wave B (`M482`, `M484` to `M489`): Real `z3-solver` BitVec SMT backend, HLPFuzz semantic constraint solving, evolutionary LLM-synthesized G2FUZZ and ELFuzz Python format generators run inside `bwrap`, SeedMind bootstrap loop, WildSync repo test-to-seed mining, NEXZZER dynamic `APIGraph`.
-* Wave C (`M494` to `M495`, `M497`, `M500` to `M503`, `M505` to `M506`): FOX stochastic control + FishFuzz multi-target ranking, RustGo unsafe-block and UTF-8 slicing targeting, repaired Stateful and Metamorphic executable oracles, RBZZER RSS leak-slope oracle, AutoCodeRover autonomous crash-to-patch loop + polyglot `bwrap` verification + regression test synthesis.
-* Wave D (`M509` to `M515`): FuzzIntrospector reachability importer, full 9-language runtime + coverage + minimization parity (Python, C, C++, Rust, Go, JS/TS, Kotlin Jazzer JVM, Swift `Package.swift` + `FuzzTarget.swift` fix), and reproducible end-to-end ablation benchmarks.
+- [x] Wave A (`M474` to `M481`): Hybrid LSP (`clangd`, `rust-analyzer`, `gopls`, `pyright`) plus tree-sitter CKG, Kotlin/Swift tree-sitter CKG, wired `fake_def_guard.py` + Kotlin/Swift rules, HarnessAgent multi-agent Planner/Coder/Compiler-Triage loop, PromeFuzz API knowledge graph, FuzzSlice + Lyso SARIF alarm slicing and verification.
+- [x] Wave B (`M482`, `M484` to `M489`): Real `z3-solver` BitVec SMT backend, HLPFuzz semantic constraint solving, evolutionary LLM-synthesized G2FUZZ and ELFuzz Python format generators run inside `bwrap`, SeedMind bootstrap loop, WildSync repo test-to-seed mining, NEXZZER dynamic `APIGraph`.
+- [x] Wave C (`M494` to `M495`, `M497`, `M500` to `M503`, `M505` to `M506`): FOX stochastic control + FishFuzz multi-target ranking, RustGo unsafe-block and UTF-8 slicing targeting, repaired Stateful and Metamorphic executable oracles, RBZZER RSS leak-slope oracle, AutoCodeRover autonomous crash-to-patch loop + polyglot `bwrap` verification + regression test synthesis.
+- [x] Wave D (`M509` to `M515`): FuzzIntrospector reachability importer, full 9-language runtime + coverage + minimization parity (Python, C, C++, Rust, Go, JS/TS, Kotlin Jazzer JVM, Swift `Package.swift` + `FuzzTarget.swift` fix), and reproducible end-to-end ablation benchmarks.
 
-Phase 3 exit gate: full 9-language tests, self-fuzzing FuzzerLLM itself, ablation scorecard, and Phase 3 git checkpoint commit.
+Phase 3 exit gate: full 9-language tests, self-fuzzing FuzzerLLM itself, ablation scorecard verified. Phase 3 ready for Checkpoint 3 commit.
+
+## Phase 4: Wave E (rust-glass UI, M516 to M523) and Wave F (SOTA Frontier, M524 to M531)
+
+- [ ] Wave E (`M516` to `M523`): rust-glass interactive UI layer.
+- [ ] Wave F (`M524` to `M531`): SOTA frontier research integration.
 
 ## Explicitly Cut or Deferred
 

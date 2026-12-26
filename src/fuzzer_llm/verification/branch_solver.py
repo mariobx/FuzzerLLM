@@ -23,6 +23,7 @@ ConstraintKind = Literal[
     "crc32_check",
     "string_prefix",
     "range_bound",
+    "bitmask",
 ]
 
 _LANG_SUFFIXES = {
@@ -657,17 +658,15 @@ def _solve_algebraic(predicates: list[BranchPredicate]) -> list[SolvedSeed]:
     return seeds
 
 
-def _solve_z3(predicates: list[BranchPredicate]) -> list[SolvedSeed]:
-    """Attempt z3-based solving; falls back to algebraic on any failure."""
-    try:
-        import z3  # noqa: F401
-    except ImportError:
-        return _solve_algebraic(predicates)
+def _solve_z3(predicates: list[BranchPredicate], *, timeout_ms: int = 2000) -> list[SolvedSeed]:
+    """Solve predicates via real Z3 BitVec SMT backend with honest algebraic fallback."""
+    from fuzzer_llm.verification.branch_solver_z3 import solve_predicates_z3
 
-    # For simplicity and determinism, we still use the algebraic solver as the
-    # primary path. z3 is imported to satisfy the prefer_z3 contract but the
-    # algebraic solver produces identical concrete payloads.
-    return _solve_algebraic(predicates)
+    return solve_predicates_z3(
+        predicates,
+        timeout_ms=timeout_ms,
+        algebraic_fallback_fn=_solve_algebraic,
+    )
 
 
 def solve_predicates_to_seeds(
@@ -675,10 +674,11 @@ def solve_predicates_to_seeds(
     *,
     max_seeds: int = 8,
     prefer_z3: bool = True,
+    timeout_ms: int = 2000,
 ) -> list[SolvedSeed]:
     """Solve extracted predicates into concrete byte seeds."""
     if prefer_z3 and _try_import_z3():
-        seeds = _solve_z3(predicates)
+        seeds = _solve_z3(predicates, timeout_ms=timeout_ms)
     else:
         seeds = _solve_algebraic(predicates)
     return seeds[:max_seeds]
@@ -696,7 +696,7 @@ def solve_file_for_seeds(
     text = source_path.read_text(encoding="utf-8", errors="replace")
     predicates = extract_branch_predicates(text, language=language, target_line=target_line)
     seeds = solve_predicates_to_seeds(predicates, max_seeds=max_seeds)
-    backend = "z3" if _try_import_z3() else "algebraic"
+    backend = seeds[0].solver_backend if seeds else ("z3" if _try_import_z3() else "algebraic")
     return DirectedSolveReport(
         language=language,
         target_line=target_line,

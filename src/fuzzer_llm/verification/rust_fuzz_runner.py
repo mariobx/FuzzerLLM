@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -19,7 +20,13 @@ from fuzzer_llm.verification.smoke_runner import (
     parse_libfuzzer_output,
 )
 
-__all__ = ["find_rust_fuzz_target", "run_rust_cargo_fuzz_in_bwrap"]
+__all__ = [
+    "find_rust_fuzz_target",
+    "run_rust_cargo_fuzz_in_bwrap",
+    "parse_rust_llvm_cov_json",
+    "collect_rust_llvm_cov_in_bwrap",
+    "minimize_rust_crash_in_bwrap",
+]
 
 _CRASH_MARKERS = (
     "panicked at",
@@ -252,6 +259,303 @@ def run_rust_cargo_fuzz_in_bwrap(
             stderr_tail=_tail(stderr),
             diagnostics=diagnostics,
         )
+
+
+def parse_rust_llvm_cov_json(raw_json: str) -> dict[str, int]:
+    """Parse `llvm-cov export` JSON into summary coverage counters.
+
+    Handles malformed JSON gracefully, returning all-zero counters.
+    """
+    zeros = {
+        "lines_total": 0,
+        "lines_covered": 0,
+        "regions_total": 0,
+        "regions_covered": 0,
+        "cov_edges": 0,
+    }
+    try:
+        payload = json.loads(raw_json)
+    except (ValueError, TypeError, RecursionError):
+        return zeros
+    if not isinstance(payload, dict):
+        return zeros
+
+    data = payload.get("data")
+    if not isinstance(data, list) or not data:
+        return zeros
+    first = data[0]
+    if not isinstance(first, dict):
+        return zeros
+    totals = first.get("totals")
+    if not isinstance(totals, dict):
+        return zeros
+
+    lines = totals.get("lines") if isinstance(totals.get("lines"), dict) else {}
+    regions = totals.get("regions") if isinstance(totals.get("regions"), dict) else {}
+
+    lines_total = _int(lines.get("count"))
+    lines_covered = _int(lines.get("covered"))
+    regions_total = _int(regions.get("count"))
+    regions_covered = _int(regions.get("covered"))
+    cov_edges = regions_covered or lines_covered
+    return {
+        "lines_total": lines_total,
+        "lines_covered": lines_covered,
+        "regions_total": regions_total,
+        "regions_covered": regions_covered,
+        "cov_edges": cov_edges,
+    }
+
+
+def collect_rust_llvm_cov_in_bwrap(
+    binary_path: Path,
+    corpus_dir: Path,
+    *,
+    dangerously_execute_created_code: bool = False,
+    timeout_seconds: int = 30,
+) -> dict[str, int]:
+    """Collect Rust llvm-cov coverage for `binary_path` over `corpus_dir` inside zero-net bwrap.
+
+    Refuses unless `dangerously_execute_created_code=True`. Returns all-zero counters if
+    required tools or the binary are missing.
+    """
+    zeros = {
+        "lines_total": 0,
+        "lines_covered": 0,
+        "regions_total": 0,
+        "regions_covered": 0,
+        "cov_edges": 0,
+    }
+    if not dangerously_execute_created_code:
+        return zeros
+
+    binary_path = Path(binary_path)
+    corpus_dir = Path(corpus_dir)
+    if not binary_path.is_file() or not corpus_dir.is_dir():
+        return zeros
+
+    if (
+        shutil.which("bwrap") is None
+        or shutil.which("llvm-profdata") is None
+        or shutil.which("llvm-cov") is None
+    ):
+        return zeros
+
+    with tempfile.TemporaryDirectory(prefix="fuzzer_llm_rust_cov_") as tmp:
+        work_dir = Path(tmp)
+        work_bin = work_dir / "target_bin"
+        work_corpus = work_dir / "corpus"
+        try:
+            shutil.copy2(binary_path, work_bin)
+            work_bin.chmod(work_bin.stat().st_mode | 0o111)
+            _copy_tree(corpus_dir, work_corpus)
+        except OSError:
+            return zeros
+
+        env = build_scrubbed_env(
+            extra={
+                "LLVM_PROFILE_FILE": "/work/cov_%p.profraw",
+                "HOME": str(work_dir),
+            }
+        )
+        policy = SandboxPolicy(
+            timeout_seconds=timeout_seconds,
+            allow_network=False,
+        )
+
+        # Run the target binary once per corpus file.
+        for entry in sorted(work_corpus.rglob("*")):
+            if not entry.is_file():
+                continue
+            rel = entry.relative_to(work_dir)
+            argv = ["/work/target_bin", f"/work/{rel.as_posix()}"]
+            bwrap_argv = build_bwrap_cmd(
+                argv,
+                work_dir=work_dir,
+                env=env,
+                policy=policy,
+            )
+            try:
+                subprocess.run(
+                    bwrap_argv,
+                    cwd=str(work_dir),
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=timeout_seconds,
+                    check=False,
+                )
+            except (OSError, subprocess.SubprocessError):
+                continue
+
+        profraw_files = sorted(work_dir.glob("cov_*.profraw"))
+        if not profraw_files:
+            return zeros
+
+        # Merge profraw files inside bwrap.
+        merge_argv = [
+            "llvm-profdata",
+            "merge",
+            "-sparse",
+            *[f"/work/{p.name}" for p in profraw_files],
+            "-o",
+            "/work/merged.profdata",
+        ]
+        merge_bwrap = build_bwrap_cmd(
+            merge_argv,
+            work_dir=work_dir,
+            env=env,
+            policy=policy,
+        )
+        try:
+            subprocess.run(
+                merge_bwrap,
+                cwd=str(work_dir),
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=timeout_seconds,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return zeros
+
+        merged = work_dir / "merged.profdata"
+        if not merged.is_file():
+            return zeros
+
+        # Export coverage summary inside bwrap.
+        export_argv = [
+            "llvm-cov",
+            "export",
+            "--summary-only",
+            "-instr-profile=/work/merged.profdata",
+            "/work/target_bin",
+        ]
+        export_bwrap = build_bwrap_cmd(
+            export_argv,
+            work_dir=work_dir,
+            env=env,
+            policy=policy,
+        )
+        try:
+            proc = subprocess.run(
+                export_bwrap,
+                cwd=str(work_dir),
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=timeout_seconds,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return zeros
+
+        raw = proc.stdout or ""
+        if not raw.strip():
+            return zeros
+        return parse_rust_llvm_cov_json(raw)
+
+
+def minimize_rust_crash_in_bwrap(
+    binary_path: Path,
+    crash_file: Path,
+    out_dir: Path,
+    *,
+    dangerously_execute_created_code: bool = False,
+    timeout_seconds: int = 30,
+) -> Path | None:
+    """Minimize a crash input via libFuzzer inside zero-net bwrap.
+
+    Refuses unless `dangerously_execute_created_code=True`. Returns the path to the minimized
+    artifact if it is strictly smaller than the original; otherwise returns None.
+    """
+    if not dangerously_execute_created_code:
+        return None
+
+    binary_path = Path(binary_path)
+    crash_file = Path(crash_file)
+    out_dir = Path(out_dir)
+    if not binary_path.is_file() or not crash_file.is_file():
+        return None
+
+    if shutil.which("bwrap") is None:
+        return None
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    with tempfile.TemporaryDirectory(prefix="fuzzer_llm_rust_minimize_") as tmp:
+        work_dir = Path(tmp)
+        work_bin = work_dir / "target_bin"
+        work_crash = work_dir / "crash_input"
+        try:
+            shutil.copy2(binary_path, work_bin)
+            work_bin.chmod(work_bin.stat().st_mode | 0o111)
+            shutil.copy2(crash_file, work_crash)
+        except OSError:
+            return None
+
+        env = build_scrubbed_env(
+            extra={
+                "HOME": str(work_dir),
+                "LLVM_PROFILE_FILE": "/work/min_%p.profraw",
+            }
+        )
+        policy = SandboxPolicy(
+            timeout_seconds=timeout_seconds,
+            allow_network=False,
+        )
+        argv = [
+            "/work/target_bin",
+            "/work/crash_input",
+            "-minimize_crash=1",
+            "-max_total_time=10",
+            "-exact_artifact_path=/work/minimized.bin",
+        ]
+        bwrap_argv = build_bwrap_cmd(
+            argv,
+            work_dir=work_dir,
+            env=env,
+            policy=policy,
+        )
+        try:
+            subprocess.run(
+                bwrap_argv,
+                cwd=str(work_dir),
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=timeout_seconds,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return None
+
+        minimized = work_dir / "minimized.bin"
+        if not minimized.is_file():
+            return None
+
+        try:
+            original_size = crash_file.stat().st_size
+            minimized_size = minimized.stat().st_size
+        except OSError:
+            return None
+        if minimized_size >= original_size:
+            return None
+
+        dest = out_dir / f"min_{crash_file.name}"
+        try:
+            shutil.copy2(minimized, dest)
+        except OSError:
+            return None
+        return dest
+
+
+def _int(value: Any) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return 0
 
 
 def _nightly_toolchain_available() -> bool:

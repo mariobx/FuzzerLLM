@@ -88,6 +88,8 @@ _SKIP_DIRS = {
     "__pycache__",
 }
 
+_MAX_STEPS_CAP = 64
+
 
 def classify_method_role(name: str) -> LifecycleRole | None:
     """Classify a method name into a lifecycle role, or ``None`` if unknown."""
@@ -415,27 +417,30 @@ def discover_stateful_targets(
         ".rs": "rust",
         ".go": "go",
     }
-    count = 0
-    for file_path in sorted(source_root.rglob("*")):
-        if count >= max_files:
+    root = Path(source_root)
+    if not root.exists():
+        return targets
+
+    file_count = 0
+    for path in sorted(root.rglob("*")):
+        if file_count >= max_files:
             break
-        if not file_path.is_file():
+        if not path.is_file():
             continue
-        if any(part in _SKIP_DIRS for part in file_path.parts):
+        if any(part in _SKIP_DIRS for part in path.parts):
             continue
-        ext = file_path.suffix.lower()
-        language = ext_to_lang.get(ext)
-        if language is None:
+        lang = ext_to_lang.get(path.suffix.lower())
+        if lang is None:
             continue
-        count += 1
-        if language == "python":
-            found = _discover_python(file_path)
-        elif language == "cpp":
-            found = _discover_cpp(file_path)
-        elif language == "rust":
-            found = _discover_rust(file_path)
+        file_count += 1
+        if lang == "python":
+            found = _discover_python(path)
+        elif lang == "cpp":
+            found = _discover_cpp(path)
+        elif lang == "rust":
+            found = _discover_rust(path)
         else:
-            found = _discover_go(file_path)
+            found = _discover_go(path)
         for target in found:
             key = (target.type_name, target.file_path)
             if key in seen:
@@ -445,227 +450,249 @@ def discover_stateful_targets(
     return targets
 
 
-def _python_dispatch(target: StatefulTarget, max_steps: int) -> str:
-    """Build the Python Atheris dispatch loop body."""
+# ---------------------------------------------------------------------------
+# M500 hardening helpers
+# ---------------------------------------------------------------------------
+
+
+def has_finally_block(code: str) -> bool:
+    """Return True when ``code`` contains a ``finally`` block."""
+    return bool(re.search(r"(?m)^\s*finally\s*:", code))
+
+
+def has_guarded_teardown(code: str) -> bool:
+    """Return True when teardown calls are guarded (e.g. inside try/except)."""
+    return bool(re.search(r"(?m)^\s*try\s*:", code)) and bool(
+        re.search(r"(?m)^\s*finally\s*:", code)
+    )
+
+
+def is_teardown_hardened(code: str) -> bool:
+    """Return True when ``code`` shows evidence of M500 teardown hardening."""
+    has_finally = has_finally_block(code)
+    has_guarded = has_guarded_teardown(code)
+    return not (has_finally and not has_guarded and (".close(" in code or ".disconnect(" in code or ".shutdown(" in code))
+
+
+# ---------------------------------------------------------------------------
+# Harness synthesis
+# ---------------------------------------------------------------------------
+
+
+def _python_harness_code(
+    target: StatefulTarget,
+    *,
+    module_import: str,
+    max_steps: int,
+) -> str:
+    """Generate a Python state-machine fuzz harness."""
+    init = target.init_methods[0] if target.init_methods else None
     mutators = target.mutator_methods
     readers = target.reader_methods
-    teardown = target.teardown_methods
-    mutator_names = [m.name for m in mutators]
-    reader_names = [m.name for m in readers]
-    teardown_names = [m.name for m in teardown]
+    teardown = target.teardown_methods[0] if target.teardown_methods else None
+
     lines: list[str] = []
+    lines.append(
+        "from fuzzer_llm.fuzzing.fuzzed_data_provider import FuzzedDataProvider"
+    )
+    lines.append("")
+    if module_import:
+        lines.append(f"from {module_import} import {target.type_name}")
+    else:
+        lines.append(f"# TODO: import {target.type_name}")
+    lines.append("")
+    lines.append("def fuzz(data: bytes) -> None:")
+    lines.append("    provider = FuzzedDataProvider(data)")
+    if init is not None:
+        lines.append(f"    obj = {target.type_name}()")
+    else:
+        lines.append(f"    obj = {target.type_name}()")
     lines.append("    try:")
-    lines.append(f"        obj = target_pkg.{target.type_name}()")
-    if mutators:
-        lines.append(f"        for _ in range(fdp.ConsumeIntInRange(1, {max_steps})):")
-        lines.append(
-            "            op = fdp.ConsumeIntInRange(0, "
-            f"{len(mutator_names) - 1})"
-        )
-        lines.append("            if op == 0:")
-        lines.append(f"                obj.{mutator_names[0]}()")
-        for i, name in enumerate(mutator_names[1:], start=1):
-            lines.append(f"            elif op == {i}:")
-            lines.append(f"                obj.{name}()")
-    if readers:
-        lines.append(f"        for _ in range(fdp.ConsumeIntInRange(1, {max_steps})):")
-        lines.append(
-            "            op = fdp.ConsumeIntInRange(0, "
-            f"{len(reader_names) - 1})"
-        )
-        lines.append("            if op == 0:")
-        lines.append(f"                obj.{reader_names[0]}()")
-        for i, name in enumerate(reader_names[1:], start=1):
-            lines.append(f"            elif op == {i}:")
-            lines.append(f"                obj.{name}()")
-    lines.append("    except (ValueError, TypeError, KeyError, IndexError):")
-    lines.append("        pass")
+    lines.append(f"        steps = provider.ConsumeIntInRange(0, {max_steps - 1})")
+    lines.append("        for _ in range(steps):")
+    lines.append(f"            op = provider.ConsumeIntInRange(0, {max(len(mutators) + len(readers), 1) - 1})")
+    branches: list[tuple[str, StatefulMethod]] = []
+    for m in mutators:
+        branches.append(("mutator", m))
+    for r in readers:
+        branches.append(("reader", r))
+    for idx, (kind, m) in enumerate(branches):
+        kw = "if" if idx == 0 else "elif"
+        lines.append(f"            {kw} op == {idx}:")
+        if kind == "mutator":
+            if m.arg_count > 0:
+                lines.append(
+                    "                obj."
+                    + m.name
+                    + "(*[provider.ConsumeIntInRange(-10, 10) for _ in range("
+                    + str(m.arg_count)
+                    + ")])"
+                )
+            else:
+                lines.append(f"                obj.{m.name}()")
+        else:
+            if m.arg_count > 0:
+                lines.append(
+                    "                obj."
+                    + m.name
+                    + "(*[provider.ConsumeIntInRange(-10, 10) for _ in range("
+                    + str(m.arg_count)
+                    + ")])"
+                )
+            else:
+                lines.append(f"                obj.{m.name}()")
+    if not branches:
+        lines.append("            pass")
     lines.append("    finally:")
-    lines.append("        try:")
-    for name in teardown_names:
-        lines.append(f"            obj.{name}()")
-    lines.append("        except Exception:")
-    lines.append("            pass")
-    return "\n".join(lines)
+    if teardown is not None:
+        lines.append("        try:")
+        lines.append(f"            obj.{teardown.name}()")
+        lines.append("        except Exception:")
+        lines.append("            pass")
+    else:
+        lines.append("        pass")
+    return "\n".join(lines) + "\n"
 
 
-def _synthesize_python(
-    target: StatefulTarget, module_import: str, max_steps: int
+def _cpp_harness_code(
+    target: StatefulTarget,
+    *,
+    max_steps: int,
 ) -> str:
-    """Generate a real Atheris Python harness."""
-    body = _python_dispatch(target, max_steps)
-    code = (
-        "import atheris\n"
-        "import sys\n\n"
-        "sys.path.insert(0, 'src')\n"
-        f"import {module_import} as target_pkg\n\n\n"
-        "if __name__ == \"__main__\":\n"
-        "    atheris.Setup(sys.argv, TestOneInput)\n"
-        "    atheris.Fuzz()\n\n\n"
-        "def TestOneInput(data: bytes) -> None:\n"
-        "    fdp = atheris.FuzzedDataProvider(data)\n"
-        + body
-    )
-    return code
-
-
-def _synthesize_cpp(target: StatefulTarget, max_steps: int) -> str:
-    """Generate a C++ LLVMFuzzerTestOneInput harness."""
-    mutators = [m.name for m in target.mutator_methods]
-    readers = [m.name for m in target.reader_methods]
-    teardown = [m.name for m in target.teardown_methods]
+    """Generate a C++ state-machine fuzz harness."""
+    teardown = target.teardown_methods[0] if target.teardown_methods else None
+    mutators = target.mutator_methods
+    readers = target.reader_methods
     lines: list[str] = []
-    lines.append("#include <FuzzedDataProvider.h>")
-    lines.append("#include <string>")
-    lines.append('extern "C" {')
+    lines.append("#include <cstdint>")
+    lines.append("#include <cstddef>")
+    lines.append("")
+    lines.append("extern \"C\" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {")
+    lines.append("    FuzzedDataProvider provider(data, size);")
+    lines.append(f"    {target.type_name} obj;")
+    lines.append(f"    int steps = provider.ConsumeIntegralInRange<int>(0, {max_steps - 1});")
+    lines.append("    for (int i = 0; i < steps; ++i) {")
+    branches = mutators + readers
     lines.append(
-        "int LLVMFuzzerTestOneInput(const uint8_t *Data, size_t Size);"
+        f"        int op = provider.ConsumeIntegralInRange<int>(0, {max(len(branches), 1) - 1});"
     )
+    lines.append("        switch (op) {")
+    for idx, m in enumerate(branches):
+        lines.append(f"            case {idx}: obj.{m.name}(); break;")
+    lines.append("            default: break;")
+    lines.append("        }")
+    lines.append("    }")
+    if teardown is not None:
+        lines.append(f"    obj.{teardown.name}();")
+    lines.append("    return 0;")
     lines.append("}")
-    lines.append("")
+    return "\n".join(lines) + "\n"
+
+
+def _rust_harness_code(
+    target: StatefulTarget,
+    *,
+    max_steps: int,
+) -> str:
+    """Generate a Rust state-machine fuzz harness."""
+    teardown = target.teardown_methods[0] if target.teardown_methods else None
+    branches = target.mutator_methods + target.reader_methods
+    lines: list[str] = []
+    lines.append("pub fn fuzz(data: &[u8]) {")
+    lines.append("    let mut provider = FuzzedDataProvider::new(data);")
+    lines.append(f"    let mut obj = {target.type_name}::new();")
     lines.append(
-        'extern "C" int LLVMFuzzerTestOneInput(const uint8_t *Data, size_t Size) {'
+        f"    let steps = provider.consume_int_in_range(0, {max_steps - 1});"
     )
-    lines.append("  FuzzedDataProvider fdp(Data, Size);")
-    lines.append(f"  {target.type_name} obj;")
-    if mutators:
-        lines.append(
-            f"  for (int i = fdp.ConsumeIntInRange(1, {max_steps}); i > 0; --i) {{"
-        )
-        lines.append(
-            f"    switch (fdp.ConsumeIntInRange(0, {len(mutators) - 1})) {{"
-        )
-        for i, name in enumerate(mutators):
-            lines.append(f"      case {i}: obj.{name}(); break;")
-        lines.append("    }")
-        lines.append("  }")
-    if readers:
-        lines.append(
-            f"  for (int i = fdp.ConsumeIntInRange(1, {max_steps}); i > 0; --i) {{"
-        )
-        lines.append(
-            f"    switch (fdp.ConsumeIntInRange(0, {len(readers) - 1})) {{"
-        )
-        for i, name in enumerate(readers):
-            lines.append(f"      case {i}: obj.{name}(); break;")
-        lines.append("    }")
-        lines.append("  }")
-    lines.append(f"  for (const auto &fn : {{[] {{ obj.{teardown[0]}(); }}")
-    for name in teardown[1:]:
-        lines.append(f"              , [] {{ obj.{name}(); }}")
-    lines.append("  }) {")
-    lines.append("    try { fn(); } catch (...) {}")
-    lines.append("  }")
-    lines.append("  return 0;")
+    lines.append("    for _ in 0..steps {")
+    lines.append(
+        f"        let op = provider.consume_int_in_range(0, {max(len(branches), 1) - 1});"
+    )
+    lines.append("        match op {")
+    for idx, m in enumerate(branches):
+        lines.append(f"            {idx} => obj.{m.name}(),")
+    lines.append("            _ => {}")
+    lines.append("        }")
+    lines.append("    }")
+    if teardown is not None:
+        lines.append(f"    obj.{teardown.name}();")
     lines.append("}")
-    return "\n".join(lines)
+    return "\n".join(lines) + "\n"
 
 
-def _synthesize_rust(target: StatefulTarget, max_steps: int) -> str:
-    """Generate a Rust libfuzzer harness."""
-    mutators = [m.name for m in target.mutator_methods]
-    readers = [m.name for m in target.reader_methods]
-    teardown = [m.name for m in target.teardown_methods]
+def _go_harness_code(
+    target: StatefulTarget,
+    *,
+    max_steps: int,
+) -> str:
+    """Generate a Go state-machine fuzz harness."""
+    teardown = target.teardown_methods[0] if target.teardown_methods else None
+    branches = target.mutator_methods + target.reader_methods
     lines: list[str] = []
-    lines.append("#![deny(warnings)]")
-    lines.append("use libfuzzer_sys::fuzz_target")
+    lines.append("package fuzz")
     lines.append("")
-    lines.append("fuzz_target!(|data: &[u8]| {")
-    lines.append(f"    let mut obj = {target.type_name}::new()")
-    if mutators:
-        lines.append(
-            f"    for _ in 0..(data.first().copied().unwrap_or(0) as usize).min({max_steps}) {{"
-        )
-        lines.append(
-            f"        match data.get(1).copied().unwrap_or(0) as usize % {len(mutators)} {{"
-        )
-        for i, name in enumerate(mutators):
-            lines.append(f"            {i} => obj.{name}()")
-        lines.append("            _ => {}")
-        lines.append("        }")
-        lines.append("    }")
-    if readers:
-        lines.append(
-            f"    for _ in 0..(data.first().copied().unwrap_or(0) as usize).min({max_steps}) {{"
-        )
-        lines.append(
-            f"        match data.get(1).copied().unwrap_or(0) as usize % {len(readers)} {{"
-        )
-        for i, name in enumerate(readers):
-            lines.append(f"            {i} => {{ let _ = obj.{name}() }}")
-        lines.append("            _ => {}")
-        lines.append("        }")
-        lines.append("    }")
-    for name in teardown:
-        lines.append(f"    let _ = obj.{name}()")
-    lines.append("})")
-    return "\n".join(lines)
-
-
-def _synthesize_go(target: StatefulTarget, max_steps: int) -> str:
-    """Generate a Go testing.F harness."""
-    mutators = [m.name for m in target.mutator_methods]
-    readers = [m.name for m in target.reader_methods]
-    teardown = [m.name for m in target.teardown_methods]
-    func_name = f"FuzzStateful{target.type_name}"
-    lines: list[str] = []
-    lines.append("package fuzzer")
-    lines.append("")
-    lines.append("import (")
-    lines.append('    "bytes"')
-    lines.append('    "testing"')
-    lines.append(")")
-    lines.append("")
-    lines.append(f"func {func_name}(t *testing.F) {{")
-    lines.append("    t.Fuzz(func(t *testing.T, data []byte) {{")
-    lines.append("        fdp := bytes.NewReader(data)")
-    lines.append(f"        obj := &{target.type_name}{{}}")
-    if mutators:
-        lines.append(f"        for i := 0; i < {max_steps}; i++ {{")
-        lines.append(
-            f"            switch fdp.ReadByte() % {len(mutators)} {{"
-        )
-        for i, name in enumerate(mutators):
-            lines.append(f"            case {i}: obj.{name}()")
-        lines.append("            }")
-        lines.append("        }")
-    if readers:
-        lines.append(f"        for i := 0; i < {max_steps}; i++ {{")
-        lines.append(
-            f"            switch fdp.ReadByte() % {len(readers)} {{"
-        )
-        for i, name in enumerate(readers):
-            lines.append(f"            case {i}: obj.{name}()")
-        lines.append("            }")
-        lines.append("        }")
-    for name in teardown:
-        lines.append(f"        obj.{name}()")
-    lines.append("    })")
+    lines.append("func Fuzz(data []byte) int {")
+    lines.append("    provider := NewFuzzedDataProvider(data)")
+    lines.append(f"    var obj {target.type_name}")
+    lines.append(f"    steps := provider.ConsumeIntInRange(0, {max_steps - 1})")
+    lines.append("    for i := 0; i < steps; i++ {")
+    lines.append(
+        f"        op := provider.ConsumeIntInRange(0, {max(len(branches), 1) - 1})"
+    )
+    lines.append("        switch op {")
+    for idx, m in enumerate(branches):
+        lines.append(f"        case {idx}:")
+        lines.append(f"            obj.{m.name}()")
+    lines.append("        }")
+    lines.append("    }")
+    if teardown is not None:
+        lines.append(f"    obj.{teardown.name}()")
+    lines.append("    return 0")
     lines.append("}")
-    return "\n".join(lines)
+    return "\n".join(lines) + "\n"
 
 
 def synthesize_stateful_harness(
-    target: StatefulTarget, *, module_import: str = "target_pkg", max_steps: int = 16
+    target: StatefulTarget,
+    *,
+    module_import: str = "",
+    max_steps: int = 64,
 ) -> StatefulHarness:
     """Synthesize a state-machine fuzz harness for ``target``."""
-    language = target.language
-    if language == "python":
-        code = _synthesize_python(target, module_import, max_steps)
-        filename = f"harness_{target.type_name}_fuzz.py"
-    elif language == "cpp":
-        code = _synthesize_cpp(target, max_steps)
-        filename = f"harness_{target.type_name}_fuzz.cpp"
-    elif language == "rust":
-        code = _synthesize_rust(target, max_steps)
-        filename = f"harness_{target.type_name}_fuzz.rs"
+    steps = max(1, min(int(max_steps), _MAX_STEPS_CAP))
+    if target.language == "python":
+        code = _python_harness_code(
+            target, module_import=module_import, max_steps=steps
+        )
+        filename = f"fuzz_{target.type_name.lower()}.py"
+    elif target.language == "cpp":
+        code = _cpp_harness_code(target, max_steps=steps)
+        filename = f"fuzz_{target.type_name.lower()}.cpp"
+    elif target.language == "rust":
+        code = _rust_harness_code(target, max_steps=steps)
+        filename = f"fuzz_{target.type_name.lower()}.rs"
     else:
-        code = _synthesize_go(target, max_steps)
-        filename = f"harness_{target.type_name}_fuzz.go"
+        code = _go_harness_code(target, max_steps=steps)
+        filename = f"fuzz_{target.type_name.lower()}_test.go"
     return StatefulHarness(
         target=target,
         filename=filename,
-        language=language,
+        language=target.language,
         code=code,
-        max_steps=max_steps,
+        max_steps=steps,
     )
+
+
+def validate_stateful_harness(harness: StatefulHarness) -> tuple[bool, list[str]]:
+    """Validate that a synthesized harness meets M500 hardening requirements."""
+    issues: list[str] = []
+    if not harness.code.strip():
+        issues.append("harness code is empty")
+    if harness.max_steps < 1 or harness.max_steps > _MAX_STEPS_CAP:
+        issues.append(f"max_steps out of range: {harness.max_steps}")
+    if harness.language == "python":
+        if not has_finally_block(harness.code):
+            issues.append("missing finally block for teardown")
+        if not is_teardown_hardened(harness.code):
+            issues.append("teardown is not properly guarded")
+    return len(issues) == 0, issues
