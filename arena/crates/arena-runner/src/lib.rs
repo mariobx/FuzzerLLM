@@ -115,3 +115,7 @@ pub use bitmap_novelty::{score_ensemble_novelty, EnsembleNoveltyReport, LaneBitm
 pub use repro_manifest::{build_repro_manifest, fnv1a_64_hex, validate_safe_rel_path, ReproManifest, ReproManifestRequest};
 pub use corpus_diversity::{decode_seed_hex_capped, evaluate_corpus_diversity, CorpusDiversityReport, DiversitySeedInput};
 pub use campaign_roi::{estimate_campaign_roi, CampaignRoiInput, CampaignRoiReport};
+pub mod throughput_profiler;
+pub mod header_preserving_ddmin;
+pub use throughput_profiler::{profile_throughput, BottleneckKind, LaneLatencyStat, LaneProfileSample, ThroughputProfileReport};
+pub use header_preserving_ddmin::{minimize_preserving_header, HeaderDdminConfig, HeaderDdminReport};

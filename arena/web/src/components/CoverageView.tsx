@@ -725,7 +725,7 @@ const allTotalTargets = allCoverage?.targets.length ?? 0;
           ]}
         />
 
-        <GlassCard className="p-4">
+        <GlassCard className="shrink-0 p-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2">
               <ListTree size={16} className="text-[var(--text-secondary)]" />

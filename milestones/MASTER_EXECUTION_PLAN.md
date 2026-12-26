@@ -314,3 +314,10 @@ Wave Z completes M684 through M691 with ensemble novelty tracking, CLI command r
 - M699: Document Wave AA outcomes and close the milestone checklist.
 
 Completion gate: Wave AA commands and campaign ROI summaries work end to end with passing tests.
+
+## Phase 26: Wave AB (M700-M707)
+
+- M700-M701: Add throughput profiling and per-lane execution telemetry to seed synthesis.
+- M702-M703: Add ensemble strategy status and stabilize coverage view layout.
+- M704-M705: Wire Wave AB CLI commands and benchmark reporting.
+- M706-M707: Add regression tests, validation gates, and release documentation.

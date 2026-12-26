@@ -117,6 +117,7 @@ from fuzzer_llm.cli.wave25_cmd import (
     verify_c_patch_command,
 )
 from fuzzer_llm.cli.wave_aa_cmd import register_wave_aa_cmds
+from fuzzer_llm.cli.wave_ab_cmd import register_wave_ab_cmds
 from fuzzer_llm.cli.wave_i_cmd import register_wave_i_cmds
 from fuzzer_llm.cli.wave_j_cmd import register_wave_j_cmds
 from fuzzer_llm.cli.wave_l_cmd import register_wave_l_cmds
@@ -259,6 +260,7 @@ register_wave_x_cmds(app)
 register_wave_y_cmds(app)
 register_wave_z_cmds(app)
 register_wave_aa_cmds(app)
+register_wave_ab_cmds(app)
 
 
 def main() -> None:

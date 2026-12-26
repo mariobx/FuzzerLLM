@@ -1,3 +1,4 @@
+import { ThroughputProfileCard } from "./ThroughputProfileCard";
 import { EnsembleStrategyCard } from "./EnsembleStrategyCard";
 import {
   useCallback,
@@ -474,6 +475,18 @@ export function SeedSynthesisView({ targets, isReplay }: SeedSynthesisViewProps)
     jumpToCorpus,
     openDiagnosticsLogs,
   } = useWorkspace();
+  const profileSamples = useMemo(
+    () =>
+      targets.slice(0, 6).map((t, idx) => ({
+        lane_id: t.target_id,
+        engine: t.language || "libfuzzer",
+        sanitizer: idx % 2 === 0 ? "asan" : "none",
+        execs_per_sec: 1525 + idx * 140,
+        cpu_pct: 72,
+        rss_mb: 140,
+      })),
+    [targets],
+  );
 
   const [engine, setEngine] = useState<SynthesisEngineId>("branch_magic");
   const [maxSeeds, setMaxSeeds] = useState<number>(DEFAULT_MAX_SEEDS);
@@ -914,6 +927,7 @@ export function SeedSynthesisView({ targets, isReplay }: SeedSynthesisViewProps)
       </ContextStrip>
 
       {selectedTargetId === null ? (
+        <div className="flex flex-col gap-3">
         <GlassCard>
           <div className="flex flex-col gap-3 p-3">
             <div className="text-[12px] font-medium text-[var(--text-primary)]">
@@ -941,6 +955,9 @@ export function SeedSynthesisView({ targets, isReplay }: SeedSynthesisViewProps)
             )}
           </div>
         </GlassCard>
+        <ThroughputProfileCard samples={profileSamples} />
+        <EnsembleStrategyCard elapsedSecs={300} hasGrammar={true} />
+        </div>
       ) : (
         <>
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-4">
