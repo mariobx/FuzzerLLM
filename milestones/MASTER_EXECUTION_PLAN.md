@@ -1,4 +1,4 @@
-# FuzzerLLM Master Execution Plan (69 Active Milestones)
+# FuzzerLLM Master Execution Plan (77 Active Milestones)
 
 Status: Approved and locked via `/grill-me`.
 Baseline: Arena v3 (`M407` to `M440`) verified and committed at Checkpoint 0 (`1020/1020` pytest, `293/293` cargo tests, `0` clippy warnings, `0` TypeScript errors, `16/16` headless Brave visual shots clean).
@@ -87,6 +87,17 @@ Phase 3 exit gate: full 9-language tests, self-fuzzing FuzzerLLM itself, ablatio
 - [x] M561: Wave J milestone.
 - [x] M562: Wave J milestone.
 - [x] M563: Wave J milestone.
+
+## Phase 9: Wave K (M564 to M571, MOpt Live Wiring, Wave J CLI, Live StatSig, Beacon Pruner, Havoc Budget, Invariant Replay, Demo Seeder, and Self-Fuzz v2)
+
+- [x] M564: Wave K milestone.
+- [x] M565: Wave K milestone.
+- [x] M566: Wave K milestone.
+- [x] M567: Wave K milestone.
+- [x] M568: Wave K milestone.
+- [x] M569: Wave K milestone.
+- [x] M570: Wave K milestone.
+- [x] M571: Wave K milestone.
 
 ## Explicitly Cut or Deferred
 

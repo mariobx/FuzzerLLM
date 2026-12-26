@@ -490,7 +490,7 @@ export function OverviewView({
       <ContextStrip tabId="overview" />
 
       <div className="space-y-3 p-3">
-        <div className="grid grid-cols-1 gap-3 lg:grid-cols-2"><RemediationAdvisorPanel targetId={selectedTargetId} /><MoptWeightsCard /></div>
+        <div className="grid grid-cols-1 gap-3 lg:grid-cols-2"><RemediationAdvisorPanel targetId={selectedTargetId} /><MoptWeightsCard targetId={selectedTargetId} /></div>
         {isScoped ? (
           <div className="arena-glass rounded-[12px] px-3 py-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">

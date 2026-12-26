@@ -44,7 +44,7 @@ def _finite(values: Sequence[float]) -> list[float]:
     return [x for x in values if math.isfinite(x)]
 
 
-def varha_delaney_a12(a: Sequence[float], b: Sequence[float]) -> float:
+def vargha_delaney_a12(a: Sequence[float], b: Sequence[float]) -> float:
     """Compute the Vargha-Delaney A12 effect size.
 
     Non-finite entries are filtered out. If either filtered sequence is empty
@@ -159,3 +159,5 @@ def mann_whitney_u(a: Sequence[float], b: Sequence[float], *, alpha: float = 0.0
 def order_j(idx: int, combined: Sequence[float]) -> int:
     """Helper for tie detection kept as a small indirection."""
     return idx
+
+varha_delaney_a12 = vargha_delaney_a12

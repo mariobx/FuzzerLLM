@@ -9,6 +9,7 @@ mod providers_routes;
 mod queue_routes;
 mod routes;
 mod advisor_routes;
+mod mopt_routes;
 mod stats_routes;
 mod energy_routes;
 mod forensics_routes;
@@ -594,6 +595,25 @@ async fn main() -> ExitCode {
                 register_watch_source(&state, dir).await;
             } else {
                 tracing::warn!(dir = %dir.display(), "watch directory does not exist; skipping");
+            }
+        }
+    } else if mode == ServerMode::Replay {
+        let replay_opt = {
+            let store = state.store.lock().await;
+            store
+                .list_campaigns()
+                .ok()
+                .and_then(|list| list.into_iter().next())
+                .and_then(|c| store.load_replay(&c.id, None).ok())
+        };
+        if let Some(replay) = replay_opt {
+            state.manifest = replay.manifest.map(Arc::new);
+            state.set_campaign_id(replay.header.id.clone()).await;
+            if let Some(last_snap) = replay.snapshots.last() {
+                let mut agg = state.aggregator.lock().await;
+                for w in &last_snap.workers {
+                    agg.ingest_worker(w.clone(), now_ms());
+                }
             }
         }
     }

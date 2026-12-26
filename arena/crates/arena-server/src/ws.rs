@@ -88,8 +88,35 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
     let (mut ws_tx, mut ws_rx) = socket.split();
     let mut sub = state.ws_tx.subscribe();
 
+    let mut replay_points_sent = false;
+    if state.is_replay() {
+        let cid = state.campaign_id.read().await.clone();
+        if let Some(cid) = cid {
+            let replay_opt = {
+                let store = state.store.lock().await;
+                store.load_replay(&cid, Some(60)).ok()
+            };
+            if let Some(replay) = replay_opt {
+                for pt in &replay.snapshots {
+                    let msg = WsServerMsg::TelemetryBatch {
+                        ts_ms: pt.ts_ms,
+                        campaign_state: CampaignState::Replaying,
+                        elapsed_secs: pt.elapsed_secs,
+                        duration_limit_secs: replay.header.duration_limit_secs,
+                        aggregate: pt.aggregate.clone(),
+                        workers: pt.workers.clone(),
+                    };
+                    if let Ok(text) = serde_json::to_string(&msg) {
+                        let _ = ws_tx.send(Message::Text(text.into())).await;
+                        replay_points_sent = true;
+                    }
+                }
+            }
+        }
+    }
+
     // Send an initial snapshot immediately.
-    {
+    if !replay_points_sent {
         // Fetch pool state FIRST, before locking the aggregator.
         let (camp_state, elapsed, limit) = match &state.pool {
             Some(p) => (
@@ -166,6 +193,7 @@ pub fn spawn_telemetry_loop(state: Arc<AppState>) -> tokio::task::JoinHandle<()>
 
         loop {
             ticker.tick().await;
+            if state.is_replay() { continue; }
             tick_count += 1;
             let now_ms = chrono::Utc::now().timestamp_millis();
 

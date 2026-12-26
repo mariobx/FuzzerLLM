@@ -92,16 +92,17 @@ impl MoptScheduler {
     /// Create a new scheduler with a deterministic PRNG and uniform initial
     /// probabilities over all operators.
     pub fn new(seed: u64) -> Self {
+        let uniform = [1.0 / 6.0; 6];
         let mut particles = Vec::with_capacity(5);
         for _ in 0..5 {
             particles.push(Particle {
-                position: [MIN_PROB; 6],
+                position: uniform,
                 velocity: [0.0; 6],
-                personal_best: [MIN_PROB; 6],
-                personal_best_value: 1.0,
+                personal_best: uniform,
+                personal_best_value: 0.0,
             });
         }
-        let global_best = [MIN_PROB; 6];
+        let global_best = uniform;
         MoptScheduler {
             particles,
             global_best,

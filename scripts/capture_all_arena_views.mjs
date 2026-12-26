@@ -167,7 +167,7 @@ async function main() {
   const clickButtonByText = async (text) => {
     const found = await evaluate(`(() => {
       const els = Array.from(document.querySelectorAll('button, a, [role="button"], [role="tab"]'));
-      const el = els.find((e) => e.textContent.trim().toLowerCase() === ${JSON.stringify(text.toLowerCase())});
+      const want = ${JSON.stringify(text.toLowerCase())}; const el = els.find((e) => { const t = e.textContent.trim().toLowerCase().replace(/\\s*\\d+$/, ''); return t === want || e.textContent.trim().toLowerCase() === want; });
       if (!el) return false;
       el.click();
       return true;
@@ -185,8 +185,11 @@ async function main() {
 
   try {
     // --mode studio is Create-safe (no exec flag): safety stays locked.
-    server = spawn(binary, [
-      '--studio', '--mode', 'studio',
+    server = spawn(binary, process.env.ARENA_REPLAY_DB
+      ? ['--replay', process.env.ARENA_REPLAY_DB,
+         '--host', '127.0.0.1',
+         '--port', String(port)]
+      : ['--studio', '--mode', 'studio',
       '--host', '127.0.0.1', '--port', String(port),
     ], { stdio: ['ignore', 'pipe', 'pipe'] });
     server.stderr.on('data', () => { /* swallow server noise */ });
@@ -236,7 +239,11 @@ async function main() {
     await new Promise((r) => setTimeout(r, 500));
 
     // Switch TopHeader mode button to Arena
-    await clickButtonByText('Arena');
+        if (!process.env.ARENA_REPLAY_DB) {
+      await clickButtonByText('Arena');
+    }
+    // Wait for WebSocket replay snapshots to populate charts
+    await new Promise(r => setTimeout(r, 800));
     await new Promise((r) => setTimeout(r, 600));
 
     // Click through and capture all 8 Arena tabs

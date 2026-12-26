@@ -17,7 +17,7 @@ _NONDETERMINISM_PATTERNS = [
     "socket", "http", "requests.",
 ]
 _CLEANUP_RE = re.compile(
-    r"free\(|delete\b|close\(|finally\s*:|drop\(|defer\b|\{[\s\S]*?\}",
+    r"free\(|delete\b|close\(|finally\s*:|drop\(|defer\b|\{[^{}]{0,2048}\}",
 )
 _MUTABLE_GLOBAL_RE = re.compile(r"static\s+mut\b|^global\s+", re.MULTILINE)
 _SIZE_GUARD_RE = re.compile(
@@ -120,7 +120,7 @@ def _score_api_call_depth(
             findings.append("No target symbol invocations detected")
     else:
         # heuristic: look for function calls with data/size params
-        call_re = re.compile(r"\w+\s*\(\s*(?:data|buf|input)")
+        call_re = re.compile(r"\b\w{1,64}\s*\(\s*(?:data|buf|input)")
         if call_re.search(source):
             score += 10
         elif len(source) > 200:

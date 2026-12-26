@@ -243,6 +243,7 @@ export class ArenaWsClient {
   private retryCount = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private rafId: number | null = null;
+  private pendingTelemetry: Array<{ aggregate: AggregateTelemetry; workers: WorkerTelemetry[] }> = [];
   private shouldConnect = false;
   private started = false;
 
@@ -481,7 +482,7 @@ export class ArenaWsClient {
   }): void {
     const { aggregate, workers } = payload;
     const rssMb = workers.reduce((peak, w) => Math.max(peak, w.rss_mb), 0);
-    const tsMs = workers[0]?.ts_ms ?? Date.now();
+    const tsMs = (aggregate as AggregateTelemetry & { ts_ms?: number }).ts_ms ?? workers[0]?.ts_ms ?? Date.now();
     const point = {
       ts: tsMs / 1000,
       execsPerSec: aggregate.execs_per_sec,
@@ -508,6 +509,10 @@ export class ArenaWsClient {
       workers,
       updatedAt: Date.now(),
     };
+    this.pendingTelemetry.push({ aggregate, workers });
+    if (this.pendingTelemetry.length > 120) {
+      this.pendingTelemetry = this.pendingTelemetry.slice(-120);
+    }
     this.scheduleFlush(aggregate, workers);
   }
 
@@ -521,12 +526,18 @@ export class ArenaWsClient {
     this.rafId = window.requestAnimationFrame(() => {
       this.rafId = null;
       const latest = this.latestTelemetry;
-      for (const listener of this.onTelemetryListeners) {
-        listener({
-          aggregate: latest.aggregate ?? aggregate,
-          workers: latest.workers ?? workers,
-          latest,
-        });
+      const queued = this.pendingTelemetry.splice(0);
+      const batches = queued.length > 0
+        ? queued
+        : [{ aggregate: latest.aggregate ?? aggregate, workers: latest.workers ?? workers }];
+      for (const batch of batches) {
+        for (const listener of this.onTelemetryListeners) {
+          listener({
+            aggregate: batch.aggregate,
+            workers: batch.workers,
+            latest,
+          });
+        }
       }
     });
   }
