@@ -301,3 +301,16 @@ Wave Y completes UI compatibility and Wave Y CLI integration:
 ## Phase 24 Wave Z (M684-M691)
 
 Wave Z completes M684 through M691 with ensemble novelty tracking, CLI command registration, and CoverageView integration. It adds deterministic lane novelty visualization, preserves existing coverage workflows, and keeps the Wave Z command group available through the main application entry point. Validation covers idempotent source updates, component rendering, and CLI wiring.
+
+## Phase 25: Wave AA (M692-M699)
+
+- M692: Add reusable campaign ROI and efficiency metrics to comparison views.
+- M693: Surface execution throughput, coverage, and crash yield per worker.
+- M694: Integrate Wave AA CLI commands into the main application entry point.
+- M695: Add command registration and argument validation tests.
+- M696: Verify ROI calculations with synthetic and recorded campaign results.
+- M697: Validate comparative UI rendering and empty or partial result states.
+- M698: Run targeted Python and frontend regression suites.
+- M699: Document Wave AA outcomes and close the milestone checklist.
+
+Completion gate: Wave AA commands and campaign ROI summaries work end to end with passing tests.

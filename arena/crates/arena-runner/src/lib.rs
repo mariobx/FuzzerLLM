@@ -21,6 +21,8 @@ pub mod bandit_allocator;
 pub mod cmplog_i2s;
 pub mod corpus;
 pub mod corpus_distill;
+pub mod corpus_diversity;
+pub mod campaign_roi;
 pub mod corpus_entropy;
 pub mod corpus_cmin;
 pub mod frame_mutator;
@@ -111,3 +113,5 @@ pub use hybrid_crossover::{taint_aware_crossover, HybridCrossoverConfig, HybridC
 pub use ci_policy_gate::{evaluate_ci_policy, CiCampaignMetrics, CiGateReport, CiPolicyConfig, GateCheckResult, GateVerdict};
 pub use bitmap_novelty::{score_ensemble_novelty, EnsembleNoveltyReport, LaneBitmapInput, LaneNoveltyEntry, PairwiseOverlap};
 pub use repro_manifest::{build_repro_manifest, fnv1a_64_hex, validate_safe_rel_path, ReproManifest, ReproManifestRequest};
+pub use corpus_diversity::{decode_seed_hex_capped, evaluate_corpus_diversity, CorpusDiversityReport, DiversitySeedInput};
+pub use campaign_roi::{estimate_campaign_roi, CampaignRoiInput, CampaignRoiReport};

@@ -24,6 +24,7 @@ mod solver_sched_routes;
 mod recipe_stopping_routes;
 mod hybrid_policy_routes;
 mod novelty_repro_routes;
+mod diversity_roi_routes;
 mod stats_routes;
 mod energy_routes;
 mod forensics_routes;
