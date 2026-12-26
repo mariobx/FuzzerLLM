@@ -31,6 +31,7 @@ import type { RailTargetSummary } from "./components/WorkspaceRail";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { LogsDrawer } from "./components/LogsDrawer";
 import { GlossaryModal } from "./components/GlossaryModal";
+import { CommandPalette, type PaletteAction } from "./components/CommandPalette";
 import AuthModal from "./components/AuthModal";
 import { OverviewView } from "./components/OverviewView";
 import type {
@@ -184,6 +185,7 @@ export default function App(): ReactElement {
   const [authOpen, setAuthOpen] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [glossaryOpen, setGlossaryOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
   const [railCollapsed, setRailCollapsed] = useState<boolean>(readRailCollapsed);
   const [selectedBatch, setSelectedBatch] = useState("all");
   const [hostCpuCores, setHostCpuCores] = useState(0);
@@ -967,6 +969,94 @@ const renderTab = (): ReactElement => {
     }
   };
 
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent): void => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setPaletteOpen((prev) => !prev);
+        return;
+      }
+      if (e.key === "/" && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        const el = document.activeElement as HTMLElement | null;
+        const tag = el?.tagName ?? "";
+        if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || el?.isContentEditable) {
+          return;
+        }
+        e.preventDefault();
+        setPaletteOpen(true);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  const paletteActions = useMemo<PaletteAction[]>(() => {
+    const arenaTabs: Array<[TabId, string]> = [
+      ["overview", "Overview"],
+      ["queue", "Queue"],
+      ["coverage", "Coverage"],
+      ["crashes", "Crashes"],
+      ["corpus", "Corpus"],
+      ["synthesis", "Seed Synthesis"],
+      ["compare", "Compare"],
+      ["nodes", "Nodes"],
+    ];
+    const studioTabs: Array<[CreateTabId, string]> = [
+      ["studio", "Studio Overview"],
+      ["ranking", "Target Ranking"],
+      ["workbench", "Harness Workbench"],
+      ["ossfuzz", "OSS-Fuzz Export"],
+    ];
+    const items: PaletteAction[] = [
+      ...arenaTabs.map(([tab, label]) => ({
+        id: `arena-${tab}`,
+        label: `Go to ${label}`,
+        section: "Arena",
+        onRun: () => {
+          setStudioMode("arena");
+          setActiveTab(tab);
+        },
+      })),
+      ...studioTabs.map(([tab, label]) => ({
+        id: `create-${tab}`,
+        label: `Open ${label}`,
+        section: "Create Studio",
+        onRun: () => {
+          setStudioMode("create");
+          setCreateTab(tab);
+        },
+      })),
+      {
+        id: "util-logs",
+        label: "Toggle Worker Logs",
+        section: "Tools",
+        onRun: () => setLogsOpen(!logsOpen),
+      },
+      {
+        id: "util-glossary",
+        label: "Open Glossary and Help",
+        section: "Tools",
+        onRun: () => setGlossaryOpen(true),
+      },
+    ];
+    for (const t of targets) {
+      const tid = typeof t.id === "string" ? t.id : "";
+      if (!tid) continue;
+      const tname = typeof t.name === "string" && t.name ? t.name : tid;
+      items.push({
+        id: `target-${tid}`,
+        label: tname,
+        section: "Targets",
+        hint: tid,
+        onRun: () => {
+          setStudioMode("arena");
+          handleSelectTarget(tid);
+        },
+      });
+    }
+    return items;
+  }, [targets, logsOpen, handleSelectTarget, setActiveTab, setLogsOpen]);
+
   return (
     <div className="arena-app" data-surface={surface} data-accent={accent}>
       <LiquidGlassDefs />
@@ -1089,6 +1179,7 @@ const renderTab = (): ReactElement => {
         initialWorkerFilter={logsWorkerFilter}
       />
       <GlossaryModal open={glossaryOpen} onOpenChange={setGlossaryOpen} />
+      <CommandPalette actions={paletteActions} open={paletteOpen} onClose={() => setPaletteOpen(false)} />
       <AuthModal
         open={authOpen}
         error={authError}

@@ -143,7 +143,12 @@ impl MoptScheduler {
                 let r2 = self.prng.next_f64();
                 let cognitive = C1 * r1 * (p.personal_best[i] - p.position[i]);
                 let social = C2 * r2 * (self.global_best[i] - p.position[i]);
-                p.velocity[i] = W * p.velocity[i] + cognitive + social;
+                let reward = if i == idx {
+                    0.04 * efficiency.ln_1p()
+                } else {
+                    0.0
+                };
+                p.velocity[i] = W * p.velocity[i] + cognitive + social + reward;
                 p.position[i] += p.velocity[i];
             }
             Self::clamp_and_normalize(p);

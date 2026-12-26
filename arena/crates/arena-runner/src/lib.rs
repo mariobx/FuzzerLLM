@@ -12,6 +12,8 @@ pub mod ensemble;
 pub mod gossip;
 pub mod havoc_budget;
 pub mod mopt_scheduler;
+pub mod directed_schedule;
+pub mod mopt_telemetry;
 pub mod power_schedule;
 pub mod python_coverage;
 pub mod crash_caps;
@@ -31,6 +33,10 @@ pub use ensemble::*;
 pub use gossip::GossipRegistry;
 pub use havoc_budget::*;
 pub use mopt_scheduler::*;
+#[allow(unused_imports)]
+pub use directed_schedule::*;
+#[allow(unused_imports)]
+pub use mopt_telemetry::*;
 pub use power_schedule::*;
 pub use python_coverage::*;
 pub use crash_caps::*;

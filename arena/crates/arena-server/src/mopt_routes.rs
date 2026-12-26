@@ -5,11 +5,12 @@ use std::sync::{Arc, LazyLock, Mutex};
 
 use axum::extract::Path;
 use axum::http::StatusCode;
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 
 use arena_runner::mopt_scheduler::{MoptScheduler, MoptSnapshot, MutatorOp};
+use arena_runner::mopt_telemetry::{ingest_yield_batch, MoptBatchSummary, OperatorYield};
 
 use crate::state::AppState;
 
@@ -17,6 +18,9 @@ use crate::state::AppState;
 const MAX_TARGETS: usize = 256;
 /// Maximum accepted length of a `target_id`.
 const MAX_TARGET_ID_LEN: usize = 128;
+
+/// Maximum number of yield entries accepted in a single batch request.
+const MAX_BATCH_LEN: usize = 256;
 
 /// Module-level scheduler registry keyed by `target_id`.
 static SCHEDULERS: LazyLock<Mutex<HashMap<String, MoptScheduler>>> =
@@ -44,6 +48,21 @@ pub struct RecordYieldRequest {
     pub op: MutatorOp,
     pub execs: u64,
     pub new_edges: u64,
+}
+
+/// Default power/energy budget applied when the client omits it.
+fn default_power_energy() -> u64 {
+    256
+}
+
+/// Request body for recording a batch of operator yield observations.
+#[derive(Debug, Clone, Deserialize)]
+pub struct BatchYieldRequest {
+    pub batch: Vec<OperatorYield>,
+    #[serde(default)]
+    pub seed_age_gens: u64,
+    #[serde(default = "default_power_energy")]
+    pub power_energy: u64,
 }
 
 /// Deterministic 64-bit FNV-1a hash used to seed per-target schedulers.
@@ -132,10 +151,28 @@ async fn post_mopt(
     Ok(Json(to_response(&target_id, snap)))
 }
 
+async fn post_mopt_batch(
+    Path(target_id): Path<String>,
+    Json(req): Json<BatchYieldRequest>,
+) -> Result<Json<MoptBatchSummary>, StatusCode> {
+    validate_target_id(&target_id)?;
+    if req.batch.len() > MAX_BATCH_LEN {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let summary = with_scheduler(&target_id, |sched| {
+        ingest_yield_batch(sched, &req.batch, req.seed_age_gens, req.power_energy)
+    })?;
+    Ok(Json(summary))
+}
+
 /// Build the MOpt scheduler router mounted under `/api/v1`.
 pub fn mopt_router() -> Router<Arc<AppState>> {
     Router::new()
         .route("/api/v1/targets/{target_id}/mopt", get(get_mopt).post(post_mopt))
+        .route(
+            "/api/v1/targets/{target_id}/mopt/batch",
+            post(post_mopt_batch),
+        )
 }
 
 #[cfg(test)]
@@ -148,10 +185,15 @@ mod tests {
 
     /// Minimal router exercising handlers without constructing `AppState`.
     fn test_router() -> Router {
-        Router::new().route(
-            "/api/v1/targets/{target_id}/mopt",
-            get(get_mopt).post(post_mopt),
-        )
+        Router::new()
+            .route(
+                "/api/v1/targets/{target_id}/mopt",
+                get(get_mopt).post(post_mopt),
+            )
+            .route(
+                "/api/v1/targets/{target_id}/mopt/batch",
+                post(post_mopt_batch),
+            )
     }
 
     async fn response_json(resp: axum::response::Response) -> serde_json::Value {
@@ -236,6 +278,35 @@ mod tests {
             resp.status() == StatusCode::BAD_REQUEST || resp.status() == StatusCode::NOT_FOUND,
             "expected 400 or 404, got {}",
             resp.status()
+        );
+    }
+
+    #[tokio::test]
+    async fn post_mopt_batch_applies_yields_and_returns_havoc() {
+        let app = test_router();
+        let body = r#"{
+            "batch": [
+                {"op":"i2s","execs":50,"new_edges":40},
+                {"op":"bitflip","execs":0,"new_edges":0},
+                {"op":"havoc","execs":30,"new_edges":25}
+            ]
+        }"#;
+        let req = Request::builder()
+            .method("POST")
+            .uri("/api/v1/targets/batch-target/mopt/batch")
+            .header("content-type", "application/json")
+            .body(Body::from(body))
+            .unwrap();
+        let resp = app.oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let json = response_json(resp).await;
+        assert_eq!(json["applied_entries"].as_u64(), Some(2));
+        assert_eq!(json["skipped_zero_exec"].as_u64(), Some(1));
+        assert!(
+            json["recommended_havoc"]["stack_depth"]
+                .as_u64()
+                .unwrap()
+                >= 1
         );
     }
 

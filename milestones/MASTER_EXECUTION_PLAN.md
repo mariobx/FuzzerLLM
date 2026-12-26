@@ -99,6 +99,17 @@ Phase 3 exit gate: full 9-language tests, self-fuzzing FuzzerLLM itself, ablatio
 - [x] M570: Wave K milestone.
 - [x] M571: Wave K milestone.
 
+## Phase 10: Wave L (M572 to M579, AFLGo Harmonic Distance, Directed Cooling Schedule, MOpt Batch Telemetry, Structured Driver Linter, Unified Audit Exporter, Liquid-Glass Command Palette, Wave L CLI, and Self-Fuzz v3)
+
+- [x] M572: AFLGo / FishFuzz harmonic distance-to-sink directed ranking (`harmonic_distance.py`).
+- [x] M573: Rust simulated-annealing directed fuzzing schedule and distance map loader (`directed_schedule.rs`).
+- [x] M574: Live MOpt batch yield ingestion and havoc budget bridge (`mopt_telemetry.rs`, `POST /api/v1/targets/{target_id}/mopt/batch`).
+- [x] M575: Type-aware structured fuzz driver linter for C++, Rust, Python, and Go (`structured_driver_linter.py`).
+- [x] M576: Unified executive audit exporter for SARIF v2.1.0, JUnit XML, and Markdown CI gates (`audit_report.py`).
+- [x] M577: Interactive liquid-glass keyboard Command Palette (`Cmd+K` / `/`) in Arena and Studio (`CommandPalette.tsx`).
+- [x] M578: Offline Wave L Typer CLI subcommands (`directed-rank`, `lint-harness`, `audit-export`).
+- [x] M579: Adversarial self-fuzzing torture suite v3 across Wave L engines (`test_wave_l_self_fuzz.py`).
+
 ## Explicitly Cut or Deferred
 
 * Cut (7): `M499` (KVM/Nyx VM snapshots), `M498` (LibAFL crate rewrite), `M483` (SymCC/QSYM LLVM passes), `M507` (networked MBFuzzer), `M504` (DUALLM), `M496` (LibAFLGo paper comparison), `M490` (IssueMut).
